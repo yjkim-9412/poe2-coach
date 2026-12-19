@@ -84,3 +84,18 @@ fn the_real_code_uses_its_third_tree_at_level_76() {
     let b = decode(include_str!("fixtures/pob/monk.txt")).unwrap();
     assert_eq!((b.level, b.active_tree), (Some(76), 2));
 }
+
+/// Solved Exile "Download .xml" and PoB's XML export are the same XML the code packs; pasting it works too.
+#[test]
+fn the_xml_a_code_packs_reads_like_the_code() {
+    let code = include_str!("fixtures/pob/monk.txt");
+    let bytes = base64::engine::general_purpose::URL_SAFE
+        .decode(code.trim().replace(['\r', '\n'], ""))
+        .unwrap();
+    let mut xml = String::new();
+    std::io::Read::read_to_string(&mut flate2::read::ZlibDecoder::new(bytes.as_slice()), &mut xml).unwrap();
+    assert!(xml.trim_start().starts_with('<'));
+    assert_eq!(decode(&xml).unwrap(), decode(code).unwrap());
+    // With a byte order mark and blank lines around it, as a saved file may have.
+    assert_eq!(decode(&format!("\u{feff}\n  {xml}\n")).unwrap(), decode(code).unwrap());
+}

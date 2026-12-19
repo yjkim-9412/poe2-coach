@@ -55,7 +55,15 @@ pub fn agents_md(cli_path: &Path) -> String {
 - `slots`는 엔드게임이 아니라 **그 단계에서** 쓸 장비 기준을 한국어로 씁니다. `wanted_mods_ko`는 우선순위 순입니다.
   앱의 아이템 평가가 이 기준을 씁니다.
 - `skills`의 `gem`은 스킬 젬, `supports`는 보조 젬입니다. 서로 바꿔 쓰면 오류입니다.
-- `pob_code`(Path of Building 2 코드)는 선택입니다. 넣으면 단계의 `pob_tree`에 트리 세트 제목을 적어 패시브 전체 경로를 가져올 수 있습니다.
+- `pob_code`에는 이 빌드의 **Path of Building 2 빌드 코드**를 넣습니다. 사용자는 같은 코드를 Solved Exile
+  (https://app.solvedexile.com/poe2)과 PoB에서 그대로 열어 보고, 앱은 이 코드로 단계별 패시브 전체 경로를 가져옵니다.
+  - 코드 얻는 곳: Solved Exile 빌드 화면의 Share → Copy build code, pobb.in 공유 링크 뒤에 `/raw`를 붙인 주소
+    (코드 한 줄만 나옵니다), PoB2의 Import/Export → Generate.
+  - 단계마다 그 단계의 트리 세트를 하나씩 두고, 트리 세트 제목을 단계의 `pob_tree`에 똑같이 적습니다.
+    공략 코드에 트리 세트가 하나뿐이면 그 제목은 그 트리에 맞는 단계에만 적고, 다른 단계는 `pob_tree` 없이 목표 노드만 둡니다.
+  - 지금 게임의 패시브 트리로 만든 코드를 씁니다. 예전 트리 코드는 Solved Exile가 새 트리로 바꾸라고 안내하고,
+    바뀐 노드는 앱이 찾지 못합니다.
+  - 코드의 직업·전직은 `ascendancy`와 같아야 합니다. 다르면 검사에서 오류가 납니다.
 
 ## 파일 형식
 

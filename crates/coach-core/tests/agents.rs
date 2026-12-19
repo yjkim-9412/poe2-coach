@@ -11,6 +11,16 @@ fn agents_md_names_cli_path_and_format() {
     }
 }
 
+/// Plans carry a PoB2 code so the same build opens in Solved Exile and PoB (spec 6.2.2).
+#[test]
+fn agents_md_asks_for_a_pob_code_with_a_tree_set_per_stage() {
+    let s = agents_md(Path::new(r"C:\x\poe2-coach-cli.exe"));
+    for k in ["pob_code", "pob_tree", "Solved Exile", "Copy build code", "pobb.in", "/raw", "트리 세트"] {
+        assert!(s.contains(k), "{k}");
+    }
+    assert!(!s.contains("`pob_code`(Path of Building 2 코드)는 선택입니다"));
+}
+
 #[test]
 fn claude_md_points_to_agents_md() {
     assert!(CLAUDE_MD.contains("AGENTS.md"));

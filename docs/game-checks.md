@@ -76,3 +76,7 @@
   - 레벨과 찍은 노드 수가 맞는지, 목표 노드 중 찍은 것이 "붙여 넣은 트리"로 체크되는지, 단계 버튼에 "목표 n/m"이 붙는지
   - 다른 직업 코드를 붙여 넣으면 이유와 함께 거절되는지, "지우기"로 돌아가는지
   - 레벨업 카드의 "다음 목표"가 이미 찍은 노드를 건너뛰는지
+- Solved Exile 연결(2026-12-19 추가, 설계 6.2.4): 확인할 것:
+  - 빌드 가이드 탭 "Solved Exile에서 열기"가 브라우저로 app.solvedexile.com/poe2를 열고, Import → Paste code or link에 붙여 넣으면 빌드가 열리는지(트리 세트 이름이 단계의 `pob_tree`와 같은지)
+  - `pob_code`가 없는 빌드(예시 빌드)에서는 버튼이 꺼져 있는지
+  - Solved Exile Share → More export options → Download .xml로 받은 파일을 "내 캐릭터 맞춰 보기"의 ".xml 열기"로 열어 "맞춰 보기"가 되는지

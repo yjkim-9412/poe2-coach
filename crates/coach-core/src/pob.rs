@@ -1,5 +1,6 @@
 //! Path of Building 2 export codes: a build plan's optional code (spec 6.2.2) and a code of the player's own
-//! character (spec 6.7.1). Only class, ascendancy, level and tree sets are read.
+//! character (spec 6.7.1). Only class, ascendancy, level and tree sets are read. The XML a code packs (PoB's and
+//! Solved Exile's `.xml` export) is read as well.
 
 use base64::Engine;
 use std::fmt;
@@ -53,6 +54,10 @@ const BASE64: base64::engine::GeneralPurpose = base64::engine::GeneralPurpose::n
 );
 
 pub fn decode(code: &str) -> Result<PobBuild, PobError> {
+    let text = code.trim_start_matches('\u{feff}').trim();
+    if text.starts_with('<') {
+        return read_xml(text);
+    }
     // Codes pasted from forums may wrap lines or use the standard alphabet.
     let cleaned: String = code
         .chars()
@@ -68,7 +73,11 @@ pub fn decode(code: &str) -> Result<PobBuild, PobError> {
     flate2::read::ZlibDecoder::new(bytes.as_slice())
         .read_to_string(&mut xml)
         .map_err(|_| PobError::Inflate)?;
-    let doc = roxmltree::Document::parse(&xml).map_err(|e| PobError::Xml(e.to_string()))?;
+    read_xml(&xml)
+}
+
+fn read_xml(xml: &str) -> Result<PobBuild, PobError> {
+    let doc = roxmltree::Document::parse(xml).map_err(|e| PobError::Xml(e.to_string()))?;
 
     let build = doc
         .descendants()

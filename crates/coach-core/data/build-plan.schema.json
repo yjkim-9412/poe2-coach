@@ -14,7 +14,7 @@
     "patch": { "type": "string", "description": "기준 게임 버전, 예: 0.4" },
     "ascendancy": { "type": "string", "description": "전직 ID(예: Monk3)나 영어 이름(예: Acolyte of Chayula)" },
     "summary_ko": { "type": "string", "description": "빌드 요약 한두 문단" },
-    "pob_code": { "type": "string", "description": "선택. Path of Building 2 내보내기 코드. 있으면 pob_tree로 단계별 패시브 전체 경로를 가져온다." },
+    "pob_code": { "type": "string", "description": "Path of Building 2 빌드 코드(base64 한 줄). 넣는 것을 권장: Solved Exile과 PoB에서 같은 코드로 열리고, pob_tree로 단계별 패시브 전체 경로를 가져온다. 없으면 경고." },
     "stages": {
       "type": "array",
       "minItems": 1,
@@ -39,7 +39,7 @@
           "minItems": 2,
           "description": "[시작, 끝] 레벨"
         },
-        "pob_tree": { "type": "string", "description": "선택. pob_code 안 트리 세트의 제목" },
+        "pob_tree": { "type": "string", "description": "선택. pob_code 안 트리 세트의 제목(이 단계의 트리)" },
         "passives": {
           "type": "array",
           "minItems": 1,

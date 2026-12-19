@@ -335,7 +335,7 @@ impl<'a> Checker<'a> {
             self.warn("sources", "조사한 출처 URL이 없어요.");
         }
         if !has_pob_code {
-            self.warn("pob_code", "pob_code가 없어서 게임 안 패시브 안내에는 목표 노드만 표시돼요.");
+            self.warn("pob_code", "pob_code가 없어서 게임 안 패시브 안내에는 목표 노드만 표시되고, Solved Exile·PoB에서 열 수 없어요.");
         }
         if self.asc.is_none() {
             self.err(

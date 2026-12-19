@@ -569,3 +569,45 @@ button.link {
 .bubble .model {
   margin: 6px 0 0;
 }
+
+/* Character code or XML (BuildTab). */
+.paste-row {
+  align-items: stretch;
+}
+
+.paste-row textarea {
+  resize: vertical;
+  min-height: 44px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #3a3326;
+  background: var(--bg);
+  color: var(--text);
+  font: 12px/1.4 ui-monospace, Consolas, monospace;
+  word-break: break-all;
+}
+
+.paste-row textarea:focus-visible,
+.file-button:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.file-button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  color: var(--text-soft);
+  cursor: pointer;
+}
+
+.file-button input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}

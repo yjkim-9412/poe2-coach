@@ -63,6 +63,8 @@ export interface BuildPlan {
   patch: string;
   ascendancy: string;
   summary_ko: string;
+  /** PoB2 build code; the same code opens in Solved Exile and PoB. */
+  pob_code?: string;
 }
 
 export interface ResolvedPlan {

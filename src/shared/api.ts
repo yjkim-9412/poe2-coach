@@ -20,6 +20,8 @@ export const api = {
   importCharacterTree: (code: string) => invoke<void>("import_character_tree", { code }),
   clearCharacterTree: () => invoke<void>("clear_character_tree"),
   getRoadmap: () => invoke<Roadmap | null>("get_roadmap"),
+  /** Copies the selected build's PoB code and opens Solved Exile in the browser. */
+  openInSolvedExile: () => invoke<void>("open_in_solved_exile"),
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
   listEvents: (day: string) => invoke<HistoryLine[]>("list_events", { day }),

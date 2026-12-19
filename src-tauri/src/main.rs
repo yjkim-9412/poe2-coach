@@ -95,6 +95,7 @@ fn main() {
             commands::import_character_tree,
             commands::clear_character_tree,
             commands::get_roadmap,
+            commands::open_in_solved_exile,
             commands::get_settings,
             commands::save_settings,
             commands::list_events,

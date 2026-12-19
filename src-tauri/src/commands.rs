@@ -12,6 +12,8 @@ use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_clipboard_manager::ClipboardExt;
+use tauri_plugin_opener::OpenerExt;
 
 /// Where the player is, as the log shows it.
 #[derive(Default)]
@@ -189,6 +191,29 @@ pub fn mark_gem(state: State<'_, AppState>, game_id: String, done: bool) -> Resu
     mark(&state, |m| set_done(&mut m.gems_done, game_id, done))
 }
 
+/// Where "Solved Exile에서 열기" goes; its Import → Paste code or link takes the copied code.
+const SOLVED_EXILE_URL: &str = "https://app.solvedexile.com/poe2";
+
+/// The plan's PoB2 code as one line, the way Solved Exile and PoB take it.
+fn code_to_export(plan: &ResolvedPlan) -> Result<String, String> {
+    let code: String = plan.plan.pob_code.as_deref().unwrap_or_default().split_whitespace().collect();
+    if code.is_empty() {
+        return Err("이 빌드에는 PoB 코드(pob_code)가 없어요. 빌드를 조사한 에이전트에게 넣어 달라고 하세요.".into());
+    }
+    Ok(code)
+}
+
+/// Copies the selected build's PoB2 code and opens Solved Exile, to paste it into Import there.
+#[tauri::command]
+pub fn open_in_solved_exile(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let (_, plan) = state.selected_plan().ok_or("빌드를 먼저 고르세요.")?;
+    let code = code_to_export(&plan)?;
+    app.clipboard().write_text(code).map_err(|e| format!("빌드 코드를 복사하지 못했어요: {e}"))?;
+    app.opener()
+        .open_url(SOLVED_EXILE_URL, None::<&str>)
+        .map_err(|e| format!("빌드 코드는 복사했지만 Solved Exile을 열지 못했어요: {e}"))
+}
+
 /// Keeps the tree of a pasted PoB code of the player's character with the selected build (spec 6.7.1).
 /// The code itself is not kept and never goes to the AI.
 #[tauri::command]
@@ -255,6 +280,29 @@ pub fn list_events(state: State<'_, AppState>, day: String) -> Vec<serde_json::V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn plan_with_code(code: Option<&str>) -> ResolvedPlan {
+        let mut plan: coach_core::plan::BuildPlan = serde_json::from_str(coach_core::agents::EXAMPLE_PLAN).unwrap();
+        plan.pob_code = code.map(str::to_string);
+        coach_core::plan::validate(&plan, coach_core::gamedata::GameData::bundled()).0.unwrap()
+    }
+
+    #[test]
+    fn the_build_code_to_open_elsewhere_is_one_line() {
+        let code = include_str!("../../crates/coach-core/tests/fixtures/pob/monk.txt");
+        let wrapped = format!("  {}\n{}  ", &code[..40], &code[40..]);
+        let exported = code_to_export(&plan_with_code(Some(&wrapped))).unwrap();
+        assert_eq!(exported, code.split_whitespace().collect::<String>());
+        assert!(!exported.contains(char::is_whitespace));
+    }
+
+    #[test]
+    fn a_build_without_a_code_cannot_be_opened_elsewhere() {
+        for code in [None, Some("  ")] {
+            let e = code_to_export(&plan_with_code(code)).unwrap_err();
+            assert!(e.contains("pob_code"), "{e}");
+        }
+    }
 
     #[test]
     fn the_same_key_written_two_ways_is_the_same_key() {

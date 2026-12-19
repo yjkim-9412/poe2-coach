@@ -149,12 +149,19 @@ function CharacterPaste({ marks, roadmap, onChange }: { marks: Marks; roadmap: R
     onChange();
   };
 
+  // Reads the file here; the text goes the same way as a pasted one.
+  const openFile = async (input: HTMLInputElement) => {
+    const file = input.files?.[0];
+    input.value = "";
+    if (file) setCode(await file.text());
+  };
+
   return (
     <section className="section">
       <h2>내 캐릭터 맞춰 보기</h2>
       <p className="small muted">
-        PoB나 Solved Exile에서 내 캐릭터의 빌드 코드를 복사해 붙여 넣으면 찍은 노드를 목표와 비교해요. 코드는 AI에 보내지
-        않아요.
+        PoB나 Solved Exile에서 내 캐릭터의 빌드 코드를 복사해 붙여 넣거나 내보낸 <code>.xml</code> 파일을 열면 찍은
+        노드를 목표와 비교해요. 코드는 AI에 보내지 않아요.
       </p>
       {tree && (
         <p className="small">
@@ -166,15 +173,20 @@ function CharacterPaste({ marks, roadmap, onChange }: { marks: Marks; roadmap: R
           </button>
         </p>
       )}
-      <div className="row">
-        <input
-          type="text"
+      <div className="row paste-row">
+        <textarea
           className="grow"
-          aria-label="내 캐릭터 빌드 코드"
-          placeholder="빌드 코드 붙여넣기"
+          rows={2}
+          spellCheck={false}
+          aria-label="내 캐릭터 빌드 코드나 XML"
+          placeholder="빌드 코드나 XML 붙여넣기"
           value={code}
           onChange={(e) => setCode(e.target.value)}
         />
+        <label className="file-button">
+          .xml 열기
+          <input type="file" accept=".xml,.txt" onChange={(e) => void openFile(e.target)} />
+        </label>
         <button type="button" disabled={!code.trim()} onClick={() => void run(api.importCharacterTree(code), "트리를 맞춰 봤어요.")}>
           맞춰 보기
         </button>
@@ -228,14 +240,21 @@ export function BuildTab({ progress }: { progress: ProgressView | null }) {
   const markGem: OnMark = (id, done) => marked(api.markGem(id, done));
   const markTarget: OnMark = (id, done) => marked(api.markTarget(id, done));
 
-  const send = async () => {
+  const run = async (action: Promise<string>) => {
     try {
-      const path = await api.sendToGame();
-      setSendResult({ ok: true, text: `게임에 보냈어요: ${path}` });
+      setSendResult({ ok: true, text: await action });
     } catch (e) {
       setSendResult({ ok: false, text: errorText(e) });
     }
   };
+  const send = () =>
+    run(api.sendToGame().then((path) => `게임에 보냈어요: ${path}${BUILD_NEEDS_RESTART ? " · 게임을 다시 시작하면 반영돼요" : ""}`));
+  const openInSolvedExile = () =>
+    run(
+      api
+        .openInSolvedExile()
+        .then(() => "빌드 코드를 복사하고 Solved Exile을 열었어요. Import → Paste code or link에 붙여 넣으세요."),
+    );
 
   const entry = builds.find((b) => b.file === selected) ?? null;
   const level = progress?.level ?? 0;
@@ -264,6 +283,14 @@ export function BuildTab({ progress }: { progress: ProgressView | null }) {
                 {plan.plan.summary_ko}
               </p>
             </div>
+            <button
+              type="button"
+              disabled={!plan.plan.pob_code?.trim()}
+              title={plan.plan.pob_code?.trim() ? "빌드 코드를 복사하고 Solved Exile을 열어요" : "이 빌드에는 PoB 코드가 없어요"}
+              onClick={() => void openInSolvedExile()}
+            >
+              Solved Exile에서 열기
+            </button>
             <button type="button" className="primary" onClick={() => void send()}>
               게임에 가이드 보내기
             </button>
@@ -271,7 +298,6 @@ export function BuildTab({ progress }: { progress: ProgressView | null }) {
           {sendResult && (
             <p className={`message ${sendResult.ok ? "ok" : "error"}`} role="status">
               {sendResult.text}
-              {sendResult.ok && BUILD_NEEDS_RESTART && " · 게임을 다시 시작하면 반영돼요"}
             </p>
           )}
 
