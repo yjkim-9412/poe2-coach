@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "What the app's own pages may do.",
+  "windows": ["overlay", "companion"],
+  "permissions": ["core:default"]
+}
