@@ -1,4 +1,4 @@
-import { cardTitle, nameOf, NO_ORB, openSlotsText } from "../shared/format";
+import { cardTitle, nameOf, NO_ORB, openSlotsText, modItems } from "../shared/format";
 import type { Card as CardData, ModReason } from "../shared/types";
 import { CompassIcon } from "../shared/CompassIcon";
 
@@ -14,15 +14,16 @@ const KIND_LABEL: Record<CardData["kind"], string> = {
 
 const CLOSE_NOTE = "평가 키를 다시 누르면 닫혀요";
 
-function Mods({ label, mods, tone }: { label: string; mods: ModReason[]; tone: "good" | "weak" }) {
+function Mods({ label, mods, tone }: { label: string; mods: (ModReason | string)[]; tone: "good" | "weak" }) {
   if (mods.length === 0) return null;
   return (
     <div className={`mods ${tone}`}>
       <p className="card-label">{label}</p>
       <ul>
-        {mods.map((m) => (
-          <li key={m.mod_text}>
-            <span className="mod">{m.mod_text}</span> — {m.reason}
+        {modItems(mods).map((m, i) => (
+          <li key={i}>
+            <span className="mod">{m.text}</span>
+            {m.reason && ` — ${m.reason}`}
           </li>
         ))}
       </ul>

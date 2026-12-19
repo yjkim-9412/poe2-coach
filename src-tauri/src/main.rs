@@ -17,7 +17,7 @@ use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WindowEvent};
-use tauri_plugin_global_shortcut::{Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 /// How often the overlay looks for the game window and follows it.
 const FOLLOW_EVERY: Duration = Duration::from_millis(500);
@@ -33,6 +33,25 @@ struct OverlayState {
 /// Registers `key` (such as "F3") as the overlay toggle in place of the current one.
 pub fn set_toggle_hotkey(app: &AppHandle, key: &str) -> Result<(), String> {
     hotkeys::replace_shortcut(app, &app.state::<OverlayState>().toggle, key)
+}
+
+/// Registers the hotkeys when the game comes to the front and lets go of them when it leaves, so F2
+/// and F3 keep working in other programs.
+fn gate_hotkeys(app: &AppHandle, game_in_front: bool) {
+    let keys = app.state::<hotkeys::Keys>();
+    let mut gate = keys.0.lock().unwrap();
+    let Some(live) = gate.update(game_in_front) else { return };
+    let shortcuts = app.global_shortcut();
+    let toggle = *app.state::<OverlayState>().toggle.lock().unwrap();
+    for key in [toggle, hotkeys::eval_key(app)].into_iter().flatten() {
+        if live {
+            if let Err(e) = shortcuts.register(key) {
+                eprintln!("단축키를 등록하지 못했어요: {e}");
+            }
+        } else {
+            let _ = shortcuts.unregister(key);
+        }
+    }
 }
 
 pub fn set_corner(app: &AppHandle, corner: Corner) {
@@ -99,6 +118,7 @@ fn main() {
                 toggle: Mutex::new(None),
             });
             app.manage(hotkeys::EvalState::default());
+            app.manage(hotkeys::Keys::default());
             app.manage(chat::ChatState::default());
             if let Err(e) = set_toggle_hotkey(&handle, &settings.hotkey_toggle) {
                 eprintln!("{e}");
@@ -174,8 +194,10 @@ fn follow_game(app: AppHandle) {
         // The overlay shows only over the game in front, so only the front window needs a look.
         let game = game_hwnd.and_then(gamewin::game_window_at).or_else(gamewin::foreground_game_window);
         game_hwnd = game.as_ref().map(|g| g.hwnd);
-        let target = game
-            .filter(|g| gamewin::is_foreground(g.hwnd) && !state.user_hidden.load(Ordering::Relaxed))
+        let in_front = game.filter(|g| gamewin::is_foreground(g.hwnd));
+        gate_hotkeys(&app, in_front.is_some());
+        let target = in_front
+            .filter(|_| !state.user_hidden.load(Ordering::Relaxed))
             .map(|g| overlay_rect(g.rect, *state.corner.lock().unwrap(), g.scale()));
         match target {
             Some(r) => {

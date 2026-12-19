@@ -44,6 +44,8 @@ pub struct ParsedItem {
     pub corrupted: bool,
     pub implicits: Vec<String>,
     pub explicits: Vec<ModLine>,
+    /// An advanced copy (Ctrl+Alt+C) whose modifier headers were all understood, so its prefixes and
+    /// suffixes can be counted.
     pub advanced: bool,
 }
 
@@ -67,6 +69,8 @@ struct Labels {
     suffix: &'static str,
     implicit: [&'static str; 2],
     unique: &'static str,
+    /// Header words for lines that are not the item's own modifiers (socketed runes, enchantments).
+    not_own: [&'static str; 2],
 }
 
 const LANGS: [Labels; 2] = [
@@ -81,6 +85,7 @@ const LANGS: [Labels; 2] = [
         suffix: "Suffix",
         implicit: ["Implicit", "Corruption"],
         unique: "Unique",
+        not_own: ["Rune", "Enchant"],
     },
     Labels {
         item_class: "아이템 종류: ",
@@ -93,6 +98,7 @@ const LANGS: [Labels; 2] = [
         suffix: "접미어",
         implicit: ["고정", "타락"],
         unique: "고유",
+        not_own: ["룬", "인챈트"],
     },
 ];
 
@@ -111,15 +117,18 @@ static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\d+").unwrap());
 enum Group {
     Implicit,
     Explicit(Option<AffixKind>, Option<u8>),
-    /// Rune, enchantment and other lines that are not the item's own modifiers.
+    /// Rune and enchantment lines: not the item's own modifiers.
     Skip,
+    /// A header this parser does not know. Its lines are kept as modifiers of unknown kind, and the
+    /// free slots are then unknown.
+    Unknown(Option<u8>),
 }
 
-fn header_group(labels: &Labels, line: &str) -> Option<Group> {
-    let caps = MOD_HEADER.captures(line)?;
+fn header_group(labels: &Labels, line: &str) -> Group {
+    let Some(caps) = MOD_HEADER.captures(line) else { return Group::Unknown(None) };
     let kind = &caps["kind"];
     let tier = caps.name("tier").and_then(|t| t.as_str().parse().ok());
-    Some(if kind.contains(labels.prefix) {
+    if kind.contains(labels.prefix) {
         Group::Explicit(Some(AffixKind::Prefix), tier)
     } else if kind.contains(labels.suffix) {
         Group::Explicit(Some(AffixKind::Suffix), tier)
@@ -127,9 +136,11 @@ fn header_group(labels: &Labels, line: &str) -> Option<Group> {
         Group::Implicit
     } else if kind.contains(labels.unique) {
         Group::Explicit(None, tier)
-    } else {
+    } else if labels.not_own.iter().any(|w| kind.contains(w)) {
         Group::Skip
-    })
+    } else {
+        Group::Unknown(tier)
+    }
 }
 
 fn first_number<T: std::str::FromStr>(text: &str) -> Option<T> {
@@ -172,14 +183,16 @@ pub fn parse_item(text: &str) -> Option<ParsedItem> {
         advanced: false,
     };
     let mut explicit_section_seen = false;
+    // Some(all understood) once a section with modifier headers is read.
+    let mut headers: Option<bool> = None;
     for section in sections {
         if section.is_empty() {
             continue;
         }
         if section.iter().any(|l| l.starts_with('{')) {
-            item.advanced = true;
             explicit_section_seen = true;
-            read_advanced(labels, &section, &mut item);
+            let understood = read_advanced(labels, &section, &mut item);
+            headers = Some(headers.unwrap_or(true) && understood);
             continue;
         }
         if section.iter().all(|l| *l == labels.corrupted || is_property(l)) {
@@ -209,11 +222,14 @@ pub fn parse_item(text: &str) -> Option<ParsedItem> {
             );
         }
     }
+    item.advanced = headers == Some(true);
     Some(item)
 }
 
 /// One section of an advanced copy: each `{ … }` header owns the lines under it (a hybrid modifier has several).
-fn read_advanced(labels: &Labels, section: &[&str], item: &mut ParsedItem) {
+/// Returns false when a header was not understood.
+fn read_advanced(labels: &Labels, section: &[&str], item: &mut ParsedItem) -> bool {
+    let mut understood = true;
     let mut group: Option<Group> = None;
     let mut lines: Vec<&str> = Vec::new();
     let flush = |group: Option<Group>, lines: &mut Vec<&str>, item: &mut ParsedItem| {
@@ -223,13 +239,16 @@ fn read_advanced(labels: &Labels, section: &[&str], item: &mut ParsedItem) {
             _ if text.is_empty() => {}
             Some(Group::Implicit) => item.implicits.push(text.trim_end_matches(IMPLICIT_MARK).to_string()),
             Some(Group::Explicit(affix, tier)) => item.explicits.push(ModLine { text, affix, tier }),
+            Some(Group::Unknown(tier)) => item.explicits.push(ModLine { text, affix: None, tier }),
             Some(Group::Skip) | None => {}
         }
     };
     for line in section {
         if line.starts_with('{') {
             flush(group.take(), &mut lines, item);
-            group = Some(header_group(labels, line).unwrap_or(Group::Skip));
+            let g = header_group(labels, line);
+            understood &= !matches!(g, Group::Unknown(_));
+            group = Some(g);
         } else if *line == labels.corrupted {
             item.corrupted = true;
         } else if !is_reminder(line) {
@@ -237,6 +256,7 @@ fn read_advanced(labels: &Labels, section: &[&str], item: &mut ParsedItem) {
         }
     }
     flush(group, &mut lines, item);
+    understood
 }
 
 /// Free prefix and suffix room (spec 6.6 #4): rare 3/3, magic 1/1. Unknown without the advanced copy.

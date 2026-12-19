@@ -1,4 +1,4 @@
-import type { ActKey, Card, Fit, OpenSlots, SlotKind } from "./types";
+import type { ActKey, Card, Fit, ModReason, OpenSlots, SlotKind } from "./types";
 
 /** How long an event card stays on the overlay. */
 export const CARD_SECONDS = 8;
@@ -93,6 +93,11 @@ export function timeText(at: string, date = false): string {
   return date
     ? d.toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })
     : d.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" });
+}
+
+/** Verdict options as lines to show: good ones come with a reason, weak ones as plain text. */
+export function modItems(mods: (ModReason | string)[]): { text: string; reason: string | null }[] {
+  return mods.map((m) => (typeof m === "string" ? { text: m, reason: null } : { text: m.mod_text, reason: m.reason }));
 }
 
 export function todayKey(now = new Date()): string {

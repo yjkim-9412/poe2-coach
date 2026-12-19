@@ -1,18 +1,19 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../shared/api";
-import { fitLabel, NO_ORB, openSlotsText, timeText } from "../shared/format";
+import { fitLabel, modItems, NO_ORB, openSlotsText, timeText } from "../shared/format";
 import type { ItemEval, ModReason } from "../shared/types";
 import { useEvent } from "../shared/useEvent";
 
-function ModList({ title, mods }: { title: string; mods: ModReason[] }) {
+function ModList({ title, mods }: { title: string; mods: (ModReason | string)[] }) {
   if (mods.length === 0) return null;
   return (
     <>
       <h4>{title}</h4>
       <ul>
-        {mods.map((m) => (
-          <li key={m.mod_text}>
-            <strong>{m.mod_text}</strong> — {m.reason}
+        {modItems(mods).map((m, i) => (
+          <li key={i}>
+            <strong>{m.text}</strong>
+            {m.reason && ` — ${m.reason}`}
           </li>
         ))}
       </ul>

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { actLabel, cardTitle, fitLabel, gemStatus, nameOf, nextGemLevel, openSlotsText, slotLabel } from "./format";
+import { actLabel, cardTitle, fitLabel, gemStatus, nameOf, nextGemLevel, openSlotsText, slotLabel, modItems } from "./format";
 import type { ItemVerdict } from "./types";
 
 const verdict = (fit: ItemVerdict["verdict"]): ItemVerdict => ({
@@ -50,4 +50,14 @@ test("item card titles", () => {
 test("open slots say what is free, or how to see it", () => {
   expect(openSlotsText({ prefix: 1, suffix: 0, any: 1 })).toBe("빈 접두어 1 · 빈 접미어 0");
   expect(openSlotsText({ prefix: null, suffix: null, any: null })).toBe("빈 칸: 모름 (Ctrl+Alt+C로 복사하면 보여요)");
+});
+
+test("modItems shows weak options, which come as plain text, by their own text", () => {
+    expect(modItems(["화염 저항 +10%", "이동 속도 +5%"])).toEqual([
+      { text: "화염 저항 +10%", reason: null },
+      { text: "이동 속도 +5%", reason: null },
+    ]);
+    expect(modItems([{ mod_text: "최대 생명력 +80", reason: "빌드 핵심" }])).toEqual([
+      { text: "최대 생명력 +80", reason: "빌드 핵심" },
+    ]);
 });

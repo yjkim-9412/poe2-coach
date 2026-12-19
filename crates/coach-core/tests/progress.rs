@@ -179,3 +179,15 @@ fn nearest_stage_covers_unknown_and_past_levels() {
     assert_eq!(nearest_stage(&plan, 31), Some(1));
     assert_eq!(nearest_stage(&plan, 95), Some(1));
 }
+
+#[test]
+fn a_gem_carried_into_the_next_stage_is_not_announced_again() {
+    let plan = example();
+    let flurry = &plan.stages[1].skills[0];
+    assert_eq!(flurry.name_en, "Tempest Flurry");
+    assert_eq!(flurry.from_level, 8, "the gem has been in use since stage 1");
+    let mut p = playing("TestChar", 30, "G3_1");
+    let cards = p.apply(&level_up("TestChar", 31), Some(&plan), &Marks::default());
+    let [Card::LevelUp { gems, .. }] = cards.as_slice() else { panic!("{cards:?}") };
+    assert!(gems.is_empty(), "{gems:?}");
+}

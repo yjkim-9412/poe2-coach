@@ -108,3 +108,11 @@ fn item_classes_map_to_plan_slots() {
     assert_eq!(slots_for_item_class("Body Armours"), vec![SlotKind::Body]);
     assert!(slots_for_item_class("Stackable Currency").is_empty());
 }
+
+#[test]
+fn an_unrecognised_modifier_header_leaves_the_free_slots_unknown() {
+    let known = parse_item(&fixture("ko-rare-ring-advanced.constructed.txt")).unwrap();
+    let i = parse_item(&fixture("ko-rare-ring-advanced.constructed.txt").replace("접두어", "접두사")).unwrap();
+    assert_eq!(open_slots(&i), OpenSlots { prefix: None, suffix: None, any: None });
+    assert_eq!(i.explicits.len(), known.explicits.len(), "the lines under it are still read");
+}

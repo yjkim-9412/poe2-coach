@@ -3,7 +3,7 @@
 use crate::gamedata::{Gem, GameData, PassiveNode};
 use crate::pob::PobBuild;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 pub const FORMAT: &str = "poe2-coach/build-plan@1";
@@ -248,7 +248,8 @@ pub fn check(text: &str, data: &GameData) -> (Option<ResolvedPlan>, Report) {
 
 /// Checks a plan (spec 6.2.3) and resolves it. Returns `Some` only when there are no errors.
 pub fn validate(plan: &BuildPlan, data: &GameData) -> (Option<ResolvedPlan>, Report) {
-    let mut c = Checker { data, asc: data.ascendancy(&plan.ascendancy).map(|a| a.id.as_str()), rep: Report::default() };
+    let asc = data.ascendancy(&plan.ascendancy).map(|a| a.id.as_str());
+    let mut c = Checker { data, asc, rep: Report::default(), first_level: HashMap::new() };
     let pob_code = plan.pob_code.as_deref().map(str::trim).filter(|s| !s.is_empty());
     c.check_header(plan, pob_code.is_some());
     let pob = pob_code.and_then(|code| c.decode_pob(code, &plan.ascendancy));
@@ -307,6 +308,8 @@ struct Checker<'a> {
     /// The plan's ascendancy id; `None` when it is unknown (already reported).
     asc: Option<&'a str>,
     rep: Report,
+    /// Each skill gem's first level in the plan, so a gem carried into a later stage keeps it.
+    first_level: HashMap<String, u8>,
 }
 
 impl<'a> Checker<'a> {
@@ -457,11 +460,12 @@ impl<'a> Checker<'a> {
             }
             let Some(gem) = gem else { continue };
             self.warn_if_no_name_ko(format!("{kp}.name_ko"), &s.name_ko);
+            let from_level = *self.first_level.entry(gem.game_id.clone()).or_insert(s.from_level.unwrap_or(start));
             skills.push(ResolvedSkill {
                 game_id: gem.game_id.clone(),
                 name_en: gem.name.clone(),
                 name_ko: s.name_ko.clone(),
-                from_level: s.from_level.unwrap_or(start),
+                from_level,
                 supports,
                 note_ko: s.note_ko.clone(),
             });

@@ -105,7 +105,8 @@ export interface ModReason {
 export interface ItemVerdict {
   verdict: Fit;
   good_mods: ModReason[];
-  weak_mods: ModReason[];
+  /** Plain option text, with no reason. */
+  weak_mods: string[];
   /** One of the listed orbs, or "없음". */
   orb: string;
   orb_reason: string;

@@ -149,16 +149,14 @@ impl Progress {
                     return Vec::new();
                 }
                 self.level = *level;
-                let gems = plan
-                    .map(|p| {
-                        p.stages
-                            .iter()
-                            .flat_map(|s| &s.skills)
-                            .filter(|k| k.from_level == *level && !marks.gems_done.contains(&k.game_id))
-                            .cloned()
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                // A gem listed in several stages carries its first level, so it is named once.
+                let mut gems: Vec<ResolvedSkill> = Vec::new();
+                for k in plan.iter().flat_map(|p| &p.stages).flat_map(|s| &s.skills) {
+                    let new = k.from_level == *level && !marks.gems_done.contains(&k.game_id);
+                    if new && !gems.iter().any(|g| g.game_id == k.game_id) {
+                        gems.push(k.clone());
+                    }
+                }
                 let next_target = plan.and_then(|p| next_target(p, *level, marks)).cloned();
                 vec![Card::LevelUp { level: *level, next_target, gems }]
             }

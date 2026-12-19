@@ -32,19 +32,55 @@ pub struct EvalState {
     generation: AtomicU64,
 }
 
-/// Registers `key` in place of the shortcut held in `slot`.
+/// Whether the hotkeys are registered with Windows. They are only while the game is the window in
+/// front, so the same keys keep working in other programs.
+#[derive(Debug, Default)]
+pub struct KeyGate {
+    live: bool,
+}
+
+impl KeyGate {
+    /// The change to make as the game comes to the front or leaves it: `Some(true)` to register,
+    /// `Some(false)` to let go, `None` for no change.
+    pub fn update(&mut self, game_in_front: bool) -> Option<bool> {
+        if self.live == game_in_front {
+            return None;
+        }
+        self.live = game_in_front;
+        Some(game_in_front)
+    }
+}
+
+/// The gate as app state. Taken before a shortcut slot whenever shortcuts are registered or let go.
+#[derive(Default)]
+pub struct Keys(pub Mutex<KeyGate>);
+
+/// Puts `key` in place of the shortcut held in `slot`. It is registered at once only while the game
+/// is in front; otherwise it is registered and let go, to check no other program holds it.
 pub fn replace_shortcut(app: &AppHandle, slot: &Mutex<Option<Shortcut>>, key: &str) -> Result<(), String> {
     let wanted: Shortcut = key.parse().map_err(|_| format!("'{key}'는 단축키로 쓸 수 없어요."))?;
+    let keys = app.state::<Keys>();
+    let gate = keys.0.lock().unwrap();
     let mut current = slot.lock().unwrap();
     if *current == Some(wanted) {
         return Ok(());
     }
     let shortcuts = app.global_shortcut();
     shortcuts.register(wanted).map_err(|e| format!("'{key}' 단축키를 등록하지 못했어요: {e}"))?;
+    if !gate.live {
+        let _ = shortcuts.unregister(wanted);
+    }
     if let Some(old) = current.replace(wanted) {
-        let _ = shortcuts.unregister(old);
+        if gate.live {
+            let _ = shortcuts.unregister(old);
+        }
     }
     Ok(())
+}
+
+/// The evaluation key, when one is set.
+pub fn eval_key(app: &AppHandle) -> Option<Shortcut> {
+    *app.state::<EvalState>().key.lock().unwrap()
 }
 
 pub fn set_eval_hotkey(app: &AppHandle, key: &str) -> Result<(), String> {
@@ -177,6 +213,15 @@ pub fn prepare(clipboard: &str, plan: Option<&ResolvedPlan>, level: u8) -> Prepa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hotkeys_are_held_only_while_the_game_is_in_front() {
+        let mut gate = KeyGate::default();
+        assert_eq!(gate.update(false), None, "not held while the game is not in front, start included");
+        assert_eq!(gate.update(true), Some(true));
+        assert_eq!(gate.update(true), None);
+        assert_eq!(gate.update(false), Some(false));
+    }
     use coach_core::gamedata::GameData;
     use coach_core::plan::check;
 
