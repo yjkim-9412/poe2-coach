@@ -132,6 +132,17 @@ fn act_of_area_ids() {
 }
 
 #[test]
+fn level_up_card_fields_are_camel_case_all_the_way_down() {
+    let plan = example();
+    let mut p = playing("TestChar", 7, "G1_4");
+    let card = &p.apply(&level_up("TestChar", 8), Some(&plan), &Marks::default())[0];
+    let v = serde_json::to_value(card).unwrap();
+    assert_eq!(v["kind"], "levelUp");
+    assert!(v["nextTarget"]["nameEn"].is_string());
+    assert_eq!(v["gems"][0]["fromLevel"], 8);
+}
+
+#[test]
 fn cards_serialize_for_the_screen() {
     let card = Card::RepeatedDeath { area_id: "G2_3".into(), count: 3 };
     assert_eq!(serde_json::to_value(&card).unwrap(), serde_json::json!({"kind": "repeatedDeath", "areaId": "G2_3", "count": 3}));

@@ -304,7 +304,7 @@ pub fn card_text(card: &Card) -> (String, String) {
             let mut lines: Vec<String> = stage_title.iter().map(|t| format!("지금 단계: {t}")).collect();
             lines.extend(tips.iter().cloned());
             lines.push("저항과 생명력을 점검할 때예요.".to_string());
-            (format!("{} 진입", act_label(*act)), lines.join("\n"))
+            (format!("{} 시작", act_label(*act)), lines.join("\n"))
         }
         Card::RepeatedDeath { count, .. } => {
             (format!("같은 지역에서 {count}번째 사망"), "보조 창에서 생존 조언을 볼 수 있어요.".to_string())

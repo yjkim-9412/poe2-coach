@@ -124,6 +124,7 @@ impl SlotKind {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ResolvedPlan {
     pub plan: BuildPlan,
     pub ascendancy_id: String,
@@ -131,6 +132,7 @@ pub struct ResolvedPlan {
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ResolvedStage {
     pub title_ko: String,
     pub levels: [u8; 2],
@@ -143,6 +145,7 @@ pub struct ResolvedStage {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ResolvedTarget {
     pub node_id: String,
     pub name_en: String,
@@ -151,6 +154,7 @@ pub struct ResolvedTarget {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ResolvedSkill {
     pub game_id: String,
     pub name_en: String,
@@ -161,12 +165,14 @@ pub struct ResolvedSkill {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ResolvedSupport {
     pub game_id: String,
     pub name_en: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Issue {
     pub path: String,
     pub message_ko: String,

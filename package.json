@@ -8,9 +8,11 @@
     "build": "tsc --noEmit && vite build",
     "tauri": "tauri",
     "cli": "cargo build --release -p coach-cli && node tools/copy-cli.mjs",
-    "bundle": "npm run cli && tauri build --config src-tauri/tauri.bundle.conf.json"
+    "bundle": "npm run cli && tauri build --config src-tauri/tauri.bundle.conf.json",
+    "test": "vitest run"
   },
   "dependencies": {
+    "@fontsource/noto-sans-kr": "^5.3.2",
     "@tauri-apps/api": "^2.13.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
@@ -21,6 +23,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
     "typescript": "^7.1.2",
-    "vite": "^8.4.4"
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
   }
 }

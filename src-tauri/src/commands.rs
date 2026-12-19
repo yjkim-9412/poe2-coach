@@ -173,6 +173,12 @@ fn set_done(set: &mut std::collections::HashSet<String>, id: String, done: bool)
     }
 }
 
+/// What the player marked as done for the selected build.
+#[tauri::command]
+pub fn get_marks(state: State<'_, AppState>) -> Marks {
+    state.selected_marks()
+}
+
 #[tauri::command]
 pub fn mark_target(state: State<'_, AppState>, node_id: String, done: bool) -> Result<(), String> {
     mark(&state, |m| set_done(&mut m.targets_done, node_id, done))

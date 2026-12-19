@@ -69,6 +69,7 @@ fn main() {
             commands::get_progress,
             commands::set_character,
             commands::set_level,
+            commands::get_marks,
             commands::mark_target,
             commands::mark_gem,
             commands::get_settings,
