@@ -5,7 +5,9 @@ use crate::watch::{BuildEntry, Catalog};
 use coach_core::buildfile::{build_planner_dir, to_build_file, write_build};
 use coach_core::log::Restored;
 use coach_core::plan::ResolvedPlan;
+use coach_core::gamedata::GameData;
 use coach_core::progress::{current_stage, ActKey, Marks, Progress};
+use coach_core::roadmap::{character_tree, roadmap, Roadmap};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -185,6 +187,26 @@ pub fn mark_target(state: State<'_, AppState>, node_id: String, done: bool) -> R
 #[tauri::command]
 pub fn mark_gem(state: State<'_, AppState>, game_id: String, done: bool) -> Result<(), String> {
     mark(&state, |m| set_done(&mut m.gems_done, game_id, done))
+}
+
+/// Keeps the tree of a pasted PoB code of the player's character with the selected build (spec 6.7.1).
+/// The code itself is not kept and never goes to the AI.
+#[tauri::command]
+pub fn import_character_tree(state: State<'_, AppState>, code: String) -> Result<(), String> {
+    let (_, plan) = state.selected_plan().ok_or("빌드를 먼저 고르세요.")?;
+    let tree = character_tree(&code, &plan, GameData::bundled())?;
+    mark(&state, |m| m.character = Some(tree))
+}
+
+#[tauri::command]
+pub fn clear_character_tree(state: State<'_, AppState>) -> Result<(), String> {
+    mark(&state, |m| m.character = None)
+}
+
+/// How far each stage of the selected build has come, by the checks and the pasted tree.
+#[tauri::command]
+pub fn get_roadmap(state: State<'_, AppState>) -> Option<Roadmap> {
+    state.selected_plan().map(|(_, plan)| roadmap(&plan, &state.selected_marks()))
 }
 
 #[tauri::command]

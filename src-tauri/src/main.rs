@@ -74,7 +74,9 @@ fn main() {
                     if toggle == Some(*shortcut) {
                         toggle_overlay(app);
                     } else if hotkeys::is_eval_key(app, shortcut) {
-                        hotkeys::on_eval_pressed(app);
+                        // The player asked for a card: bring back an overlay they hid with the toggle key.
+                        let was_hidden = app.state::<OverlayState>().user_hidden.swap(false, Ordering::Relaxed);
+                        hotkeys::on_eval_pressed(app, was_hidden);
                     }
                 })
                 .build(),
@@ -90,6 +92,9 @@ fn main() {
             commands::get_marks,
             commands::mark_target,
             commands::mark_gem,
+            commands::import_character_tree,
+            commands::clear_character_tree,
+            commands::get_roadmap,
             commands::get_settings,
             commands::save_settings,
             commands::list_events,

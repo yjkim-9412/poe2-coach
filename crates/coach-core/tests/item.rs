@@ -116,3 +116,16 @@ fn an_unrecognised_modifier_header_leaves_the_free_slots_unknown() {
     assert_eq!(open_slots(&i), OpenSlots { prefix: None, suffix: None, any: None });
     assert_eq!(i.explicits.len(), known.explicits.len(), "the lines under it are still read");
 }
+
+/// A real copy from the Kakao client (Ctrl+Alt+C on a magic quarterstaff, 2026-12-19).
+#[test]
+fn a_real_korean_magic_weapon_copy_is_parsed() {
+    let i = parse_item(&fixture("ko-magic-quarterstaff-advanced.txt")).unwrap();
+    assert!(i.advanced);
+    assert_eq!((i.item_class.as_str(), i.rarity), ("육척봉", Rarity::Magic));
+    assert_eq!(i.item_level, Some(6));
+    assert_eq!(i.explicits.len(), 1);
+    assert_eq!(i.explicits[0].tier, Some(6));
+    assert_eq!(open_slots(&i), OpenSlots { prefix: Some(1), suffix: Some(0), any: Some(1) });
+    assert_eq!(slots_for_item_class(&i.item_class), vec![SlotKind::Weapon]);
+}

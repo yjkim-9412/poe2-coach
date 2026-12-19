@@ -1,4 +1,4 @@
-import type { ActKey, Card, Fit, ModReason, OpenSlots, SlotKind } from "./types";
+import type { ActKey, Card, Fit, Marks, ModReason, OpenSlots, SlotKind, StageProgress } from "./types";
 
 /** How long an event card stays on the overlay. */
 export const CARD_SECONDS = 8;
@@ -23,6 +23,16 @@ export function gemStatus(level: number, fromLevel: number, done: boolean, nextL
 export function nextGemLevel(planned: number[], level: number): number | null {
   const later = planned.filter((l) => l >= level);
   return later.length ? Math.min(...later) : null;
+}
+
+/** Checked by hand, or in the pasted character tree (as `Marks::target_done` in Rust). */
+export function targetTaken(marks: Marks, nodeId: string): boolean {
+  return marks.targets_done.includes(nodeId) || (marks.character?.nodes.includes(nodeId) ?? false);
+}
+
+export function stageProgressText(p: StageProgress): string {
+  const targets = `목표 ${p.targetsDone}/${p.targetsTotal}`;
+  return p.pathTotal > 0 ? `${targets} · 경로 ${p.pathTaken}/${p.pathTotal}` : targets;
 }
 
 export function actLabel(act: ActKey): string {

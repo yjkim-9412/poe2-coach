@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, errorText } from "../shared/api";
 import { useEvent } from "../shared/useEvent";
-import { BUILD_NEEDS_RESTART, gemStatus, nameOf, nextGemLevel, slotLabel } from "../shared/format";
-import type { BuildEntry, Issue, Marks, ProgressView, ResolvedPlan, ResolvedStage } from "../shared/types";
+import { BUILD_NEEDS_RESTART, gemStatus, nameOf, nextGemLevel, slotLabel, stageProgressText, targetTaken } from "../shared/format";
+import type { BuildEntry, Issue, Marks, ProgressView, ResolvedPlan, ResolvedStage, Roadmap } from "../shared/types";
 
 function Issues({ title, issues, tone }: { title: string; issues: Issue[]; tone: "error" | "warn" }) {
   if (issues.length === 0) return null;
@@ -109,20 +109,82 @@ function Slots({ stage }: { stage: ResolvedStage }) {
 function Targets({ stage, marks, onMark }: { stage: ResolvedStage; marks: Marks; onMark: OnMark }) {
   return (
     <div className="list">
-      {stage.targets.map((t, i) => (
-        <label key={t.nodeId} className="check panel">
-          <input
-            type="checkbox"
-            checked={marks.targets_done.includes(t.nodeId)}
-            onChange={(e) => onMark(t.nodeId, e.target.checked)}
-          />
-          <span>
-            {i + 1}. {nameOf(t)}
-            {t.noteKo && <span className="muted"> — {t.noteKo}</span>}
-          </span>
-        </label>
-      ))}
+      {stage.targets.map((t, i) => {
+        // A node in the pasted tree stays taken whatever the box says, so its box is not offered.
+        const inTree = !marks.targets_done.includes(t.nodeId) && targetTaken(marks, t.nodeId);
+        return (
+          <label key={t.nodeId} className="check panel">
+            <input
+              type="checkbox"
+              checked={targetTaken(marks, t.nodeId)}
+              disabled={inTree}
+              onChange={(e) => onMark(t.nodeId, e.target.checked)}
+            />
+            <span>
+              {i + 1}. {nameOf(t)}
+              {inTree && <span className="badge"> 붙여 넣은 트리</span>}
+              {t.noteKo && <span className="muted"> — {t.noteKo}</span>}
+            </span>
+          </label>
+        );
+      })}
     </div>
+  );
+}
+
+/** Pasting a PoB code of the player's own character (spec 6.7.1). */
+function CharacterPaste({ marks, roadmap, onChange }: { marks: Marks; roadmap: Roadmap | null; onChange: () => void }) {
+  const [code, setCode] = useState("");
+  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const tree = marks.character;
+
+  const run = async (action: Promise<void>, ok: string) => {
+    try {
+      await action;
+      setCode("");
+      setResult({ ok: true, text: ok });
+    } catch (e) {
+      setResult({ ok: false, text: errorText(e) });
+    }
+    onChange();
+  };
+
+  return (
+    <section className="section">
+      <h2>내 캐릭터 맞춰 보기</h2>
+      <p className="small muted">
+        PoB나 Solved Exile에서 내 캐릭터의 빌드 코드를 복사해 붙여 넣으면 찍은 노드를 목표와 비교해요. 코드는 AI에 보내지
+        않아요.
+      </p>
+      {tree && (
+        <p className="small">
+          {tree.level ? `레벨 ${tree.level} ` : ""}캐릭터 트리 · 찍은 노드 {tree.nodes.length}개
+          {tree.unknown > 0 && ` · 지금 게임 데이터에 없는 노드 ${tree.unknown}개는 뺐어요`}
+          {roadmap?.offPlan != null && ` · 계획 밖 노드 ${roadmap.offPlan}개`}{" "}
+          <button type="button" className="link" onClick={() => void run(api.clearCharacterTree(), "붙여 넣은 트리를 지웠어요.")}>
+            지우기
+          </button>
+        </p>
+      )}
+      <div className="row">
+        <input
+          type="text"
+          className="grow"
+          aria-label="내 캐릭터 빌드 코드"
+          placeholder="빌드 코드 붙여넣기"
+          value={code}
+          onChange={(e) => setCode(e.target.value)}
+        />
+        <button type="button" disabled={!code.trim()} onClick={() => void run(api.importCharacterTree(code), "트리를 맞춰 봤어요.")}>
+          맞춰 보기
+        </button>
+      </div>
+      {result && (
+        <p className={`message ${result.ok ? "ok" : "error"}`} role="status">
+          {result.text}
+        </p>
+      )}
+    </section>
   );
 }
 
@@ -130,16 +192,26 @@ export function BuildTab({ progress }: { progress: ProgressView | null }) {
   const [builds, setBuilds] = useState<BuildEntry[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [plan, setPlan] = useState<ResolvedPlan | null>(null);
-  const [marks, setMarks] = useState<Marks>({ targets_done: [], gems_done: [] });
+  const [marks, setMarks] = useState<Marks>({ targets_done: [], gems_done: [], character: null });
+  const [roadmap, setRoadmap] = useState<Roadmap | null>(null);
   const [stageIndex, setStageIndex] = useState<number | null>(null);
   const [sendResult, setSendResult] = useState<{ ok: boolean; text: string } | null>(null);
 
   const refresh = useCallback(async () => {
-    const [b, s, p, m] = await Promise.all([api.listBuilds(), api.getSettings(), api.getPlan(), api.getMarks()]);
+    const [b, s, p, m, r] = await Promise.all([
+      api.listBuilds(), api.getSettings(), api.getPlan(), api.getMarks(), api.getRoadmap(),
+    ]);
     setBuilds(b);
     setSelected(s.selected_build);
     setPlan(p);
     setMarks(m);
+    setRoadmap(r);
+  }, []);
+
+  const refreshMarks = useCallback(async () => {
+    const [m, r] = await Promise.all([api.getMarks(), api.getRoadmap()]);
+    setMarks(m);
+    setRoadmap(r);
   }, []);
 
   useEffect(() => void refresh(), [refresh]);
@@ -152,7 +224,7 @@ export function BuildTab({ progress }: { progress: ProgressView | null }) {
     await refresh();
   };
 
-  const marked = (action: Promise<void>) => void action.then(api.getMarks).then(setMarks);
+  const marked = (action: Promise<void>) => void action.then(refreshMarks);
   const markGem: OnMark = (id, done) => marked(api.markGem(id, done));
   const markTarget: OnMark = (id, done) => marked(api.markTarget(id, done));
 
@@ -203,11 +275,14 @@ export function BuildTab({ progress }: { progress: ProgressView | null }) {
             </p>
           )}
 
+          <CharacterPaste marks={marks} roadmap={roadmap} onChange={() => void refreshMarks()} />
+
           <div className="stages" role="group" aria-label="레벨 구간">
             {plan.stages.map((s, i) => (
               <button key={i} type="button" aria-pressed={i === shownIndex} onClick={() => setStageIndex(i)}>
                 레벨 {s.levels[0]}–{s.levels[1]} · {s.titleKo}
                 {i === current && " · 지금"}
+                {roadmap?.stages[i] && ` · ${stageProgressText(roadmap.stages[i])}`}
               </button>
             ))}
           </div>
@@ -226,7 +301,10 @@ export function BuildTab({ progress }: { progress: ProgressView | null }) {
               </div>
               <section className="section">
                 <h2>목표 노드</h2>
-                <p className="small muted">찍은 노드는 표시해 두면 레벨업 카드가 다음 목표로 넘어가요.</p>
+                <p className="small muted">
+                  {roadmap?.stages[shownIndex] && `${stageProgressText(roadmap.stages[shownIndex])} · `}
+                  찍은 노드는 표시해 두거나 위에 빌드 코드를 붙여 넣으면 레벨업 카드가 다음 목표로 넘어가요.
+                </p>
                 <Targets stage={stage} marks={marks} onMark={markTarget} />
               </section>
               {stage.tipsKo.length > 0 && (

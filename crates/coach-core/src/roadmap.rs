@@ -1,0 +1,82 @@
+//! The player's own passive tree against the plan (spec 6.7.1): a pasted PoB code of the character,
+//! and how far each stage has come.
+
+use crate::gamedata::GameData;
+use crate::plan::ResolvedPlan;
+use crate::pob::decode;
+use crate::progress::Marks;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, HashSet};
+
+/// The tree the player pasted, kept with the build's marks.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CharacterTree {
+    /// Passive node ids.
+    pub nodes: BTreeSet<String>,
+    pub level: Option<u8>,
+    /// Nodes of the code the bundled game data does not know (changed by a patch).
+    #[serde(default)]
+    pub unknown: usize,
+}
+
+/// Reads the tree in use from a PoB code of the player's character. Refused, with the reason in Korean,
+/// when the code is not a PoB code or is for another class or ascendancy than the plan.
+pub fn character_tree(code: &str, plan: &ResolvedPlan, data: &GameData) -> Result<CharacterTree, String> {
+    let build = decode(code).map_err(|e| e.to_string())?;
+    if let Some(asc) = data.ascendancy(&plan.ascendancy_id) {
+        if !build.class_name.eq_ignore_ascii_case(&asc.class) {
+            return Err(format!("이 코드의 직업({})이 빌드의 직업({})과 달라요.", build.class_name, asc.class));
+        }
+    }
+    if let Some(name) = &build.ascendancy_name {
+        if data.ascendancy(name).map(|a| a.id.as_str()) != Some(plan.ascendancy_id.as_str()) {
+            return Err(format!("이 코드의 전직({name})이 빌드의 전직과 달라요."));
+        }
+    }
+    let tree = build.trees.get(build.active_tree).ok_or("이 코드에는 패시브 트리가 없어요.")?;
+    let known: Vec<String> =
+        tree.node_hashes.iter().filter_map(|h| data.passive_by_hash(*h)).map(|n| n.id.clone()).collect();
+    Ok(CharacterTree { unknown: tree.node_hashes.len() - known.len(), nodes: known.into_iter().collect(), level: build.level })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StageProgress {
+    pub targets_done: usize,
+    pub targets_total: usize,
+    /// Nodes of the stage's `pob_tree` taken; both 0 for a stage without one.
+    pub path_taken: usize,
+    pub path_total: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Roadmap {
+    pub stages: Vec<StageProgress>,
+    /// Taken nodes that no stage's path or targets name. Only with a pasted tree and a plan that has a
+    /// path in some stage: without paths every small node would look off-plan.
+    pub off_plan: Option<usize>,
+}
+
+pub fn roadmap(plan: &ResolvedPlan, marks: &Marks) -> Roadmap {
+    let stages = plan
+        .stages
+        .iter()
+        .map(|s| StageProgress {
+            targets_done: s.targets.iter().filter(|t| marks.target_done(&t.node_id)).count(),
+            targets_total: s.targets.len(),
+            path_taken: s.tree_nodes.iter().filter(|n| marks.target_done(n)).count(),
+            path_total: s.tree_nodes.len(),
+        })
+        .collect();
+    let has_paths = plan.stages.iter().any(|s| !s.tree_nodes.is_empty());
+    let off_plan = marks.character.as_ref().filter(|_| has_paths).map(|tree| {
+        let planned: HashSet<&str> = plan
+            .stages
+            .iter()
+            .flat_map(|s| s.tree_nodes.iter().map(String::as_str).chain(s.targets.iter().map(|t| t.node_id.as_str())))
+            .collect();
+        tree.nodes.iter().filter(|n| !planned.contains(n.as_str())).count()
+    });
+    Roadmap { stages, off_plan }
+}

@@ -158,8 +158,9 @@ fn item_cards_serialize_for_the_overlay() {
     }))
     .unwrap();
     let slots = OpenSlots { prefix: Some(1), suffix: None, any: None };
-    let json = serde_json::to_value(Card::ItemResult { verdict, open_slots: slots }).unwrap();
+    let json = serde_json::to_value(Card::ItemResult { verdict, open_slots: slots, reused: true }).unwrap();
     assert_eq!(json["kind"], "itemResult");
+    assert_eq!(json["reused"], true);
     assert_eq!(json["verdict"]["summary"], "좋아요");
     assert_eq!(json["openSlots"]["prefix"], 1);
     assert_eq!(serde_json::to_value(Card::ItemPending).unwrap(), serde_json::json!({ "kind": "itemPending" }));

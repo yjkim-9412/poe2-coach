@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
-  BuildEntry, ChatAnswer, HistoryLine, ItemEval, Marks, ProgressView, ResolvedPlan, Settings, ToolStatus,
+  BuildEntry, ChatAnswer, HistoryLine, ItemEval, Marks, ProgressView, ResolvedPlan, Roadmap, Settings, ToolStatus,
 } from "./types";
 
 /** The app's commands (src-tauri/src/commands.rs). Failures reject with a Korean message. */
@@ -16,6 +16,10 @@ export const api = {
   getMarks: () => invoke<Marks>("get_marks"),
   markTarget: (nodeId: string, done: boolean) => invoke<void>("mark_target", { nodeId, done }),
   markGem: (gameId: string, done: boolean) => invoke<void>("mark_gem", { gameId, done }),
+  /** A PoB code of the player's character; refused with the reason when it does not fit the build. */
+  importCharacterTree: (code: string) => invoke<void>("import_character_tree", { code }),
+  clearCharacterTree: () => invoke<void>("clear_character_tree"),
+  getRoadmap: () => invoke<Roadmap | null>("get_roadmap"),
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
   listEvents: (day: string) => invoke<HistoryLine[]>("list_events", { day }),

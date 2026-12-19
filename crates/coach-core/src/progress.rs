@@ -4,6 +4,7 @@ use crate::item::OpenSlots;
 use crate::log::{LogEvent, Restored};
 use crate::plan::{ResolvedPlan, ResolvedSkill, ResolvedTarget};
 use crate::prompts::ItemVerdict;
+use crate::roadmap::CharacterTree;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -43,6 +44,16 @@ pub struct Marks {
     pub targets_done: HashSet<String>,
     /// Gem game ids.
     pub gems_done: HashSet<String>,
+    /// The tree of the player's character from a pasted PoB code (spec 6.7.1).
+    #[serde(default)]
+    pub character: Option<CharacterTree>,
+}
+
+impl Marks {
+    /// Taken: checked by hand, or in the pasted tree.
+    pub fn target_done(&self, node_id: &str) -> bool {
+        self.targets_done.contains(node_id) || self.character.as_ref().is_some_and(|c| c.nodes.contains(node_id))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -59,7 +70,9 @@ pub enum Card {
     },
     /// F2 was pressed on an item and Claude is evaluating it.
     ItemPending,
-    ItemResult { verdict: ItemVerdict, open_slots: OpenSlots },
+    /// Claude's answer. `reused`: the same question was answered before, so the saved answer is shown
+    /// and Claude is not asked again.
+    ItemResult { verdict: ItemVerdict, open_slots: OpenSlots, reused: bool },
     /// F2 was pressed but the clipboard holds no item.
     NoItem,
     Error { message_ko: String },
@@ -85,7 +98,7 @@ pub fn next_target<'a>(plan: &'a ResolvedPlan, level: u8, marks: &Marks) -> Opti
     let stage = &plan.stages[current_stage(plan, level)?];
     let [start, end] = stage.levels.map(usize::from);
     let passed = (usize::from(level) - start) * stage.targets.len() / (end - start + 1);
-    stage.targets[passed..].iter().find(|t| !marks.targets_done.contains(&t.node_id))
+    stage.targets[passed..].iter().find(|t| !marks.target_done(&t.node_id))
 }
 
 #[derive(Debug, Clone, Default, Serialize)]

@@ -13,6 +13,7 @@ const KIND_LABEL: Record<CardData["kind"], string> = {
 };
 
 const CLOSE_NOTE = "평가 키를 다시 누르면 닫혀요";
+const REUSED_NOTE = "같은 아이템의 이전 평가예요. AI를 다시 부르지 않았어요.";
 
 function Mods({ label, mods, tone }: { label: string; mods: (ModReason | string)[]; tone: "good" | "weak" }) {
   if (mods.length === 0) return null;
@@ -90,6 +91,7 @@ function Body({ card }: { card: CardData }) {
               </>
             )}
           </p>
+          {card.reused && <p className="card-note">{REUSED_NOTE}</p>}
           <p className="card-note">
             {openSlotsText(card.openSlots)} · {CLOSE_NOTE}
           </p>

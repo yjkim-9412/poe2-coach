@@ -142,6 +142,15 @@ pub fn list_item_evals(dir: &Path, limit: usize) -> Vec<serde_json::Value> {
     text.lines().rev().filter_map(|l| serde_json::from_str(l).ok()).take(limit).collect()
 }
 
+/// The newest item evaluation saved under `key`, the hash of the question Claude was asked.
+pub fn find_item_eval(dir: &Path, key: &str) -> Option<serde_json::Value> {
+    let text = std::fs::read_to_string(items_file(dir)).ok()?;
+    text.lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .find(|eval| eval["key"] == key)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,6 +186,22 @@ mod tests {
         assert_eq!(events.len(), 2);
         assert_eq!(events[1]["event"]["n"], 2);
         assert!(events[0]["at"].is_string());
+    }
+
+    #[test]
+    fn an_item_eval_is_found_by_its_key_newest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(find_item_eval(dir.path(), "a").is_none());
+        for (key, n) in [(Some("a"), 1), (Some("b"), 2), (Some("a"), 3), (None, 4)] {
+            let mut record = serde_json::json!({ "n": n });
+            if let Some(key) = key {
+                record["key"] = serde_json::json!(key);
+            }
+            append_item_eval(dir.path(), &record).unwrap();
+        }
+        assert_eq!(find_item_eval(dir.path(), "a").unwrap()["n"], 3);
+        assert_eq!(find_item_eval(dir.path(), "b").unwrap()["n"], 2);
+        assert!(find_item_eval(dir.path(), "c").is_none());
     }
 
     #[test]

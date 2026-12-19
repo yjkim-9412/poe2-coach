@@ -1,4 +1,5 @@
-//! Path of Building 2 export codes (optional in a build plan, spec 6.2.2): only class, ascendancy and tree sets are read.
+//! Path of Building 2 export codes: a build plan's optional code (spec 6.2.2) and a code of the player's own
+//! character (spec 6.7.1). Only class, ascendancy, level and tree sets are read.
 
 use base64::Engine;
 use std::fmt;
@@ -8,7 +9,11 @@ use std::io::Read;
 pub struct PobBuild {
     pub class_name: String,
     pub ascendancy_name: Option<String>,
+    /// The character level PoB was set to, when the code says.
+    pub level: Option<u8>,
     pub trees: Vec<PobTree>,
+    /// The index in `trees` of the tree PoB had open (`activeSpec`, counted from 1); 0 when missing or out of range.
+    pub active_tree: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -75,7 +80,9 @@ pub fn decode(code: &str) -> Result<PobBuild, PobError> {
         .filter(|a| !a.is_empty() && *a != "None")
         .map(str::to_string);
 
-    let trees = doc
+    let level = build.attribute("level").and_then(|l| l.parse().ok());
+
+    let trees: Vec<PobTree> = doc
         .descendants()
         .filter(|n| n.has_tag_name("Spec"))
         .map(|spec| PobTree {
@@ -94,5 +101,13 @@ pub fn decode(code: &str) -> Result<PobBuild, PobError> {
         })
         .collect();
 
-    Ok(PobBuild { class_name, ascendancy_name, trees })
+    let active_tree = doc
+        .descendants()
+        .find(|n| n.has_tag_name("Tree"))
+        .and_then(|t| t.attribute("activeSpec")?.parse::<usize>().ok())
+        .and_then(|n| n.checked_sub(1))
+        .filter(|&i| i < trees.len())
+        .unwrap_or(0);
+
+    Ok(PobBuild { class_name, ascendancy_name, level, trees, active_tree })
 }

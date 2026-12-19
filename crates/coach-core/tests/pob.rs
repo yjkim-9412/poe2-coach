@@ -61,3 +61,26 @@ fn pob_ascendancy_mismatch_is_an_error() {
     let (_, rep) = validate(&plan_with_pob(&xml, "Act 1"), GameData::bundled());
     assert!(rep.errors.iter().any(|e| e.path == "pob_code"), "{:?}", rep.errors);
 }
+
+#[test]
+fn decodes_the_character_level_and_the_tree_in_use() {
+    let b = decode(&encode_for_test(XML)).unwrap();
+    assert_eq!((b.level, b.active_tree), (None, 0));
+    let xml = XML.replace("<Build className", r#"<Build level="76" className"#).replace(r#"activeSpec="1""#, r#"activeSpec="2""#);
+    let b = decode(&encode_for_test(&xml)).unwrap();
+    assert_eq!((b.level, b.active_tree), (Some(76), 1));
+}
+
+#[test]
+fn a_tree_number_outside_the_trees_means_the_first() {
+    for spec in [r#"activeSpec="9""#, r#"activeSpec="0""#, r#"activeSpec="x""#, ""] {
+        let xml = XML.replace(r#"activeSpec="1""#, spec);
+        assert_eq!(decode(&encode_for_test(&xml)).unwrap().active_tree, 0, "{spec}");
+    }
+}
+
+#[test]
+fn the_real_code_uses_its_third_tree_at_level_76() {
+    let b = decode(include_str!("fixtures/pob/monk.txt")).unwrap();
+    assert_eq!((b.level, b.active_tree), (Some(76), 2));
+}

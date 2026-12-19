@@ -8,6 +8,8 @@ use coach_core::orbs::applicable_orbs;
 use coach_core::plan::ResolvedPlan;
 use coach_core::progress::{nearest_stage, Card};
 use coach_core::prompts::{item_eval_request, slot_criteria, ItemEvalRequest};
+use sha2::{Digest, Sha256};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -133,19 +135,41 @@ fn error_card(message_ko: &str) -> Card {
     Card::Error { message_ko: message_ko.to_string() }
 }
 
-/// One press: close the card that is up, or read the clipboard once and evaluate what is on it.
-pub fn on_eval_pressed(app: &AppHandle) {
+/// What one press of the evaluation key does.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Press {
+    /// The card is behind an overlay the player hid: showing the overlay again is the whole press.
+    Reveal,
+    /// Close the card that is up.
+    Close,
+    /// Read the clipboard once and evaluate what is on it.
+    Evaluate,
+}
+
+/// Decides a press from whether the player had hidden the overlay with the toggle key and whether
+/// an item card is up. A press never closes a card the player cannot see.
+pub fn press(overlay_was_hidden: bool, card_open: bool) -> Press {
+    match (overlay_was_hidden, card_open) {
+        (true, true) => Press::Reveal,
+        (false, true) => Press::Close,
+        (_, false) => Press::Evaluate,
+    }
+}
+
+/// One press. The caller has already shown the overlay again if the player had hidden it.
+pub fn on_eval_pressed(app: &AppHandle, overlay_was_hidden: bool) {
     let st = app.state::<EvalState>();
-    if st.card_open.load(Ordering::SeqCst) {
-        close_card(app);
-        return;
+    match press(overlay_was_hidden, st.card_open.load(Ordering::SeqCst)) {
+        Press::Reveal => return,
+        Press::Close => return close_card(app),
+        Press::Evaluate => {}
     }
     let generation = st.generation.fetch_add(1, Ordering::SeqCst) + 1;
     let text = app.clipboard().read_text().unwrap_or_default();
     let state = app.state::<AppState>();
     let selected = state.selected_plan();
     let level = state.tracking.lock().unwrap().progress.level;
-    let Ask { request, item, open_slots, stage_title } = match prepare(&text, selected.as_ref().map(|(_, p)| &**p), level) {
+    let Ask { request, item, open_slots, stage_title, key } = match prepare(&text, selected.as_ref().map(|(_, p)| &**p), level) {
         Prepared::NoItem => return show(app, Card::NoItem, generation),
         Prepared::NoBuild => {
             return show(app, error_card("빌드를 먼저 골라 주세요. 보조 창의 빌드 가이드에서 고를 수 있어요."), generation)
@@ -153,6 +177,9 @@ pub fn on_eval_pressed(app: &AppHandle) {
         Prepared::NoCriteria => return show(app, error_card("이 아이템 칸의 기준이 빌드에 없어요."), generation),
         Prepared::Ask(ask) => *ask,
     };
+    if let Some(card) = reused_card(&state.data_dir, &key) {
+        return show(app, card, generation);
+    }
     show(app, Card::ItemPending, generation);
     let build = selected.map(|(file, _)| file);
     let app = app.clone();
@@ -161,14 +188,14 @@ pub fn on_eval_pressed(app: &AppHandle) {
             Ok((verdict, by)) => {
                 let record = serde_json::json!({
                     "build": build, "stage": stage_title, "item": item, "openSlots": open_slots, "verdict": verdict,
-                    "model": by.label(),
+                    "model": by.label(), "key": key,
                 });
                 let dir = &app.state::<AppState>().data_dir;
                 if let Err(e) = store::append_item_eval(dir, &record) {
                     eprintln!("평가 기록을 쓰지 못했어요: {e}");
                 }
                 let _ = app.emit("items-changed", ());
-                Card::ItemResult { verdict, open_slots }
+                Card::ItemResult { verdict, open_slots, reused: false }
             }
             Err(e) => error_card(&e.message_ko()),
         };
@@ -195,6 +222,27 @@ pub struct Ask {
     pub item: ParsedItem,
     pub open_slots: OpenSlots,
     pub stage_title: String,
+    /// The hash of everything Claude is asked: the same item under the same stage rules and orbs gives
+    /// the same key, so its saved answer can be shown again instead of asking again.
+    pub key: String,
+}
+
+/// The SHA-256, in hex, of the question as Claude receives it.
+fn request_key(request: &ItemEvalRequest) -> String {
+    let mut hash = Sha256::new();
+    for part in [&request.system, &request.build_context, &request.user] {
+        hash.update(part.as_bytes());
+        hash.update([0]);
+    }
+    hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The answer saved for `key` as a card, when there is one.
+pub fn reused_card(dir: &Path, key: &str) -> Option<Card> {
+    let mut saved = store::find_item_eval(dir, key)?;
+    let verdict = serde_json::from_value(saved["verdict"].take()).ok()?;
+    let open_slots = serde_json::from_value(saved["openSlots"].take()).ok()?;
+    Some(Card::ItemResult { verdict, open_slots, reused: true })
 }
 
 /// Decides from the clipboard text, the selected plan and the level (0 when unknown).
@@ -207,12 +255,22 @@ pub fn prepare(clipboard: &str, plan: Option<&ResolvedPlan>, level: u8) -> Prepa
     }
     let slots = open_slots(&item);
     let request = item_eval_request(plan, stage, &item, &slots, &applicable_orbs(&item, &slots));
-    Prepared::Ask(Box::new(Ask { request, item, open_slots: slots, stage_title: plan.stages[stage].title_ko.clone() }))
+    let key = request_key(&request);
+    Prepared::Ask(Box::new(Ask { request, item, open_slots: slots, stage_title: plan.stages[stage].title_ko.clone(), key }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_evaluation_key_never_acts_on_a_card_the_player_cannot_see() {
+        // Overlay hidden with the toggle key, a card up: show it again rather than close it.
+        assert_eq!(press(true, true), Press::Reveal);
+        assert_eq!(press(true, false), Press::Evaluate);
+        assert_eq!(press(false, true), Press::Close);
+        assert_eq!(press(false, false), Press::Evaluate);
+    }
 
     #[test]
     fn hotkeys_are_held_only_while_the_game_is_in_front() {
@@ -269,11 +327,59 @@ Healthy Ruby Ring
     #[test]
     fn an_item_with_a_rule_is_sent_with_the_stage() {
         let Prepared::Ask(ask) = prepare(BODY, Some(&example()), 10) else { panic!("expected Ask") };
-        let Ask { request, item, open_slots, stage_title } = *ask;
+        let Ask { request, item, open_slots, stage_title, .. } = *ask;
         assert_eq!(item.base, "Waxed Jacket");
         assert_eq!(open_slots.prefix, Some(2));
         assert_eq!(stage_title, "1~3막");
         assert!(request.user.contains("최대 생명력"));
+    }
+
+    /// A magic quarterstaff as the Kakao client copies it: both of the example's stages have a weapon rule.
+    const STAFF: &str = "아이템 종류: 육척봉
+아이템 희귀도: 마법
+싸맨 육척봉 - 위험
+--------
+아이템 레벨: 6
+--------
+치명타 확률 12% 증가
+";
+
+    fn key_of(text: &str, level: u8) -> String {
+        let Prepared::Ask(ask) = prepare(text, Some(&example()), level) else { panic!("expected Ask") };
+        ask.key
+    }
+
+    #[test]
+    fn the_same_item_copied_again_has_the_same_key() {
+        let key = key_of(BODY, 10);
+        assert_eq!(key.len(), 64, "a SHA-256 in hex");
+        assert_eq!(key_of(&BODY.replace('\n', "\r\n"), 10), key);
+        assert_eq!(key_of(BODY, 20), key, "a level in the same stage asks the same question");
+    }
+
+    #[test]
+    fn another_roll_or_the_next_stage_has_another_key() {
+        assert_ne!(key_of(&BODY.replace("+25(20-29)", "+28(20-29)"), 10), key_of(BODY, 10));
+        assert_ne!(key_of(STAFF, 10), key_of(STAFF, 40), "the next stage asks with other rules");
+    }
+
+    #[test]
+    fn a_saved_answer_for_the_key_comes_back_as_a_reused_card() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(reused_card(dir.path(), "k"), None);
+        let record = serde_json::json!({
+            "key": "k",
+            "verdict": { "verdict": "fit", "good_mods": [], "weak_mods": [], "orb": "없음", "orb_reason": "", "summary": "좋아요" },
+            "openSlots": { "prefix": 1, "suffix": 0, "any": 1 },
+        });
+        store::append_item_eval(dir.path(), &record).unwrap();
+        let Some(Card::ItemResult { verdict, open_slots, reused }) = reused_card(dir.path(), "k") else {
+            panic!("expected the saved result")
+        };
+        assert!(reused);
+        assert_eq!(verdict.summary, "좋아요");
+        assert_eq!(open_slots, OpenSlots { prefix: Some(1), suffix: Some(0), any: Some(1) });
+        assert_eq!(reused_card(dir.path(), "other"), None);
     }
 
     #[test]

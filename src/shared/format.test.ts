@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
-import { actLabel, cardTitle, fitLabel, gemStatus, nameOf, nextGemLevel, openSlotsText, slotLabel, modItems } from "./format";
-import type { ItemVerdict } from "./types";
+import { actLabel, cardTitle, fitLabel, gemStatus, nameOf, nextGemLevel, openSlotsText, slotLabel, modItems, stageProgressText, targetTaken } from "./format";
+import type { ItemVerdict, Marks } from "./types";
 
 const verdict = (fit: ItemVerdict["verdict"]): ItemVerdict => ({
   verdict: fit, good_mods: [], weak_mods: [], orb: "없음", orb_reason: "", summary: "",
@@ -38,7 +38,7 @@ test("labels and names", () => {
 
 test("item card titles", () => {
   expect(cardTitle({ kind: "itemPending" })).toBe("아이템 평가 중");
-  expect(cardTitle({ kind: "itemResult", verdict: verdict("maybe"), openSlots: { prefix: 1, suffix: 0, any: 1 } })).toBe(
+  expect(cardTitle({ kind: "itemResult", verdict: verdict("maybe"), openSlots: { prefix: 1, suffix: 0, any: 1 }, reused: false })).toBe(
     "아이템 평가: 애매",
   );
   expect(cardTitle({ kind: "noItem" })).toBe("복사된 아이템이 없어요");
@@ -60,4 +60,17 @@ test("modItems shows weak options, which come as plain text, by their own text",
     expect(modItems([{ mod_text: "최대 생명력 +80", reason: "빌드 핵심" }])).toEqual([
       { text: "최대 생명력 +80", reason: "빌드 핵심" },
     ]);
+});
+
+test("a target is taken when checked by hand or in the pasted tree", () => {
+  const marks: Marks = { targets_done: ["a"], gems_done: [], character: { nodes: ["b"], level: 20, unknown: 0 } };
+  expect(targetTaken(marks, "a")).toBe(true);
+  expect(targetTaken(marks, "b")).toBe(true);
+  expect(targetTaken(marks, "c")).toBe(false);
+  expect(targetTaken({ ...marks, character: null }, "b")).toBe(false);
+});
+
+test("stage progress says the targets, and the path only when the stage has one", () => {
+  expect(stageProgressText({ targetsDone: 2, targetsTotal: 3, pathTaken: 0, pathTotal: 0 })).toBe("목표 2/3");
+  expect(stageProgressText({ targetsDone: 3, targetsTotal: 3, pathTaken: 30, pathTotal: 48 })).toBe("목표 3/3 · 경로 30/48");
 });

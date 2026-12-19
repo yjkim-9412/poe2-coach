@@ -90,7 +90,8 @@ export type Card =
   /** Sent again with `advice` once the AI answers. */
   | { kind: "repeatedDeath"; areaId: string; count: number; advice?: string }
   | { kind: "itemPending" }
-  | { kind: "itemResult"; verdict: ItemVerdict; openSlots: OpenSlots }
+  /** `reused`: the saved answer to the same question, shown without asking the AI again. */
+  | { kind: "itemResult"; verdict: ItemVerdict; openSlots: OpenSlots; reused: boolean }
   | { kind: "noItem" }
   | { kind: "error"; messageKo: string };
 
@@ -180,6 +181,30 @@ export interface Settings {
 export interface Marks {
   targets_done: string[];
   gems_done: string[];
+  /** The tree of a pasted PoB code of the player's character. */
+  character: CharacterTree | null;
+}
+
+export interface CharacterTree {
+  /** Passive node ids. */
+  nodes: string[];
+  level: number | null;
+  /** Nodes of the code the game data does not know. */
+  unknown: number;
+}
+
+/** `pathTaken`/`pathTotal` are 0 for a stage without a PoB path. */
+export interface StageProgress {
+  targetsDone: number;
+  targetsTotal: number;
+  pathTaken: number;
+  pathTotal: number;
+}
+
+export interface Roadmap {
+  stages: StageProgress[];
+  /** Taken nodes outside every stage; null without a pasted tree or without paths in the plan. */
+  offPlan: number | null;
 }
 
 /** One line of the day's history file. */

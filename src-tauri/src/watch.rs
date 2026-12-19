@@ -298,6 +298,9 @@ pub fn act_label(act: ActKey) -> String {
     }
 }
 
+/// Said with an answer saved for the same question (the overlay card says the same).
+const REUSED_NOTE: &str = "같은 아이템의 이전 평가예요. AI를 다시 부르지 않았어요.";
+
 /// A card as a Windows notification: title and body.
 pub fn card_text(card: &Card) -> (String, String) {
     let name = |ko: &Option<String>, en: &str| ko.clone().unwrap_or_else(|| en.to_string());
@@ -324,10 +327,13 @@ pub fn card_text(card: &Card) -> (String, String) {
             advice.clone().unwrap_or_else(|| "장비의 저항과 생명력을 점검해 보세요.".to_string()),
         ),
         Card::ItemPending => ("아이템 평가 중".to_string(), "AI가 아이템을 보고 있어요.".to_string()),
-        Card::ItemResult { verdict, .. } => {
+        Card::ItemResult { verdict, reused, .. } => {
             let mut body = verdict.summary.clone();
             if verdict.orb != NO_ORB {
                 body.push_str(&format!("\n추천 오브: {}", verdict.orb));
+            }
+            if *reused {
+                body.push_str(&format!("\n{REUSED_NOTE}"));
             }
             (format!("아이템 평가: {}", fit_label(verdict.verdict)), body)
         }
@@ -408,5 +414,17 @@ mod tests {
         let (title, body) = card_text(&Card::LevelUp { level: 8, next_target: Some(target), gems: Vec::new() });
         assert_eq!(title, "레벨 8");
         assert_eq!(body, "패시브 포인트 +1\n다음 목표: 신비한 자세");
+    }
+
+    #[test]
+    fn a_reused_answer_says_so_in_its_toast() {
+        let verdict: coach_core::prompts::ItemVerdict = serde_json::from_value(serde_json::json!({
+            "verdict": "fit", "good_mods": [], "weak_mods": [], "orb": NO_ORB, "orb_reason": "", "summary": "좋아요"
+        }))
+        .unwrap();
+        let open_slots = coach_core::item::OpenSlots { prefix: None, suffix: None, any: None };
+        let card = |reused| Card::ItemResult { verdict: verdict.clone(), open_slots, reused };
+        assert_eq!(card_text(&card(false)).1, "좋아요");
+        assert_eq!(card_text(&card(true)).1, format!("좋아요\n{REUSED_NOTE}"));
     }
 }
