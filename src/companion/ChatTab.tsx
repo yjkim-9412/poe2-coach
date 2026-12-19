@@ -4,7 +4,7 @@ import type { Source } from "../shared/types";
 
 type Turn =
   | { role: "user"; text: string }
-  | { role: "coach"; text: string; sources: Source[] }
+  | { role: "coach"; text: string; sources: Source[]; model: string }
   | { role: "error"; text: string };
 
 const EXAMPLES = ["2막 보스 패턴 알려줘", "카오스 오브 써도 돼?", "지금 레벨에서 뭘 준비해야 해?"];
@@ -55,7 +55,7 @@ export function ChatTab() {
     setLive("");
     api.chatSend(q).then(
       (a) => {
-        setTurns((t) => [...t, { role: "coach", text: a.text, sources: a.sources }]);
+        setTurns((t) => [...t, { role: "coach", text: a.text, sources: a.sources, model: a.model }]);
         setLive(null);
       },
       (e) => {
@@ -109,6 +109,7 @@ export function ChatTab() {
             <div key={i} className="bubble coach">
               <p>{t.text}</p>
               <Sources sources={t.sources} />
+              <p className="model small muted">답: {t.model}</p>
             </div>
           ) : (
             <div key={i} className={`bubble ${t.role}`}>

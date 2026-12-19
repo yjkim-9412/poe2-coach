@@ -5,8 +5,8 @@ use coach_core::item::{open_slots, parse_item, ParsedItem};
 use coach_core::orbs::applicable_orbs;
 use coach_core::plan::{validate, ResolvedPlan, SlotKind};
 use coach_core::prompts::{
-    death_advice_request, item_eval_request, sanitize_verdict, slot_criteria, Effort, ItemEvalRequest, ItemVerdict,
-    SYSTEM_RULES_KO,
+    death_advice_request, item_eval_request, parse_verdict, sanitize_verdict, slot_criteria, verdict_schema,
+    ItemEvalRequest, ItemVerdict, SYSTEM_RULES_KO,
 };
 
 /// The example plan with ring rules in both stages: stage 1 wants life, stage 2 wants critical chance.
@@ -49,7 +49,27 @@ fn eval_request_uses_current_stage_slot_criteria() {
     assert!(first.user.contains("+60(60-69) to maximum Life"));
     let second = ring_request(1);
     assert!(second.user.contains("2단계 반지 치명타") && !second.user.contains("1단계 반지 생명력"));
-    assert_eq!(first.effort, Effort::Medium);
+}
+
+#[test]
+fn eval_request_asks_for_one_json_object_with_only_listed_orbs() {
+    let r = ring_request(0);
+    let schema = verdict_schema(&r.allowed_orbs);
+    let mut names: Vec<String> = r.allowed_orbs.clone();
+    names.push("없음".into());
+    assert_eq!(schema["properties"]["orb"]["enum"], serde_json::json!(names));
+    assert!(r.user.contains("JSON") && r.user.contains(&serde_json::to_string(&schema).unwrap()));
+}
+
+#[test]
+fn parse_verdict_finds_the_json_in_the_answer() {
+    let json = r#"{"verdict":"fit","good_mods":[{"mod_text":"+60 to maximum Life","reason":"생명력"}],"weak_mods":["마나"],"orb":"없음","orb_reason":"","summary":"좋아요"}"#;
+    for text in [json.to_string(), format!("```json\n{json}\n```"), format!("평가예요.\n{json}\n끝")] {
+        let v = parse_verdict(&text).unwrap_or_else(|e| panic!("{e}: {text}"));
+        assert_eq!(v.weak_mods, vec!["마나".to_string()]);
+    }
+    assert!(parse_verdict("잘 모르겠어요").is_err());
+    assert!(parse_verdict(&json.replace("\"fit\"", "\"great\"")).is_err());
 }
 
 #[test]
@@ -115,16 +135,15 @@ fn build_context_holds_the_stage_and_comes_before_the_item() {
 }
 
 #[test]
-fn death_request_is_short_and_low_effort() {
+fn death_request_names_the_area_and_count() {
     let d = death_advice_request(&plan_with_rings(), 0, "G1_4", 3);
-    assert_eq!(d.effort, Effort::Low);
     assert!(d.user.contains("3번째") && d.user.contains("G1_4"));
 }
 
 mod chat {
     use super::plan_with_rings;
     use coach_core::orbs::orb_rules;
-    use coach_core::prompts::{chat_request, ChatContext, ChatTurn, Effort, Role, WEB_SEARCH_DOMAINS, WEB_SEARCH_TOOL};
+    use coach_core::prompts::{chat_request, ChatContext, ChatTurn, Role, WEB_SEARCH_DOMAINS};
 
     fn ctx() -> ChatContext {
         ChatContext {
@@ -143,19 +162,20 @@ mod chat {
     #[test]
     fn chat_allows_only_poe2_sites() {
         let r = chat_request(Some(&plan_with_rings()), &ctx(), &[], "보스 공략 알려줘");
-        assert_eq!(r.web_search_domains, WEB_SEARCH_DOMAINS.to_vec());
-        assert_eq!(WEB_SEARCH_TOOL, "web_search_20260318");
         assert_eq!(
             WEB_SEARCH_DOMAINS,
             ["poe2db.tw", "poe2wiki.net", "pathofexile.com", "poe.kakaogames.com", "maxroll.gg", "poe.ninja"]
         );
-        assert_eq!(r.effort, Effort::Medium);
+        // The command-line tools cannot be held to these sites, so the rules name them.
+        for d in WEB_SEARCH_DOMAINS {
+            assert!(r.system.contains(d), "{d} missing");
+        }
     }
 
     #[test]
     fn chat_system_asks_for_sources_and_patch_caveat() {
         let s = chat_request(None, &ctx(), &[], "q").system;
-        assert!(s.contains("출처") && s.contains("패치로 바뀌었을 수 있어요"));
+        assert!(s.contains("출처") && s.contains("https://") && s.contains("패치로 바뀌었을 수 있어요"));
     }
 
     #[test]

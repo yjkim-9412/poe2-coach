@@ -1,6 +1,6 @@
 //! The item-evaluation key (F2 by default; spec 6.6 and 6.10).
 
-use crate::claude::ClaudeClient;
+use crate::ai;
 use crate::commands::AppState;
 use crate::store::{self, CardMode};
 use crate::watch::card_text;
@@ -8,7 +8,7 @@ use coach_core::item::{open_slots, parse_item, OpenSlots, ParsedItem};
 use coach_core::orbs::applicable_orbs;
 use coach_core::plan::ResolvedPlan;
 use coach_core::progress::{nearest_stage, Card};
-use coach_core::prompts::{item_eval_request, sanitize_verdict, slot_criteria, ItemEvalRequest};
+use coach_core::prompts::{item_eval_request, slot_criteria, ItemEvalRequest};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -124,16 +124,11 @@ pub fn on_eval_pressed(app: &AppHandle) {
     let build = selected.map(|(file, _)| file);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let allowed = request.allowed_orbs.clone();
-        let answer = match ClaudeClient::from_env() {
-            Ok(client) => client.evaluate_item(request).await,
-            Err(e) => Err(e),
-        };
-        let card = match answer {
-            Ok(verdict) => {
-                let verdict = sanitize_verdict(verdict, &allowed);
+        let card = match ai::evaluate_item(request).await {
+            Ok((verdict, by)) => {
                 let record = serde_json::json!({
                     "build": build, "stage": stage_title, "item": item, "openSlots": open_slots, "verdict": verdict,
+                    "model": by.label(),
                 });
                 let dir = &app.state::<AppState>().data_dir;
                 if let Err(e) = store::append_item_eval(dir, &record) {
@@ -142,7 +137,7 @@ pub fn on_eval_pressed(app: &AppHandle) {
                 let _ = app.emit("items-changed", ());
                 Card::ItemResult { verdict, open_slots }
             }
-            Err(e) => error_card(e.message_ko()),
+            Err(e) => error_card(&e.message_ko()),
         };
         show(&app, card, generation);
     });

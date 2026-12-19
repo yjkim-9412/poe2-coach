@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai;
 mod chat;
-mod claude;
 mod commands;
 mod gamewin;
 mod hotkeys;
@@ -75,7 +75,7 @@ fn main() {
             commands::save_settings,
             commands::list_events,
             commands::list_item_evals,
-            commands::claude_status,
+            commands::ai_status,
             chat::chat_send,
             chat::chat_clear,
             chat::open_link,

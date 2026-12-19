@@ -6,12 +6,6 @@ use crate::plan::{ResolvedPlan, ResolvedStage, SlotPlan};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Effort {
-    Low,
-    Medium,
-}
-
 /// The fixed rules of spec 6.8, for item evaluation and death advice (the chat has its own).
 pub const SYSTEM_RULES_KO: &str = "- 받은 정보만 근거로 한다.
 - 옵션이나 오브 효과를 지어내지 않는다.
@@ -33,7 +27,6 @@ pub struct ItemEvalRequest {
     pub build_context: String,
     pub user: String,
     pub allowed_orbs: Vec<String>,
-    pub effort: Effort,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,7 +34,6 @@ pub struct TextRequest {
     pub system: String,
     pub build_context: String,
     pub user: String,
-    pub effort: Effort,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -203,13 +195,34 @@ pub fn item_eval_request(
     for o in orbs {
         user.push_str(&format!("- {}: {} 위험: {}\n", o.name_ko, o.effect_ko, o.risk_ko));
     }
-    ItemEvalRequest {
-        system: system_prompt(ITEM_TASK),
-        build_context: build_context(plan, stage),
-        user,
-        allowed_orbs: orbs.iter().map(|o| o.name_ko.clone()).collect(),
-        effort: Effort::Medium,
+    let allowed_orbs: Vec<String> = orbs.iter().map(|o| o.name_ko.clone()).collect();
+    user.push_str(&format!(
+        "\n답은 아래 JSON 스키마에 맞는 JSON 객체 하나로만 쓴다. 다른 글이나 코드 블록 표시는 쓰지 않는다.\n{}\n",
+        verdict_schema(&allowed_orbs)
+    ));
+    ItemEvalRequest { system: system_prompt(ITEM_TASK), build_context: build_context(plan, stage), user, allowed_orbs }
+}
+
+/// The verdict's JSON schema, with `orb` limited to the listed orbs and "없음" (spec 6.6 #6).
+pub fn verdict_schema(allowed_orbs: &[String]) -> serde_json::Value {
+    let mut schema = serde_json::to_value(schemars::schema_for!(ItemVerdict)).expect("a schema is JSON");
+    if let Some(o) = schema.as_object_mut() {
+        o.remove("$schema");
     }
+    let names: Vec<&str> = allowed_orbs.iter().map(String::as_str).chain([NO_ORB]).collect();
+    schema["properties"]["orb"]["enum"] = serde_json::json!(names);
+    schema
+}
+
+/// The verdict in an answer: the JSON object in it, with or without a code fence around it.
+pub fn parse_verdict(answer: &str) -> Result<ItemVerdict, String> {
+    let (Some(start), Some(end)) = (answer.find('{'), answer.rfind('}')) else {
+        return Err("답에 JSON이 없어요".into());
+    };
+    if end < start {
+        return Err("답에 JSON이 없어요".into());
+    }
+    serde_json::from_str(&answer[start..=end]).map_err(|e| format!("평가 JSON을 읽지 못했어요: {e}"))
 }
 
 /// An orb that was not on the list becomes "없음" (spec 6.6 #6).
@@ -229,12 +242,9 @@ pub fn death_advice_request(plan: &ResolvedPlan, stage: usize, area_id: &str, co
         system: system_prompt(DEATH_TASK),
         build_context: build_context(plan, stage),
         user: format!("지역 {area_id}에서 {count}번째로 쓰러졌어요. 무엇을 점검하면 좋을까요?"),
-        effort: Effort::Low,
     }
 }
 
-/// The chat's server-side web search tool (spec 6.7).
-pub const WEB_SEARCH_TOOL: &str = "web_search_20260318";
 /// The only sites the chat may search (spec 6.7).
 pub const WEB_SEARCH_DOMAINS: [&str; 6] =
     ["poe2db.tw", "poe2wiki.net", "pathofexile.com", "poe.kakaogames.com", "maxroll.gg", "poe.ninja"];
@@ -267,8 +277,6 @@ pub struct ChatRequest {
     pub system: String,
     pub build_context: String,
     pub messages: Vec<ChatTurn>,
-    pub web_search_domains: Vec<&'static str>,
-    pub effort: Effort,
 }
 
 /// Past turns sent with a question (spec 6.7).
@@ -278,8 +286,8 @@ const CHAT_SYSTEM: &str = "너는 Path of Exile 2 한국 서버(카카오) 플�
 
 규칙:
 - 한국어로, 짧고 바로 쓸 수 있게 답한다. 마크다운 기호(**, #, 표) 없이 평문으로 쓰고, 목록은 \"- \"로 쓴다.
-- 게임이 패치마다 바뀌니, 수치·패턴·최신 정보가 필요하면 웹 검색을 쓴다. 검색은 POE2 자료 사이트에서만 된다.
-- 웹 검색 결과를 썼으면 답 끝에 \"출처:\" 줄을 두고 사이트 이름과 주소를 적는다.
+- 게임이 패치마다 바뀌니, 수치·패턴·최신 정보가 필요하면 웹 검색을 쓴다. 검색은 아래 POE2 자료 사이트에서만 한다.
+- 웹 검색 결과를 썼으면 답 끝에 \"출처:\" 줄을 두고, 쓴 페이지의 전체 주소(https://…)를 한 줄에 하나씩 적는다.
 - 검색 없이 일반 지식으로 답했으면 답 끝에 \"패치로 바뀌었을 수 있어요\"를 붙인다.
 - 오브 효과는 맥락의 오브 규칙표에 있는 것만 단정한다. 표에 없는 효과는 확실하지 않다고 말한다.
 - 옵션 이름이나 수치를 지어내지 않는다.
@@ -335,11 +343,6 @@ pub fn chat_request(plan: Option<&ResolvedPlan>, ctx: &ChatContext, history: &[C
     let mut messages = recent[first_question..].to_vec();
     messages.push(ChatTurn { role: Role::User, text: format!("{}\n{question}", situation(ctx)) });
 
-    ChatRequest {
-        system: CHAT_SYSTEM.to_string(),
-        build_context: build,
-        messages,
-        web_search_domains: WEB_SEARCH_DOMAINS.to_vec(),
-        effort: Effort::Medium,
-    }
+    let system = format!("{CHAT_SYSTEM}\n- 웹 검색과 페이지 읽기는 이 사이트에서만 한다: {}.", WEB_SEARCH_DOMAINS.join(", "));
+    ChatRequest { system, build_context: build, messages }
 }

@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { BuildEntry, ChatAnswer, HistoryLine, ItemEval, Marks, ProgressView, ResolvedPlan, Settings } from "./types";
+import type {
+  BuildEntry, ChatAnswer, HistoryLine, ItemEval, Marks, ProgressView, ResolvedPlan, Settings, ToolStatus,
+} from "./types";
 
 /** The app's commands (src-tauri/src/commands.rs). Failures reject with a Korean message. */
 export const api = {
@@ -19,8 +21,8 @@ export const api = {
   listEvents: (day: string) => invoke<HistoryLine[]>("list_events", { day }),
   /** Newest first. */
   listItemEvals: () => invoke<ItemEval[]>("list_item_evals"),
-  /** Resolves when Claude answers with the credentials the app finds. */
-  claudeStatus: () => invoke<void>("claude_status"),
+  /** Which AI tools are installed, in the order they are asked. Sends nothing. */
+  aiStatus: () => invoke<ToolStatus[]>("ai_status"),
   /** Streams `chat-delta` / `chat-restart` while it waits for the whole answer. */
   chatSend: (question: string) => invoke<ChatAnswer>("chat_send", { question }),
   chatClear: () => invoke<void>("chat_clear"),
@@ -30,7 +32,7 @@ export const api = {
 
 /**
  * Events the app sends: `card`, `item-card`, `item-card-close`, `items-changed`, `chat-delta`, `chat-restart`,
- * `chat-done`, `builds-changed`, `progress-changed`, `overlay-visible`.
+ * `builds-changed`, `progress-changed`.
  */
 export function onEvent<T>(name: string, handler: (payload: T) => void): Promise<UnlistenFn> {
   return listen<T>(name, (e) => handler(e.payload));

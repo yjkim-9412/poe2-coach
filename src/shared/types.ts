@@ -87,7 +87,7 @@ export interface BuildEntry {
 export type Card =
   | { kind: "levelUp"; level: number; nextTarget: ResolvedTarget | null; gems: ResolvedSkill[] }
   | { kind: "actChanged"; act: ActKey; stageTitle: string | null; tips: string[] }
-  /** Sent again with `advice` once Claude answers. */
+  /** Sent again with `advice` once the AI answers. */
   | { kind: "repeatedDeath"; areaId: string; count: number; advice?: string }
   | { kind: "itemPending" }
   | { kind: "itemResult"; verdict: ItemVerdict; openSlots: OpenSlots }
@@ -101,7 +101,7 @@ export interface ModReason {
   reason: string;
 }
 
-/** Claude's answer, as its output schema names it (snake_case). */
+/** The AI's verdict, as its JSON schema names it (snake_case). */
 export interface ItemVerdict {
   verdict: Fit;
   good_mods: ModReason[];
@@ -198,4 +198,12 @@ export interface Source {
 export interface ChatAnswer {
   text: string;
   sources: Source[];
+  /** Which tool answered, such as "Claude Opus 5.5". */
+  model: string;
+}
+
+/** One of the AI tools, in the order they are asked. */
+export interface ToolStatus {
+  name: string;
+  found: boolean;
 }

@@ -6,7 +6,7 @@ use crate::store::{self, CardMode};
 use coach_core::gamedata::GameData;
 use coach_core::log::{parse_line, restore, LogEvent, LogTail, RESTORE_BYTES};
 use coach_core::plan::{load_plan, validate, Issue, ResolvedPlan};
-use crate::claude::ClaudeClient;
+use crate::ai;
 use coach_core::progress::{nearest_stage, ActKey, Card, Progress};
 use coach_core::prompts::{death_advice_request, Fit, NO_ORB};
 use notify::{RecursiveMode, Watcher};
@@ -287,7 +287,7 @@ fn deliver(app: &AppHandle, card: &Card) {
     }
 }
 
-/// Asks Claude for a sentence or two and shows the death card again with them (spec 6.5).
+/// Asks the AI for a sentence or two and shows the death card again with them (spec 6.5).
 /// Without a build or an answer the card stays as it was.
 fn add_death_advice(app: &AppHandle, area_id: String, count: u32) {
     let state = app.state::<AppState>();
@@ -297,11 +297,7 @@ fn add_death_advice(app: &AppHandle, area_id: String, count: u32) {
     let request = death_advice_request(&plan, stage, &area_id, count);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let answer = match ClaudeClient::from_env() {
-            Ok(client) => client.death_advice(request).await,
-            Err(e) => Err(e),
-        };
-        match answer {
+        match ai::death_advice(request).await {
             Ok(advice) => show_card(&app, &Card::RepeatedDeath { area_id, count, advice: Some(advice) }),
             Err(e) => eprintln!("사망 조언을 받지 못했어요: {e:?}"),
         }

@@ -1,11 +1,11 @@
 //! "코치에게 묻기" (spec 6.7): the conversation lives in memory and ends with the app.
 
-use crate::claude::{ChatAnswer, ChatDelta, ClaudeClient};
+use crate::ai::{self, allowed_link, ChatAnswer, ChatDelta};
 use crate::commands::AppState;
 use crate::store;
 use crate::watch::{act_label, fit_label};
 use coach_core::progress::{nearest_stage, ActKey};
-use coach_core::prompts::{chat_request, ChatContext, ChatTurn, Fit, Role, WEB_SEARCH_DOMAINS};
+use coach_core::prompts::{chat_request, ChatContext, ChatTurn, Fit, Role};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
@@ -29,16 +29,6 @@ impl Drop for Busy<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::SeqCst);
     }
-}
-
-/// Whether a source link may be opened: https on one of the sites the chat may search.
-pub fn allowed_link(url: &str) -> bool {
-    let Ok(url) = tauri::Url::parse(url) else { return false };
-    let Some(host) = url.host_str() else { return false };
-    url.scheme() == "https"
-        && url.username().is_empty()
-        && url.password().is_none()
-        && WEB_SEARCH_DOMAINS.iter().any(|d| host == *d || host.ends_with(&format!(".{d}")))
 }
 
 /// One line for a card in today's history, such as "레벨 12". Other events give none.
@@ -77,7 +67,7 @@ fn context(state: &AppState) -> (Option<coach_core::plan::ResolvedPlan>, ChatCon
 }
 
 /// Asks the coach. The answer streams to the companion as `chat-delta` (text) and `chat-restart`
-/// (drop the text so far), then comes back whole, also as `chat-done`. Errors are Korean.
+/// (drop the text so far), then comes back whole. Errors are Korean.
 #[tauri::command]
 pub async fn chat_send(app: AppHandle, question: String) -> Result<ChatAnswer, String> {
     let question = question.trim().to_string();
@@ -94,18 +84,15 @@ pub async fn chat_send(app: AppHandle, question: String) -> Result<ChatAnswer, S
         let history = chat.history.lock().unwrap().clone();
         chat_request(plan.as_ref(), &ctx, &history, &question)
     };
-    let client = ClaudeClient::from_env().map_err(|e| e.message_ko().to_string())?;
-    let answer = client
-        .chat_stream(request, |d| {
-            let _ = match d {
-                ChatDelta::Text(t) => app.emit_to("companion", "chat-delta", t),
-                ChatDelta::Restart => app.emit_to("companion", "chat-restart", ()),
-            };
-        })
-        .await
-        .map_err(|e| e.message_ko().to_string())?;
+    let answer = ai::chat(request, |d| {
+        let _ = match d {
+            ChatDelta::Text(t) => app.emit_to("companion", "chat-delta", t),
+            ChatDelta::Restart => app.emit_to("companion", "chat-restart", ()),
+        };
+    })
+    .await
+    .map_err(|e| e.message_ko())?;
     remember(&mut chat.history.lock().unwrap(), &question, &answer.text);
-    let _ = app.emit_to("companion", "chat-done", &answer);
     Ok(answer)
 }
 
@@ -133,19 +120,6 @@ fn remember(history: &mut Vec<ChatTurn>, question: &str, answer: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_poe2_sites_open() {
-        assert!(allowed_link("https://poe2db.tw/kr/Chaos_Orb"));
-        assert!(allowed_link("https://www.pathofexile.com/forum/view-thread/1"));
-        assert!(allowed_link("https://maxroll.gg/poe2/build-guides/x"));
-        assert!(!allowed_link("http://poe2db.tw/kr/Chaos_Orb"));
-        assert!(!allowed_link("https://poe2db.tw.evil.example/"));
-        assert!(!allowed_link("https://evilpoe2db.tw/"));
-        assert!(!allowed_link("https://user@evil.example/?poe2db.tw"));
-        assert!(!allowed_link("file:///C:/Windows/system32/calc.exe"));
-        assert!(!allowed_link("not a url"));
-    }
 
     #[test]
     fn history_lines_are_short_korean() {

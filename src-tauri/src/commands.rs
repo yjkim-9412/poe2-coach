@@ -213,11 +213,10 @@ pub fn list_item_evals(state: State<'_, AppState>) -> Vec<serde_json::Value> {
     store::list_item_evals(&state.data_dir, crate::hotkeys::ITEMS_SHOWN)
 }
 
-/// Whether Claude answers with the credentials the SDK finds (a free request). The error is Korean.
+/// Which of the AI tools are installed, in the order they are asked. Nothing is sent.
 #[tauri::command]
-pub async fn claude_status() -> Result<(), String> {
-    let client = crate::claude::ClaudeClient::from_env().map_err(|e| e.message_ko().to_string())?;
-    client.check().await.map_err(|e| e.message_ko().to_string())
+pub fn ai_status() -> Vec<crate::ai::ToolStatus> {
+    crate::ai::status()
 }
 
 /// One day's events (`YYYY-MM-DD`), oldest first.
