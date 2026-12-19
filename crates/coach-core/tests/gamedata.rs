@@ -24,12 +24,16 @@ fn pob_hash_maps_to_string_id() {
 }
 
 #[test]
-fn gem_game_id_can_differ_from_pob_key() {
-    let g = GameData::bundled()
-        .gem_by_pob_key("Metadata/Items/Gems/SkillGemCompressedDurationSupport")
-        .unwrap();
-    assert_eq!(g.game_id, "Metadata/Items/Gems/SupportGemFastForward");
-    assert!(g.support);
+fn pob_key_finds_the_game_id_when_they_differ() {
+    let found = GameData::bundled().find_gems("Metadata/Items/Gems/SkillGemCompressedDurationSupport");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].game_id, "Metadata/Items/Gems/SupportGemFastForward");
+    assert!(found[0].support);
+}
+
+#[test]
+fn passive_id_is_found_like_a_name() {
+    assert_eq!(GameData::bundled().find_passives("energy_shield_recovery12")[0].name, "Mystic Stance");
 }
 
 #[test]

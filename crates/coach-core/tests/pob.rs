@@ -1,13 +1,13 @@
+mod common;
+
 use base64::Engine;
 use coach_core::gamedata::GameData;
-use coach_core::plan::{load_plan, validate};
+use coach_core::plan::validate;
 use coach_core::pob::decode;
 use std::io::Write;
 
 const XML: &str = r#"<PathOfBuilding2><Build className="Monk" ascendClassName="Acolyte of Chayula"/>
 <Tree activeSpec="1"><Spec title="Act 1" nodes="63064,44683,70000"/><Spec title="Endgame" nodes="63064"/></Tree></PathOfBuilding2>"#;
-
-const EXAMPLE: &str = include_str!("../data/example-plan.json");
 
 fn encode_for_test(xml: &str) -> String {
     let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
@@ -16,10 +16,10 @@ fn encode_for_test(xml: &str) -> String {
 }
 
 fn plan_with_pob(xml: &str, tree: &str) -> coach_core::plan::BuildPlan {
-    let mut v: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
-    v["pob_code"] = encode_for_test(xml).into();
-    v["stages"][0]["pob_tree"] = tree.into();
-    load_plan(&v.to_string()).unwrap()
+    common::example_with(|v| {
+        v["pob_code"] = encode_for_test(xml).into();
+        v["stages"][0]["pob_tree"] = tree.into();
+    })
 }
 
 #[test]

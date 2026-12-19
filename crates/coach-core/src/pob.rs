@@ -41,16 +41,24 @@ impl std::error::Error for PobError {}
 /// Node ids at or above this are cluster-jewel virtual nodes; PoB2's `.build` export skips them too.
 const CLUSTER_NODE_MIN: u32 = 65536;
 
+/// PoB codes are URL-safe base64; sites differ on padding, so either is accepted.
+const BASE64: base64::engine::GeneralPurpose = base64::engine::GeneralPurpose::new(
+    &base64::alphabet::URL_SAFE,
+    base64::engine::GeneralPurposeConfig::new().with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent),
+);
+
 pub fn decode(code: &str) -> Result<PobBuild, PobError> {
-    let cleaned: String = code.chars().filter(|c| !c.is_whitespace()).collect();
-    let cleaned = cleaned.replace('+', "-").replace('/', "_");
-    let bytes = base64::engine::GeneralPurpose::new(
-        &base64::alphabet::URL_SAFE,
-        base64::engine::GeneralPurposeConfig::new()
-            .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent),
-    )
-    .decode(cleaned.as_bytes())
-    .map_err(|_| PobError::Base64)?;
+    // Codes pasted from forums may wrap lines or use the standard alphabet.
+    let cleaned: String = code
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| match c {
+            '+' => '-',
+            '/' => '_',
+            c => c,
+        })
+        .collect();
+    let bytes = BASE64.decode(cleaned.as_bytes()).map_err(|_| PobError::Base64)?;
     let mut xml = String::new();
     flate2::read::ZlibDecoder::new(bytes.as_slice())
         .read_to_string(&mut xml)

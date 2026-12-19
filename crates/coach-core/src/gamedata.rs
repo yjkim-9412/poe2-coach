@@ -23,7 +23,15 @@ impl NodeKind {
             NodeKind::Other => "other",
         }
     }
+
+    /// Notables and keystones: the nodes a plan names as targets.
+    pub fn is_named(self) -> bool {
+        matches!(self, NodeKind::Notable | NodeKind::Keystone)
+    }
 }
+
+/// Most hits `GameData::search` returns (the CLI `find` command and AGENTS.md say the same).
+pub const FIND_LIMIT: usize = 20;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PassiveNode {
@@ -53,7 +61,7 @@ pub struct Ascendancy {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchHit {
     pub id: String,
-    pub kind: String,
+    pub kind: &'static str,
     pub name: String,
 }
 
@@ -90,7 +98,7 @@ impl GameData {
         for (i, n) in passives.iter().enumerate() {
             passive_by_id.insert(n.id.clone(), i);
             passive_by_hash.insert(n.hash, i);
-            if matches!(n.kind, NodeKind::Notable | NodeKind::Keystone) {
+            if n.kind.is_named() {
                 passive_by_name.entry(n.name.to_lowercase()).or_default().push(i);
             }
         }
@@ -122,10 +130,15 @@ impl GameData {
         self.passive_by_hash.get(&hash).map(|&i| &self.passives[i])
     }
 
-    /// Notables and keystones (ascendancy notables included) whose English name matches, ignoring case.
-    pub fn find_passives(&self, name: &str) -> Vec<&PassiveNode> {
+    /// The node with this exact id, or else the notables and keystones (ascendancy ones included)
+    /// whose English name matches, ignoring case.
+    pub fn find_passives(&self, name_or_id: &str) -> Vec<&PassiveNode> {
+        let q = name_or_id.trim();
+        if let Some(n) = self.passive_by_id(q) {
+            return vec![n];
+        }
         self.passive_by_name
-            .get(&name.trim().to_lowercase())
+            .get(&q.to_lowercase())
             .map(|v| v.iter().map(|&i| &self.passives[i]).collect())
             .unwrap_or_default()
     }
@@ -136,10 +149,6 @@ impl GameData {
             .get(&name_or_id.trim().to_lowercase())
             .map(|v| v.iter().map(|&i| &self.gems[i]).collect())
             .unwrap_or_default()
-    }
-
-    pub fn gem_by_pob_key(&self, key: &str) -> Option<&Gem> {
-        self.gems.iter().find(|g| g.pob_key == key)
     }
 
     pub fn ascendancy(&self, id_or_name: &str) -> Option<&Ascendancy> {
@@ -158,27 +167,19 @@ impl GameData {
         let passives = self
             .passives
             .iter()
-            .filter(|n| matches!(n.kind, NodeKind::Notable | NodeKind::Keystone))
-            .filter(|n| n.name.to_lowercase().contains(&q) || n.id.to_lowercase() == q)
-            .map(|n| SearchHit { id: n.id.clone(), kind: n.kind.as_str().to_string(), name: n.name.clone() });
+            .filter(|n| n.kind.is_named())
+            .filter(|n| n.id.eq_ignore_ascii_case(&q) || n.name.to_lowercase().contains(&q))
+            .map(|n| SearchHit { id: n.id.clone(), kind: n.kind.as_str(), name: n.name.clone() });
         let gems = self
             .gems
             .iter()
-            .filter(|g| g.name.to_lowercase().contains(&q) || g.game_id.to_lowercase() == q)
+            .filter(|g| g.game_id.eq_ignore_ascii_case(&q) || g.name.to_lowercase().contains(&q))
             .map(|g| SearchHit {
                 id: g.game_id.clone(),
-                kind: if g.support { "support_gem" } else { "skill_gem" }.to_string(),
+                kind: if g.support { "support_gem" } else { "skill_gem" },
                 name: g.name.clone(),
             });
-        let mut hits: Vec<SearchHit> = Vec::new();
-        for h in passives.chain(gems) {
-            if !hits.contains(&h) {
-                hits.push(h);
-            }
-            if hits.len() >= limit {
-                break;
-            }
-        }
-        hits
+        // Ids are unique in the generated data, so no hit can repeat.
+        passives.chain(gems).take(limit).collect()
     }
 }

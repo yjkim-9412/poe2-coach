@@ -1,4 +1,4 @@
-use coach_core::agents::{agents_md, claude_md, format_report, write_agent_files, EXAMPLE_PLAN, PLAN_SCHEMA};
+use coach_core::agents::{agents_md, write_agent_files, CLAUDE_MD, EXAMPLE_PLAN, PLAN_SCHEMA};
 use coach_core::gamedata::GameData;
 use coach_core::plan::{load_plan, validate};
 use std::path::Path;
@@ -13,7 +13,7 @@ fn agents_md_names_cli_path_and_format() {
 
 #[test]
 fn claude_md_points_to_agents_md() {
-    assert!(claude_md().contains("AGENTS.md"));
+    assert!(CLAUDE_MD.contains("AGENTS.md"));
 }
 
 #[test]
@@ -38,5 +38,5 @@ fn writes_agent_files_and_builds_folder() {
 #[test]
 fn report_without_errors_starts_with_ok() {
     let (_, rep) = validate(&load_plan(EXAMPLE_PLAN).unwrap(), GameData::bundled());
-    assert!(format_report(&rep).starts_with("문제 없음"));
+    assert!(rep.to_string().starts_with("문제 없음"));
 }

@@ -1,14 +1,12 @@
 use coach_core::buildfile::{file_name, to_build_file, to_json, write_build, BuildFile, WriteError};
+mod common;
+
 use coach_core::gamedata::GameData;
-use coach_core::plan::{load_plan, validate, ResolvedPlan};
+use coach_core::plan::{validate, ResolvedPlan};
 use serde_json::json;
 
-const EXAMPLE: &str = include_str!("../data/example-plan.json");
-
 fn resolved_with(edit: impl FnOnce(&mut serde_json::Value)) -> ResolvedPlan {
-    let mut v: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
-    edit(&mut v);
-    let (r, rep) = validate(&load_plan(&v.to_string()).unwrap(), GameData::bundled());
+    let (r, rep) = validate(&common::example_with(edit), GameData::bundled());
     assert!(rep.errors.is_empty(), "{:?}", rep.errors);
     r.unwrap()
 }

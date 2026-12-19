@@ -1,9 +1,9 @@
 //! poe2-coach-cli: checks build plan files for research agents and writes game guides (spec 6.2).
 
-use coach_core::agents::{agent_dir, format_report, write_agent_files};
+use coach_core::agents::{agent_dir, write_agent_files};
 use coach_core::buildfile::{build_planner_dir, to_build_file, write_build};
-use coach_core::gamedata::GameData;
-use coach_core::plan::{load_plan, validate, ResolvedPlan};
+use coach_core::gamedata::{GameData, FIND_LIMIT};
+use coach_core::plan::{check, ResolvedPlan};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -16,7 +16,7 @@ const USAGE: &str = "사용법:
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
-        Some("validate") if args.len() == 2 => cmd_validate(Path::new(&args[1])),
+        Some("validate") if args.len() == 2 => check_file(Path::new(&args[1])).map(|_| ()),
         Some("find") if args.len() >= 2 => cmd_find(&args[1..].join(" ")),
         Some("export") if args.len() == 2 => cmd_export(Path::new(&args[1]), None),
         Some("export") if args.len() == 4 && args[2] == "--dir" => {
@@ -39,29 +39,18 @@ fn main() -> ExitCode {
     }
 }
 
-/// Reads and checks a plan. Prints the report. `Ok` only when there are no errors.
-fn check(file: &Path) -> Result<ResolvedPlan, String> {
+/// Reads and checks a plan file and prints the report. `Ok` only when there are no errors;
+/// the error message is then empty because the report already says what is wrong.
+fn check_file(file: &Path) -> Result<ResolvedPlan, String> {
     let bytes = std::fs::read(file).map_err(|e| format!("'{}' 파일을 읽지 못했어요: {e}", file.display()))?;
     let text = String::from_utf8(bytes).map_err(|_| format!("'{}' 파일이 UTF-8이 아니에요.", file.display()))?;
-    let plan = match load_plan(&text) {
-        Ok(p) => p,
-        Err(issue) => {
-            println!("오류 1개 (고쳐야 게임 가이드를 만들 수 있어요)\n- 파일: {}", issue.message_ko);
-            return Err(String::new());
-        }
-    };
-    let (resolved, report) = validate(&plan, GameData::bundled());
-    print!("{}", format_report(&report));
-    // The report is already printed; an empty message adds nothing on stderr.
+    let (resolved, report) = check(&text, GameData::bundled());
+    print!("{report}");
     resolved.ok_or_else(String::new)
 }
 
-fn cmd_validate(file: &Path) -> Result<(), String> {
-    check(file).map(|_| ())
-}
-
 fn cmd_find(query: &str) -> Result<(), String> {
-    let hits = GameData::bundled().search(query, 20);
+    let hits = GameData::bundled().search(query, FIND_LIMIT);
     if hits.is_empty() {
         return Err(format!("'{query}'와(과) 맞는 노드나 젬이 없어요. 영어 이름의 일부로 찾아 보세요."));
     }
@@ -72,7 +61,7 @@ fn cmd_find(query: &str) -> Result<(), String> {
 }
 
 fn cmd_export(file: &Path, dir: Option<PathBuf>) -> Result<(), String> {
-    let resolved = check(file)?;
+    let resolved = check_file(file)?;
     let dir = dir.or_else(build_planner_dir).ok_or(
         "게임 폴더(문서\\My Games\\Path of Exile 2)를 찾지 못했어요. 게임을 한 번 켜거나 --dir로 폴더를 지정하세요.",
     )?;

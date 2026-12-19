@@ -1,15 +1,13 @@
+mod common;
+
+use coach_core::agents::EXAMPLE_PLAN as EXAMPLE;
 use coach_core::gamedata::GameData;
 use coach_core::plan::{load_plan, validate, Report};
 use serde_json::json;
 
-const EXAMPLE: &str = include_str!("../data/example-plan.json");
-
 /// Edits the example plan, then validates it.
 fn with(edit: impl FnOnce(&mut serde_json::Value)) -> Report {
-    let mut v: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
-    edit(&mut v);
-    let plan = load_plan(&v.to_string()).unwrap();
-    validate(&plan, GameData::bundled()).1
+    validate(&common::example_with(edit), GameData::bundled()).1
 }
 
 #[test]
@@ -67,4 +65,22 @@ fn missing_sources_is_only_a_warning() {
     let rep = with(|v| v["sources"] = json!([]));
     assert!(rep.errors.is_empty(), "{:?}", rep.errors);
     assert!(rep.warnings.iter().any(|w| w.path == "sources"));
+}
+
+#[test]
+fn unknown_gem_name_is_an_error() {
+    let rep = with(|v| v["stages"][0]["skills"][0]["gem"] = "No Such Gem".into());
+    assert!(rep.errors.iter().any(|e| e.path == "stages[0].skills[0].gem"), "{:?}", rep.errors);
+}
+
+#[test]
+fn unknown_support_name_is_an_error() {
+    let rep = with(|v| v["stages"][0]["skills"][0]["supports"] = json!(["No Such Support"]));
+    assert!(rep.errors.iter().any(|e| e.path == "stages[0].skills[0].supports[0]"), "{:?}", rep.errors);
+}
+
+#[test]
+fn gem_name_shared_with_a_unique_item_skill_resolves() {
+    let rep = with(|v| v["stages"][0]["skills"][0]["gem"] = "Spark".into());
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
 }

@@ -3,6 +3,7 @@
 use crate::plan::{ResolvedPlan, SlotPlan};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
 
 pub const AUTHOR: &str = "AI 코치";
@@ -52,13 +53,39 @@ pub struct BuildInventorySlot {
     pub additional_text: String,
 }
 
-/// Braces are markup delimiters in the game's text format; plain text must not contain them.
-fn clean(s: &str) -> String {
+/// Text for the game's markup: braces are its delimiters, so they are removed.
+fn plain(s: &str) -> String {
     s.chars().filter(|c| *c != '{' && *c != '}').collect::<String>().trim().to_string()
 }
 
+/// Like `plain`, but `None` when nothing is left.
+fn plain_opt(s: &str) -> Option<String> {
+    Some(plain(s)).filter(|t| !t.is_empty())
+}
+
+fn plain_all(list: &[String]) -> Vec<String> {
+    list.iter().filter_map(|s| plain_opt(s)).collect()
+}
+
+fn gold(s: &str) -> String {
+    format!("<gold>{{{}}}", plain(s))
+}
+
+fn grey(s: &str) -> String {
+    format!("<grey>{{{}}}", plain(s))
+}
+
+fn red(s: &str) -> String {
+    format!("<red>{{{}}}", plain(s))
+}
+
+/// A gold line in the larger font.
+fn heading(s: &str) -> String {
+    format!("<m>{{{}}}", gold(s))
+}
+
 fn with_note(head: String, note: Option<&str>) -> String {
-    match note.map(clean).filter(|n| !n.is_empty()) {
+    match note.and_then(plain_opt) {
         Some(n) => format!("{head}\n{n}"),
         None => head,
     }
@@ -69,115 +96,114 @@ fn merge(slot: &mut [u8; 2], other: [u8; 2]) {
     slot[1] = slot[1].max(other[1]);
 }
 
+/// The entry for `id`, appended with `make` the first time it is seen (first-seen order is kept).
+fn upsert<'l, 'p, T>(
+    list: &'l mut Vec<T>,
+    index: &mut HashMap<&'p str, usize>,
+    id: &'p str,
+    make: impl FnOnce() -> T,
+) -> &'l mut T {
+    let i = *index.entry(id).or_insert_with(|| {
+        list.push(make());
+        list.len() - 1
+    });
+    &mut list[i]
+}
+
 fn slot_text(stage_title: &str, s: &SlotPlan) -> String {
-    let mut lines = vec![format!("<m>{{<gold>{{{} · {}}}}}", clean(stage_title), s.slot.label_ko())];
-    let bases: Vec<String> = s.base_types_ko.iter().map(|b| clean(b)).filter(|b| !b.is_empty()).collect();
+    let mut lines = vec![heading(&format!("{stage_title} · {}", s.slot.label_ko()))];
+    let bases = plain_all(&s.base_types_ko);
     if !bases.is_empty() {
-        lines.push(format!("<grey>{{베이스: {}}}", bases.join(", ")));
+        lines.push(grey(&format!("베이스: {}", bases.join(", "))));
     }
-    let mods = s.wanted_mods_ko.iter().map(|m| clean(m)).filter(|m| !m.is_empty());
-    for (i, m) in mods.enumerate() {
-        lines.push(format!("{}. {m}", i + 1));
-    }
-    let avoid: Vec<String> = s.avoid_ko.iter().map(|a| clean(a)).filter(|a| !a.is_empty()).collect();
+    lines.extend(plain_all(&s.wanted_mods_ko).iter().enumerate().map(|(i, m)| format!("{}. {m}", i + 1)));
+    let avoid = plain_all(&s.avoid_ko);
     if !avoid.is_empty() {
-        lines.push(format!("<red>{{피할 것: {}}}", avoid.join(", ")));
+        lines.push(red(&format!("피할 것: {}", avoid.join(", "))));
     }
-    if let Some(n) = s.note_ko.as_deref().map(clean).filter(|n| !n.is_empty()) {
-        lines.push(n);
-    }
+    lines.extend(s.note_ko.as_deref().and_then(plain_opt));
     lines.join("\n")
 }
 
 pub fn to_build_file(plan: &ResolvedPlan) -> BuildFile {
-    let src = &plan.plan;
-
     // Passives: one entry per node, intervals merged across stages, text from the first stage it is a target in.
-    let mut passives: Vec<BuildPassive> = Vec::new();
-    let mut passive_at: HashMap<String, usize> = HashMap::new();
-    for (si, stage) in plan.stages.iter().enumerate() {
-        let interval = [stage.levels.0, stage.levels.1];
-        let title = &src.stages[si].title_ko;
+    let mut passives = Vec::new();
+    let mut passive_at = HashMap::new();
+    for stage in &plan.stages {
         let n = stage.targets.len();
-        let mut add = |id: &str, text: Option<String>| match passive_at.get(id) {
-            Some(&i) => {
-                merge(&mut passives[i].level_interval, interval);
-                if passives[i].additional_text.is_none() {
-                    passives[i].additional_text = text;
-                }
-            }
-            None => {
-                passive_at.insert(id.to_string(), passives.len());
-                passives.push(BuildPassive { id: id.to_string(), level_interval: interval, additional_text: text });
-            }
-        };
         for (k, t) in stage.targets.iter().enumerate() {
-            let head = format!("<m>{{<gold>{{{} 목표 {}/{}}}}}", clean(title), k + 1, n);
-            add(&t.node_id, Some(with_note(head, t.note_ko.as_deref())));
+            let text = with_note(heading(&format!("{} 목표 {}/{}", stage.title_ko, k + 1, n)), t.note_ko.as_deref());
+            let p = upsert(&mut passives, &mut passive_at, &t.node_id, || BuildPassive {
+                id: t.node_id.clone(),
+                level_interval: stage.levels,
+                additional_text: None,
+            });
+            merge(&mut p.level_interval, stage.levels);
+            p.additional_text.get_or_insert(text);
         }
         for id in &stage.tree_nodes {
-            add(id, None);
+            let p = upsert(&mut passives, &mut passive_at, id, || BuildPassive {
+                id: id.clone(),
+                level_interval: stage.levels,
+                additional_text: None,
+            });
+            merge(&mut p.level_interval, stage.levels);
         }
     }
 
     // Skills: one entry per gem; the interval starts at from_level; supports merged the same way.
-    let mut skills: Vec<BuildSkill> = Vec::new();
-    let mut notes: Vec<Option<String>> = Vec::new();
-    let mut skill_at: HashMap<String, usize> = HashMap::new();
+    let mut skills = Vec::new();
+    let mut skill_at = HashMap::new();
     for stage in &plan.stages {
+        let [start, end] = stage.levels;
         for s in &stage.skills {
-            let interval = [s.from_level.max(stage.levels.0), stage.levels.1];
-            let i = *skill_at.entry(s.game_id.clone()).or_insert_with(|| {
-                skills.push(BuildSkill {
-                    id: s.game_id.clone(),
-                    level_interval: interval,
-                    additional_text: None,
-                    support_skills: Vec::new(),
-                });
-                notes.push(None);
-                skills.len() - 1
+            let interval = [s.from_level.max(start), end];
+            let k = upsert(&mut skills, &mut skill_at, &s.game_id, || BuildSkill {
+                id: s.game_id.clone(),
+                level_interval: interval,
+                additional_text: None,
+                support_skills: Vec::new(),
             });
-            merge(&mut skills[i].level_interval, interval);
-            if notes[i].is_none() {
-                notes[i] = s.note_ko.as_deref().map(clean).filter(|n| !n.is_empty());
+            merge(&mut k.level_interval, interval);
+            // Holds the first note until every stage is merged; the heading is added below.
+            if k.additional_text.is_none() {
+                k.additional_text = s.note_ko.as_deref().and_then(plain_opt);
             }
             for sup in &s.supports {
-                match skills[i].support_skills.iter_mut().find(|x| x.id == sup.game_id) {
+                match k.support_skills.iter_mut().find(|x| x.id == sup.game_id) {
                     Some(x) => merge(&mut x.level_interval, interval),
-                    None => skills[i]
-                        .support_skills
-                        .push(BuildSupport { id: sup.game_id.clone(), level_interval: interval }),
+                    None => k.support_skills.push(BuildSupport { id: sup.game_id.clone(), level_interval: interval }),
                 }
             }
         }
     }
-    for (skill, note) in skills.iter_mut().zip(notes) {
-        let head = format!("<gold>{{{}레벨부터}}", skill.level_interval[0]);
-        skill.additional_text = Some(with_note(head, note.as_deref()));
+    for k in &mut skills {
+        let note = k.additional_text.take();
+        k.additional_text = Some(with_note(gold(&format!("{}레벨부터", k.level_interval[0])), note.as_deref()));
     }
 
     let inventory_slots = plan
         .stages
         .iter()
-        .zip(&src.stages)
-        .flat_map(|(stage, sp)| {
-            sp.slots.iter().map(move |s| BuildInventorySlot {
+        .flat_map(|stage| {
+            stage.slots.iter().map(move |s| BuildInventorySlot {
                 inventory_id: s.slot.inventory_id().to_string(),
-                level_interval: [stage.levels.0, stage.levels.1],
-                additional_text: slot_text(&sp.title_ko, s),
+                level_interval: stage.levels,
+                additional_text: slot_text(&stage.title_ko, s),
             })
         })
         .collect();
 
+    let src = &plan.plan;
     BuildFile {
-        name: clean(&src.name),
+        name: plain(&src.name),
         author: AUTHOR.to_string(),
         link: src.sources.iter().map(|s| s.trim()).find(|s| !s.is_empty()).map(str::to_string),
         description: format!(
             "{}\n조사: {} · 기준 패치 {}",
-            clean(&src.summary_ko),
-            clean(&src.researched_by),
-            clean(&src.patch)
+            plain(&src.summary_ko),
+            plain(&src.researched_by),
+            plain(&src.patch)
         ),
         ascendancy: plan.ascendancy_id.clone(),
         passives,
@@ -211,7 +237,7 @@ pub fn build_planner_dir() -> Option<PathBuf> {
 pub enum WriteError {
     /// A file with the same name exists and was not written by this app.
     NotOurs(PathBuf),
-    Io(std::io::Error),
+    Io(io::Error),
 }
 
 impl std::fmt::Display for WriteError {
@@ -225,30 +251,34 @@ impl std::fmt::Display for WriteError {
 
 impl std::error::Error for WriteError {}
 
-impl From<std::io::Error> for WriteError {
-    fn from(e: std::io::Error) -> Self {
+impl From<io::Error> for WriteError {
+    fn from(e: io::Error) -> Self {
         WriteError::Io(e)
     }
 }
+/// Only the author decides whether an existing file was written by this app.
+#[derive(Deserialize)]
+struct Head {
+    author: Option<String>,
+}
 
-fn is_ours(path: &Path) -> bool {
-    let Ok(text) = std::fs::read_to_string(path) else { return false };
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    serde_json::from_str::<serde_json::Value>(text)
-        .ok()
-        .and_then(|v| v.get("author").and_then(|a| a.as_str()).map(|a| a == AUTHOR))
-        .unwrap_or(false)
+fn is_ours(existing: &str) -> bool {
+    serde_json::from_str::<Head>(crate::strip_bom(existing)).is_ok_and(|h| h.author.as_deref() == Some(AUTHOR))
 }
 
 /// Writes the guide, replacing only a file this app wrote. Writes a temporary file first and renames it,
 /// so the game's folder watcher never reads a half-written guide.
 pub fn write_build(dir: &Path, f: &BuildFile) -> Result<PathBuf, WriteError> {
     std::fs::create_dir_all(dir)?;
-    let target = dir.join(file_name(&f.name));
-    if target.exists() && !is_ours(&target) {
-        return Err(WriteError::NotOurs(target));
+    let name = file_name(&f.name);
+    let target = dir.join(&name);
+    match std::fs::read_to_string(&target) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Ok(existing) if is_ours(&existing) => {}
+        // Someone else's file, or one we cannot read as text: leave it alone.
+        _ => return Err(WriteError::NotOurs(target)),
     }
-    let tmp = dir.join(format!(".{}.tmp", file_name(&f.name)));
+    let tmp = dir.join(format!(".{name}.tmp"));
     std::fs::write(&tmp, to_json(f))?;
     if let Err(e) = std::fs::rename(&tmp, &target) {
         let _ = std::fs::remove_file(&tmp);

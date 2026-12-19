@@ -70,7 +70,7 @@ poe2-coach/
   - `pub enum NodeKind { Small, Notable, Keystone, Other }` (전직 특출 = `Notable` + `ascendancy: Some`)
   - `pub struct Gem { pub game_id: String, pub pob_key: String, pub name: String, pub support: bool }`
   - `pub struct Ascendancy { pub id: String, pub name: String, pub class: String }`
-  - `impl GameData`: `bundled() -> &'static GameData`, `passive_by_id(&str)`, `passive_by_hash(u32)`, `find_passives(name) -> Vec<&PassiveNode>`(특출·핵심만, 대소문자 무시, 완전 일치), `find_gems(name_or_id) -> Vec<&Gem>`(이름·`game_id`·`pob_key`), `gem_by_pob_key(&str)`, `ascendancy(id_or_name) -> Option<&Ascendancy>`, `search(query, limit) -> Vec<SearchHit>`(부분 일치, CLI `find`용)
+  - `impl GameData`: `bundled() -> &'static GameData`, `passive_by_id(&str)`, `passive_by_hash(u32)`, `find_passives(name_or_id) -> Vec<&PassiveNode>`(ID가 맞으면 그 노드, 아니면 특출·핵심 이름, 대소문자 무시, 완전 일치), `find_gems(name_or_id) -> Vec<&Gem>`(이름·`game_id`·`pob_key`), `ascendancy(id_or_name) -> Option<&Ascendancy>`, `search(query, limit) -> Vec<SearchHit>`(부분 일치, CLI `find`용)
   - `pub struct SearchHit { pub id: String, pub kind: String, pub name: String }`
 
 - [ ] **Step 1: 도구 확인과 저장소 만들기.** `rustc --version`이 1.94.1 이상인지 확인한다(아니면 `rustup update stable`). `%USERPROFILE%\projects\poe2-coach`에서 `git init`을 하고, 이미 있는 `docs/`와 `AI-Coach-Test.build`를 첫 커밋에 넣는다. 워크스페이스 `Cargo.toml`(members 세 개, `resolver = "2"`)과 `coach-core` 라이브러리를 만든다.
@@ -99,7 +99,7 @@ use coach_core::gamedata::{GameData, NodeKind};
     assert_eq!(GameData::bundled().passive_by_hash(63064).unwrap().id, "energy_shield_recovery12");
 }
 #[test] fn gem_game_id_can_differ_from_pob_key() {
-    let g = GameData::bundled().gem_by_pob_key("Metadata/Items/Gems/SkillGemCompressedDurationSupport").unwrap();
+    let g = GameData::bundled().find_gems("Metadata/Items/Gems/SkillGemCompressedDurationSupport")[0]; // 2026-12-19 정리: gem_by_pob_key 없앰
     assert_eq!(g.game_id, "Metadata/Items/Gems/SupportGemFastForward");
     assert!(g.support);
 }
@@ -127,7 +127,7 @@ use coach_core::gamedata::{GameData, NodeKind};
   - 파일 그대로의 타입(serde, 필드 이름은 설계 6.2.1과 같음): `BuildPlan`, `StagePlan { title_ko, levels: [u8; 2], pob_tree: Option<String>, passives: Vec<PassiveTarget>, skills: Vec<SkillPlan>, slots: Vec<SlotPlan>, tips_ko: Vec<String> }`, `PassiveTarget { node, name_ko, note_ko }`, `SkillPlan { gem, supports, from_level: Option<u8>, name_ko, note_ko }`, `SlotPlan { slot: SlotKind, base_types_ko, wanted_mods_ko, avoid_ko, note_ko }`
   - `pub enum SlotKind { Weapon, Offhand, Helmet, Body, Gloves, Boots, Belt, Amulet, Ring1, Ring2 }` (serde 소문자), `fn inventory_id(self) -> &'static str`(설계 6.3 표), `fn label_ko(self) -> &'static str`(무기, 보조 무기, 투구, 갑옷, 장갑, 신발, 허리띠, 목걸이, 반지 1, 반지 2)
   - `pub struct ResolvedPlan { pub plan: BuildPlan, pub ascendancy_id: String, pub stages: Vec<ResolvedStage> }`
-  - `pub struct ResolvedStage { pub levels: (u8, u8), pub targets: Vec<ResolvedTarget>, pub tree_nodes: Vec<String>, pub skills: Vec<ResolvedSkill> }` (`tree_nodes`는 Task 3에서 채움, 그 전엔 비어 있음)
+  - `pub struct ResolvedStage { pub title_ko: String, pub levels: [u8; 2], pub targets: Vec<ResolvedTarget>, pub tree_nodes: Vec<String>, pub skills: Vec<ResolvedSkill>, pub slots: Vec<SlotPlan> }` (2026-12-19 정리: 단계 제목·장비 기준을 함께 담고 구간은 배열) (`tree_nodes`는 Task 3에서 채움, 그 전엔 비어 있음)
   - `pub struct ResolvedTarget { pub node_id, pub name_en, pub name_ko: Option<String>, pub note_ko: Option<String> }`
   - `pub struct ResolvedSkill { pub game_id, pub name_en, pub name_ko: Option<String>, pub from_level: u8, pub supports: Vec<ResolvedSupport>, pub note_ko: Option<String> }`, `ResolvedSupport { game_id, name_en }`
   - `pub struct Issue { pub path: String, pub message_ko: String, pub candidates: Vec<String> }`, `pub struct Report { pub errors: Vec<Issue>, pub warnings: Vec<Issue> }`
@@ -288,9 +288,9 @@ const XML: &str = r#"<PathOfBuilding2><Build className="Monk" ascendClassName="A
 **Interfaces:**
 - Consumes: Task 2 `load_plan`/`validate`, Task 4 `to_build_file`/`write_build`/`build_planner_dir`, Task 1 `search`.
 - Produces:
-  - `pub fn agents_md(cli_path: &Path) -> String`, `pub fn claude_md() -> String`(한 줄: "이 폴더의 AGENTS.md를 따르세요"), `pub const PLAN_SCHEMA: &str`, `pub const EXAMPLE_PLAN: &str`
+  - `pub fn agents_md(cli_path: &Path) -> String`, `pub const CLAUDE_MD: &str`(한 줄: "이 폴더의 AGENTS.md를 따르세요"), `pub const PLAN_SCHEMA: &str`, `pub const EXAMPLE_PLAN: &str`
   - `pub fn agent_dir() -> Option<PathBuf>` (= `%USERPROFILE%\POE2Coach`), `pub fn write_agent_files(dir: &Path, cli_path: &Path) -> io::Result<()>` (`builds\` 폴더도 만듦)
-  - `pub fn format_report(r: &Report) -> String` (한국어. 오류가 없으면 "문제 없음"으로 시작)
+  - 보고서 글: `impl Display for plan::Report` (한국어. 오류가 없으면 "문제 없음"으로 시작). 파일 글을 읽고 검사까지 하는 `plan::check(text, data) -> (Option<ResolvedPlan>, Report)`(읽기 오류도 보고서 오류로 담음)는 앱도 그대로 쓴다.
   - 명령줄: `poe2-coach-cli validate <file>`(오류가 있으면 종료 코드 1), `poe2-coach-cli find <query>`(줄마다 `id<TAB>kind<TAB>name`, 최대 20개), `poe2-coach-cli export <file> [--dir <dir>]`(기본 BuildPlanner 폴더), `poe2-coach-cli init`(`write_agent_files`를 자기 경로로 실행)
 
 - [ ] **Step 1: 실패하는 테스트 작성.**

@@ -1,6 +1,8 @@
 //! Files for research agents (Codex, Claude Code) in `%USERPROFILE%\POE2Coach` (spec 6.2).
 
-use crate::plan::Report;
+use crate::buildfile::FILE_PREFIX;
+use crate::gamedata::FIND_LIMIT;
+use crate::plan::FORMAT;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -33,7 +35,7 @@ pub fn agents_md(cli_path: &Path) -> String {
    ```
 4. 오류가 있으면 고치고 3을 다시 합니다. 오류가 하나도 없을 때까지 반복합니다. 경고는 고치면 좋지만 필수는 아닙니다.
 5. 통과하면 사용자에게 빌드 이름, 파일 이름, 조사한 출처를 알려 줍니다.
-6. 사용자가 게임에 바로 보내 달라고 하면 다음을 실행합니다(게임의 BuildPlanner 폴더에 `AI코치 - <name>.build`를 씁니다):
+6. 사용자가 게임에 바로 보내 달라고 하면 다음을 실행합니다(게임의 BuildPlanner 폴더에 `{FILE_PREFIX}<name>.build`를 씁니다):
    ```
    "{cli}" export builds\<짧은-영문-이름>.json
    ```
@@ -46,7 +48,7 @@ pub fn agents_md(cli_path: &Path) -> String {
   ```
   "{cli}" find "Mystic Stance"
   ```
-  줄마다 `ID<TAB>종류<TAB>영어 이름`이 나옵니다(최대 20개). 같은 이름의 노드가 둘 이상이면 ID를 씁니다.
+  줄마다 `ID<TAB>종류<TAB>영어 이름`이 나옵니다(최대 {FIND_LIMIT}개). 같은 이름의 노드가 둘 이상이면 ID를 씁니다.
 - `sources`에 조사한 URL을 적고, `patch`에 기준 게임 버전을 적습니다.
 - `stages`의 레벨 구간은 1레벨부터 빈틈과 겹침 없이 잇습니다. 예: `[1, 30]`, `[31, 60]`, `[61, 100]`
 - `passives`에는 그 단계의 목표 주요 노드(특출·핵심·전직)를 **찍을 순서대로** 적습니다.
@@ -57,7 +59,7 @@ pub fn agents_md(cli_path: &Path) -> String {
 
 ## 파일 형식
 
-- `format`은 `"poe2-coach/build-plan@1"`입니다.
+- `format`은 `"{FORMAT}"`입니다.
 - JSON 스키마: `build-plan.schema.json` (이 폴더)
 - 예시: `example-plan.json` (이 폴더). 형식을 보여주는 예시일 뿐 실제 추천 빌드가 아닙니다.
 
@@ -71,43 +73,14 @@ pub fn agents_md(cli_path: &Path) -> String {
     )
 }
 
-pub fn claude_md() -> String {
-    "이 폴더의 AGENTS.md를 따르세요.\n".to_string()
-}
+pub const CLAUDE_MD: &str = "이 폴더의 AGENTS.md를 따르세요.\n";
 
 /// Writes the agent guide, schema and example, and makes the `builds` folder.
 pub fn write_agent_files(dir: &Path, cli_path: &Path) -> io::Result<()> {
     std::fs::create_dir_all(dir.join("builds"))?;
     std::fs::write(dir.join("AGENTS.md"), agents_md(cli_path))?;
-    std::fs::write(dir.join("CLAUDE.md"), claude_md())?;
+    std::fs::write(dir.join("CLAUDE.md"), CLAUDE_MD)?;
     std::fs::write(dir.join("build-plan.schema.json"), PLAN_SCHEMA)?;
     std::fs::write(dir.join("example-plan.json"), EXAMPLE_PLAN)?;
     Ok(())
-}
-
-pub fn format_report(r: &Report) -> String {
-    let mut out = String::new();
-    if r.errors.is_empty() {
-        out.push_str("문제 없음\n");
-    } else {
-        out.push_str(&format!("오류 {}개 (고쳐야 게임 가이드를 만들 수 있어요)\n", r.errors.len()));
-        for e in &r.errors {
-            push_issue(&mut out, e);
-        }
-    }
-    if !r.warnings.is_empty() {
-        out.push_str(&format!("경고 {}개\n", r.warnings.len()));
-        for w in &r.warnings {
-            push_issue(&mut out, w);
-        }
-    }
-    out
-}
-
-fn push_issue(out: &mut String, i: &crate::plan::Issue) {
-    let at = if i.path.is_empty() { "파일".to_string() } else { i.path.clone() };
-    out.push_str(&format!("- {at}: {}\n", i.message_ko));
-    if !i.candidates.is_empty() {
-        out.push_str(&format!("  후보: {}\n", i.candidates.join(", ")));
-    }
 }
