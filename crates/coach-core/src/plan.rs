@@ -139,6 +139,7 @@ pub struct ResolvedStage {
     pub tree_nodes: Vec<String>,
     pub skills: Vec<ResolvedSkill>,
     pub slots: Vec<SlotPlan>,
+    pub tips_ko: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -268,6 +269,7 @@ pub fn validate(plan: &BuildPlan, data: &GameData) -> (Option<ResolvedPlan>, Rep
                 tree_nodes,
                 skills,
                 slots: stage.slots.clone(),
+                tips_ko: stage.tips_ko.clone(),
             }
         })
         .collect();

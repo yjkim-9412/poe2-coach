@@ -1,0 +1,139 @@
+mod common;
+
+use coach_core::gamedata::GameData;
+use coach_core::log::{LogEvent, Restored};
+use coach_core::plan::{validate, ResolvedPlan};
+use coach_core::progress::{act_of, current_stage, next_target, ActKey, Card, Marks, Progress};
+
+/// The example plan: stage 1 is levels 1–30 with 3 targets, Falling Thunder from 1 and Tempest Flurry from 8.
+fn example() -> ResolvedPlan {
+    let (r, rep) = validate(&common::example_with(|_| {}), GameData::bundled());
+    r.unwrap_or_else(|| panic!("{rep}"))
+}
+
+fn playing(character: &str, level: u8, area: &str) -> Progress {
+    let restored = Restored {
+        character: Some(character.into()),
+        level: Some(level),
+        area_id: Some(area.into()),
+        characters_seen: vec![character.into()],
+    };
+    Progress::from_restored(&restored, None)
+}
+
+fn level_up(character: &str, level: u8) -> LogEvent {
+    LogEvent::LevelUp { character: character.into(), class: "Monk".into(), level }
+}
+
+fn area(id: &str) -> LogEvent {
+    LogEvent::AreaEntered { level: 1, area_id: id.into() }
+}
+
+#[test]
+fn next_target_follows_level_share() {
+    let plan = example();
+    assert_eq!(current_stage(&plan, 11), Some(0));
+    // floor((11 - 1) * 3 / 30) = 1
+    assert_eq!(next_target(&plan, 11, &Marks::default()), Some(&plan.stages[0].targets[1]));
+    assert_eq!(next_target(&plan, 1, &Marks::default()), Some(&plan.stages[0].targets[0]));
+}
+
+#[test]
+fn marked_target_is_skipped() {
+    let plan = example();
+    let mut marks = Marks::default();
+    marks.targets_done.insert(plan.stages[0].targets[1].node_id.clone());
+    assert_eq!(next_target(&plan, 11, &marks), Some(&plan.stages[0].targets[2]));
+}
+
+#[test]
+fn level_up_card_lists_gems_planned_at_that_level() {
+    let plan = example();
+    let mut p = playing("TestChar", 7, "G1_4");
+    let cards = p.apply(&level_up("TestChar", 8), Some(&plan), &Marks::default());
+    let [Card::LevelUp { level: 8, gems, next_target }] = cards.as_slice() else { panic!("{cards:?}") };
+    assert_eq!(gems.iter().map(|g| g.name_en.as_str()).collect::<Vec<_>>(), ["Tempest Flurry"]);
+    assert!(next_target.is_some());
+    assert_eq!(p.level, 8);
+
+    let cards = p.apply(&level_up("TestChar", 9), Some(&plan), &Marks::default());
+    let [Card::LevelUp { gems, .. }] = cards.as_slice() else { panic!("{cards:?}") };
+    assert!(gems.is_empty());
+}
+
+#[test]
+fn act_card_only_when_act_changes() {
+    let plan = example();
+    let marks = Marks::default();
+    let mut p = playing("TestChar", 31, "G1_1");
+    assert!(p.apply(&area("G1_2"), Some(&plan), &marks).is_empty());
+    assert!(p.apply(&area("HideoutFelled"), Some(&plan), &marks).is_empty());
+    let cards = p.apply(&area("G2_1"), Some(&plan), &marks);
+    let [Card::ActChanged { act: ActKey::Act(2), stage_title, tips }] = cards.as_slice() else { panic!("{cards:?}") };
+    assert_eq!(stage_title.as_deref(), Some(plan.stages[1].title_ko.as_str()));
+    assert_eq!(tips, &plan.stages[1].tips_ko);
+    assert_eq!(p.act, Some(ActKey::Act(2)));
+}
+
+#[test]
+fn third_death_in_same_area_triggers_once() {
+    let marks = Marks::default();
+    let mut p = playing("TestChar", 20, "G2_3");
+    let death = LogEvent::Death { character: "TestChar".into() };
+    assert!(p.apply(&death, None, &marks).is_empty());
+    assert!(p.apply(&death, None, &marks).is_empty());
+    assert_eq!(p.apply(&death, None, &marks), vec![Card::RepeatedDeath { area_id: "G2_3".into(), count: 3 }]);
+    assert!(p.apply(&death, None, &marks).is_empty());
+    // Another area counts on its own.
+    p.apply(&area("G2_4"), None, &marks);
+    assert!(p.apply(&death, None, &marks).is_empty());
+}
+
+#[test]
+fn other_characters_are_ignored() {
+    let plan = example();
+    let marks = Marks::default();
+    let mut p = playing("TestChar", 12, "G1_4");
+    assert!(p.apply(&level_up("Friend", 40), Some(&plan), &marks).is_empty());
+    assert!(p.apply(&LogEvent::Death { character: "Friend".into() }, None, &marks).is_empty());
+    assert_eq!(p.level, 12);
+    assert_eq!(p.character.as_deref(), Some("TestChar"));
+}
+
+#[test]
+fn first_level_up_picks_the_character_when_none_is_known() {
+    let mut p = Progress::from_restored(&Restored::default(), None);
+    assert_eq!(p.level, 0);
+    p.apply(&level_up("NewChar", 2), None, &Marks::default());
+    assert_eq!(p.character.as_deref(), Some("NewChar"));
+    assert_eq!(p.level, 2);
+}
+
+#[test]
+fn chosen_character_other_than_the_last_one_has_no_level_yet() {
+    let restored = Restored {
+        character: Some("TestChar".into()),
+        level: Some(23),
+        area_id: Some("G2_1".into()),
+        characters_seen: vec!["TestChar".into(), "Alt".into()],
+    };
+    let p = Progress::from_restored(&restored, Some("Alt"));
+    assert_eq!(p.character.as_deref(), Some("Alt"));
+    assert_eq!(p.level, 0);
+    assert_eq!(p.act, Some(ActKey::Act(2)));
+}
+
+#[test]
+fn act_of_area_ids() {
+    assert_eq!(act_of("G1_town"), Some(ActKey::Act(1)));
+    assert_eq!(act_of("P2_1"), Some(ActKey::Interlude(2)));
+    assert_eq!(act_of("MapForest"), Some(ActKey::Endgame));
+    assert_eq!(act_of("HideoutFelled"), None);
+}
+
+#[test]
+fn cards_serialize_for_the_screen() {
+    let card = Card::RepeatedDeath { area_id: "G2_3".into(), count: 3 };
+    assert_eq!(serde_json::to_value(&card).unwrap(), serde_json::json!({"kind": "repeatedDeath", "areaId": "G2_3", "count": 3}));
+    assert_eq!(serde_json::to_value(ActKey::Act(2)).unwrap(), serde_json::json!({"act": 2}));
+}

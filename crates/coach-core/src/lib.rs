@@ -3,6 +3,7 @@ pub mod buildfile;
 pub mod gamedata;
 pub mod log;
 pub mod plan;
+pub mod progress;
 pub mod pob;
 
 /// Files written by Windows editors may start with a UTF-8 byte order mark.
