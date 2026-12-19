@@ -1,0 +1,155 @@
+//! What the app keeps between runs, in its data folder (`%APPDATA%\com.poe2coach.app`):
+//! `settings.json`, `state.json` and `history/events-YYYY-MM-DD.jsonl`.
+
+use crate::overlay::Corner;
+use coach_core::progress::Marks;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+pub const DEFAULT_LOG_PATH: &str = r"C:\Kakaogames\Path of Exile2\logs\KakaoClient.txt";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CardMode {
+    /// Cards over the game window.
+    #[default]
+    Overlay,
+    /// Windows notifications, for when the overlay cannot show over the game (spec 4.3 #4).
+    Toast,
+}
+
+/// Missing fields take their defaults, so older settings files keep working.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub log_path: PathBuf,
+    pub corner: Corner,
+    pub hotkey_eval: String,
+    pub hotkey_toggle: String,
+    pub card_mode: CardMode,
+    /// The character to follow. `None` follows the log's latest character.
+    pub character: Option<String>,
+    /// File name in the agent folder's `builds`.
+    pub selected_build: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            log_path: PathBuf::from(DEFAULT_LOG_PATH),
+            corner: Corner::default(),
+            hotkey_eval: "F2".into(),
+            hotkey_toggle: "F3".into(),
+            card_mode: CardMode::default(),
+            character: None,
+            selected_build: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct State {
+    /// What the player marked as done, per build file name.
+    pub marks: HashMap<String, Marks>,
+}
+
+const SETTINGS_FILE: &str = "settings.json";
+const STATE_FILE: &str = "state.json";
+
+/// A missing or unreadable file gives the defaults.
+fn load_json<T: DeserializeOwned + Default>(path: &Path) -> T {
+    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// Writes a temporary file and renames it, so a crash never leaves half a file.
+fn save_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_string_pretty(value)?)?;
+    std::fs::rename(&tmp, path)
+}
+
+pub fn load_settings(dir: &Path) -> Settings {
+    load_json(&dir.join(SETTINGS_FILE))
+}
+
+pub fn save_settings(dir: &Path, s: &Settings) -> io::Result<()> {
+    save_json(&dir.join(SETTINGS_FILE), s)
+}
+
+pub fn load_state(dir: &Path) -> State {
+    load_json(&dir.join(STATE_FILE))
+}
+
+pub fn save_state(dir: &Path, s: &State) -> io::Result<()> {
+    save_json(&dir.join(STATE_FILE), s)
+}
+
+fn events_file(dir: &Path, day: &str) -> PathBuf {
+    dir.join("history").join(format!("events-{day}.jsonl"))
+}
+
+/// Appends one event, stamped with the local time, to today's file.
+pub fn append_event(dir: &Path, event: &serde_json::Value) -> io::Result<()> {
+    let now = chrono::Local::now();
+    let path = events_file(dir, &now.format("%Y-%m-%d").to_string());
+    std::fs::create_dir_all(path.parent().expect("events file has a folder"))?;
+    let line = serde_json::json!({ "at": now.to_rfc3339(), "event": event });
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    writeln!(file, "{line}")
+}
+
+/// The events of one day (`YYYY-MM-DD`), oldest first. Lines that do not parse are skipped.
+pub fn list_events(dir: &Path, day: &str) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(events_file(dir, day))
+        .map(|t| t.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn today() -> String {
+        chrono::Local::now().format("%Y-%m-%d").to_string()
+    }
+
+    #[test]
+    fn settings_fill_missing_fields_with_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("settings.json"), r#"{"corner":"top_left"}"#).unwrap();
+        let s = load_settings(dir.path());
+        assert_eq!(s.corner, Corner::TopLeft);
+        assert_eq!(s.hotkey_eval, "F2");
+        assert_eq!(s.hotkey_toggle, "F3");
+        assert_eq!(s.log_path, PathBuf::from(DEFAULT_LOG_PATH));
+        assert_eq!(s.card_mode, CardMode::Overlay);
+    }
+
+    #[test]
+    fn settings_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Settings { selected_build: Some("chayula.json".into()), card_mode: CardMode::Toast, ..Settings::default() };
+        save_settings(dir.path(), &s).unwrap();
+        assert_eq!(load_settings(dir.path()), s);
+    }
+
+    #[test]
+    fn events_append_one_line_each() {
+        let dir = tempfile::tempdir().unwrap();
+        append_event(dir.path(), &serde_json::json!({"kind": "card"})).unwrap();
+        append_event(dir.path(), &serde_json::json!({"kind": "card", "n": 2})).unwrap();
+        let text = std::fs::read_to_string(events_file(dir.path(), &today())).unwrap();
+        assert_eq!(text.lines().count(), 2);
+        let events = list_events(dir.path(), &today());
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[1]["event"]["n"], 2);
+        assert!(events[0]["at"].is_string());
+    }
+}

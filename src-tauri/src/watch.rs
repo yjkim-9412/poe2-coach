@@ -1,0 +1,385 @@
+//! Following the agent folder's `builds` and the game's log, and delivering the cards log events raise.
+
+use crate::commands::{emit_progress, AppState};
+use crate::gamewin;
+use crate::store::{self, CardMode};
+use coach_core::gamedata::GameData;
+use coach_core::log::{parse_line, restore, LogEvent, LogTail, RESTORE_BYTES};
+use coach_core::plan::{load_plan, validate, Issue, ResolvedPlan};
+use coach_core::progress::{ActKey, Card, Progress};
+use notify::{RecursiveMode, Watcher};
+use serde::Serialize;
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::{Duration, SystemTime};
+use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_notification::NotificationExt;
+
+/// Wait after a change before reading, so a writer can finish.
+const SETTLE: Duration = Duration::from_millis(500);
+/// Rescan the builds folder this often even without a change event, in case one is missed.
+const RESCAN_EVERY: Duration = Duration::from_secs(30);
+const LOG_POLL_EVERY: Duration = Duration::from_millis(250);
+/// How often to look again for a log file that is not there yet.
+const LOG_SEARCH_EVERY: Duration = Duration::from_secs(2);
+/// The game's log names, Kakao client first.
+const LOG_NAMES: &[&str] = &["KakaoClient.txt", "Client.txt"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReloadAction {
+    Show,
+    /// The file may still be being written: read it again shortly.
+    RetryLater,
+    ShowError,
+}
+
+/// A file that does not parse gets one more read before its error is shown.
+pub fn reload_action(prev_failures: u8, parsed_ok: bool) -> ReloadAction {
+    match (parsed_ok, prev_failures) {
+        (true, _) => ReloadAction::Show,
+        (false, 0) => ReloadAction::RetryLater,
+        (false, _) => ReloadAction::ShowError,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct BuildEntry {
+    /// File name in `builds`.
+    pub file: String,
+    pub name: String,
+    pub errors: Vec<Issue>,
+    pub warnings: Vec<Issue>,
+}
+
+/// File modification time and size: a changed stamp means the file was written.
+type Stamp = (Option<SystemTime>, u64);
+
+/// `failures` for a file whose error is already shown.
+const ERROR_SHOWN: u8 = 2;
+
+struct Loaded {
+    stamp: Stamp,
+    /// Failed reads of the current content: 0, 1 (a retry is due) or `ERROR_SHOWN`.
+    failures: u8,
+    /// `None` until the file has been read once with a result to show.
+    entry: Option<BuildEntry>,
+    resolved: Option<ResolvedPlan>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Scan {
+    pub changed: bool,
+    pub retry: bool,
+}
+
+/// The build plans in the agent folder, checked against the game data.
+#[derive(Default)]
+pub struct Catalog {
+    files: BTreeMap<String, Loaded>,
+}
+
+impl Catalog {
+    pub fn entries(&self) -> Vec<BuildEntry> {
+        self.files.values().filter_map(|l| l.entry.clone()).collect()
+    }
+
+    pub fn resolved(&self, file: &str) -> Option<&ResolvedPlan> {
+        self.files.get(file)?.resolved.as_ref()
+    }
+
+    /// Reads the plan files that changed since the last scan and forgets deleted ones.
+    pub fn scan(&mut self, dir: &Path, data: &GameData) -> Scan {
+        let mut out = Scan::default();
+        let mut seen = HashSet::new();
+        for (file, path) in plan_files(dir) {
+            seen.insert(file.clone());
+            let meta = std::fs::metadata(&path).ok();
+            let stamp = (meta.as_ref().and_then(|m| m.modified().ok()), meta.map_or(0, |m| m.len()));
+            let failures = match self.files.get(&file) {
+                Some(l) if l.stamp == stamp && l.failures != 1 => continue,
+                Some(l) if l.failures == 1 => 1,
+                _ => 0,
+            };
+            let parsed = std::fs::read(&path)
+                .ok()
+                .and_then(|b| String::from_utf8(b).ok())
+                .ok_or_else(|| issue("파일을 읽지 못했어요. UTF-8 JSON 파일이어야 해요."))
+                .and_then(|text| load_plan(&text));
+            let loaded = match (parsed, reload_action(failures, false)) {
+                (Ok(plan), _) => {
+                    let (resolved, report) = validate(&plan, data);
+                    let entry = BuildEntry { file: file.clone(), name: plan.name, errors: report.errors, warnings: report.warnings };
+                    Loaded { stamp, failures: 0, entry: Some(entry), resolved }
+                }
+                (Err(_), ReloadAction::RetryLater) => {
+                    out.retry = true;
+                    let entry = self.files.remove(&file).and_then(|l| l.entry);
+                    self.files.insert(file, Loaded { stamp, failures: 1, entry, resolved: None });
+                    continue;
+                }
+                (Err(e), _) => {
+                    let name = Path::new(&file).file_stem().map_or(file.clone(), |s| s.to_string_lossy().into_owned());
+                    let entry = BuildEntry { file: file.clone(), name, errors: vec![e], warnings: Vec::new() };
+                    Loaded { stamp, failures: ERROR_SHOWN, entry: Some(entry), resolved: None }
+                }
+            };
+            self.files.insert(file, loaded);
+            out.changed = true;
+        }
+        let before = self.files.len();
+        self.files.retain(|file, _| seen.contains(file));
+        out.changed |= self.files.len() != before;
+        out
+    }
+}
+
+fn issue(message_ko: &str) -> Issue {
+    Issue { path: String::new(), message_ko: message_ko.to_string(), candidates: Vec::new() }
+}
+
+/// `*.json` files in `dir`, by name.
+fn plan_files(dir: &Path) -> Vec<(String, PathBuf)> {
+    let Ok(read) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut files: Vec<_> = read
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("json")))
+        .filter_map(|p| Some((p.file_name()?.to_str()?.to_string(), p)))
+        .collect();
+    files.sort();
+    files
+}
+
+/// Keeps the catalog in step with the `builds` folder.
+pub fn run_builds(app: AppHandle) {
+    let state = app.state::<AppState>();
+    let Some(dir) = state.builds_dir.clone() else { return };
+    let _ = std::fs::create_dir_all(&dir);
+    let (tx, rx) = mpsc::channel();
+    let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        if res.is_ok() {
+            let _ = tx.send(());
+        }
+    })
+    .and_then(|mut w| w.watch(&dir, RecursiveMode::NonRecursive).map(|()| w));
+    if let Err(e) = &watcher {
+        eprintln!("빌드 폴더를 감시하지 못해서 {}초마다 다시 읽어요: {e}", RESCAN_EVERY.as_secs());
+    }
+    let data = GameData::bundled();
+    let mut due = true;
+    loop {
+        if !due {
+            if let Err(RecvTimeoutError::Disconnected) = rx.recv_timeout(RESCAN_EVERY) {
+                std::thread::sleep(RESCAN_EVERY);
+            }
+        }
+        std::thread::sleep(SETTLE);
+        while rx.try_recv().is_ok() {}
+        let scan = state.builds.lock().unwrap().scan(&dir, data);
+        if scan.changed {
+            let _ = app.emit("builds-changed", ());
+            emit_progress(&app);
+        }
+        due = scan.retry;
+    }
+}
+
+/// The log to follow: the configured one, or the one next to the running game (spec 6.4), which is then saved.
+fn find_log(app: &AppHandle) -> Option<PathBuf> {
+    let state = app.state::<AppState>();
+    let configured = state.settings.lock().unwrap().log_path.clone();
+    if configured.is_file() {
+        return Some(configured);
+    }
+    let game = gamewin::find_game_window()?;
+    let logs = game.exe_path.parent()?.join("logs");
+    let found = LOG_NAMES.iter().map(|n| logs.join(n)).find(|p| p.is_file())?;
+    let mut settings = state.settings.lock().unwrap();
+    settings.log_path = found.clone();
+    if let Err(e) = store::save_settings(&state.data_dir, &settings) {
+        eprintln!("설정을 저장하지 못했어요: {e}");
+    }
+    Some(found)
+}
+
+/// Follows the game log: restores where the player is, then turns new lines into cards.
+pub fn run_log(app: AppHandle) {
+    let state = app.state::<AppState>();
+    loop {
+        let Some(path) = find_log(&app) else {
+            state.tracking.lock().unwrap().log_path = None;
+            emit_progress(&app);
+            std::thread::sleep(LOG_SEARCH_EVERY);
+            continue;
+        };
+        let restored = restore(&path, RESTORE_BYTES).unwrap_or_default();
+        let tail = LogTail::open_at_end(&path);
+        {
+            let character = state.settings.lock().unwrap().character.clone();
+            let mut t = state.tracking.lock().unwrap();
+            t.log_path = Some(path.clone());
+            t.progress = Progress::from_restored(&restored, character.as_deref());
+            t.characters_seen = restored.characters_seen.clone();
+            t.restored = restored;
+        }
+        emit_progress(&app);
+        let Ok(mut tail) = tail else {
+            std::thread::sleep(LOG_SEARCH_EVERY);
+            continue;
+        };
+        loop {
+            std::thread::sleep(LOG_POLL_EVERY);
+            if state.settings.lock().unwrap().log_path != path {
+                break; // The player chose another log.
+            }
+            let Ok(lines) = tail.poll() else { break };
+            for event in lines.iter().filter_map(|l| parse_line(l)) {
+                handle_event(&app, &event);
+            }
+        }
+    }
+}
+
+fn handle_event(app: &AppHandle, event: &LogEvent) {
+    let state = app.state::<AppState>();
+    let plan = state.selected_plan().map(|(_, p)| p);
+    let marks = state.selected_marks();
+    let cards = {
+        let mut t = state.tracking.lock().unwrap();
+        if let LogEvent::LevelUp { character, .. } | LogEvent::Death { character } = event {
+            if !t.characters_seen.contains(character) {
+                t.characters_seen.insert(0, character.clone());
+            }
+        }
+        t.progress.apply(event, plan.as_ref(), &marks)
+    };
+    for card in &cards {
+        deliver(app, card);
+    }
+    emit_progress(app);
+}
+
+fn deliver(app: &AppHandle, card: &Card) {
+    let state = app.state::<AppState>();
+    let mode = state.settings.lock().unwrap().card_mode;
+    match mode {
+        CardMode::Overlay => {
+            let _ = app.emit_to("overlay", "card", card);
+        }
+        CardMode::Toast => {
+            let (title, body) = card_text(card);
+            let _ = app.notification().builder().title(title).body(body).show();
+        }
+    }
+    if let Err(e) = store::append_event(&state.data_dir, &serde_json::json!({ "kind": "card", "card": card })) {
+        eprintln!("사건 기록을 쓰지 못했어요: {e}");
+    }
+}
+
+pub fn act_label(act: ActKey) -> String {
+    match act {
+        ActKey::Act(n) => format!("{n}막"),
+        ActKey::Interlude(n) => format!("막간 {n}"),
+        ActKey::Endgame => "엔드게임".to_string(),
+    }
+}
+
+/// A card as a Windows notification: title and body.
+pub fn card_text(card: &Card) -> (String, String) {
+    let name = |ko: &Option<String>, en: &str| ko.clone().unwrap_or_else(|| en.to_string());
+    match card {
+        Card::LevelUp { level, next_target, gems } => {
+            let mut lines = vec!["패시브 포인트 +1".to_string()];
+            if let Some(t) = next_target {
+                lines.push(format!("다음 목표: {}", name(&t.name_ko, &t.name_en)));
+            }
+            if !gems.is_empty() {
+                let names: Vec<_> = gems.iter().map(|g| name(&g.name_ko, &g.name_en)).collect();
+                lines.push(format!("젬: {}", names.join(", ")));
+            }
+            (format!("레벨 {level}"), lines.join("\n"))
+        }
+        Card::ActChanged { act, stage_title, tips } => {
+            let mut lines: Vec<String> = stage_title.iter().map(|t| format!("지금 단계: {t}")).collect();
+            lines.extend(tips.iter().cloned());
+            lines.push("저항과 생명력을 점검할 때예요.".to_string());
+            (format!("{} 진입", act_label(*act)), lines.join("\n"))
+        }
+        Card::RepeatedDeath { count, .. } => {
+            (format!("같은 지역에서 {count}번째 사망"), "보조 창에서 생존 조언을 볼 수 있어요.".to_string())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coach_core::plan::ResolvedTarget;
+
+    const EXAMPLE: &str = coach_core::agents::EXAMPLE_PLAN;
+
+    #[test]
+    fn reload_waits_for_a_second_failure() {
+        assert_eq!(reload_action(0, false), ReloadAction::RetryLater);
+        assert_eq!(reload_action(1, false), ReloadAction::ShowError);
+        assert_eq!(reload_action(1, true), ReloadAction::Show);
+        assert_eq!(reload_action(0, true), ReloadAction::Show);
+    }
+
+    #[test]
+    fn half_written_file_is_retried_then_shown_as_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.json"), "{ \"format\":").unwrap();
+        let mut c = Catalog::default();
+        assert_eq!(c.scan(dir.path(), GameData::bundled()), Scan { changed: false, retry: true });
+        assert!(c.entries().is_empty());
+        assert_eq!(c.scan(dir.path(), GameData::bundled()), Scan { changed: true, retry: false });
+        let entries = c.entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].name, "a");
+        assert!(!entries[0].errors.is_empty());
+        // Nothing changed since: no reread.
+        assert_eq!(c.scan(dir.path(), GameData::bundled()), Scan::default());
+    }
+
+    #[test]
+    fn finished_write_after_a_retry_is_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chayula.json");
+        std::fs::write(&path, &EXAMPLE[..40]).unwrap();
+        let mut c = Catalog::default();
+        assert!(c.scan(dir.path(), GameData::bundled()).retry);
+        std::fs::write(&path, EXAMPLE).unwrap();
+        assert!(c.scan(dir.path(), GameData::bundled()).changed);
+        let entries = c.entries();
+        assert_eq!(entries[0].errors, Vec::new());
+        assert!(c.resolved("chayula.json").is_some());
+    }
+
+    #[test]
+    fn deleted_files_leave_the_list_and_other_files_are_ignored() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.json"), EXAMPLE).unwrap();
+        std::fs::write(dir.path().join("notes.txt"), "x").unwrap();
+        let mut c = Catalog::default();
+        assert!(c.scan(dir.path(), GameData::bundled()).changed);
+        assert_eq!(c.entries().len(), 1);
+        std::fs::remove_file(dir.path().join("a.json")).unwrap();
+        assert!(c.scan(dir.path(), GameData::bundled()).changed);
+        assert!(c.entries().is_empty());
+    }
+
+    #[test]
+    fn level_up_toast_names_the_next_target_in_korean_when_known() {
+        let target = ResolvedTarget {
+            node_id: "x".into(),
+            name_en: "Mystic Stance".into(),
+            name_ko: Some("신비한 자세".into()),
+            note_ko: None,
+        };
+        let (title, body) = card_text(&Card::LevelUp { level: 8, next_target: Some(target), gems: Vec::new() });
+        assert_eq!(title, "레벨 8");
+        assert_eq!(body, "패시브 포인트 +1\n다음 목표: 신비한 자세");
+    }
+}

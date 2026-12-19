@@ -1,0 +1,5 @@
+{
+  "bundle": {
+    "externalBin": ["binaries/poe2-coach-cli"]
+  }
+}

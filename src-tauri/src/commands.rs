@@ -1,0 +1,204 @@
+//! What the app's pages can ask for (Tauri commands) and the state behind it.
+
+use crate::store::{self, Settings, State as Stored};
+use crate::watch::{BuildEntry, Catalog};
+use coach_core::buildfile::{build_planner_dir, to_build_file, write_build};
+use coach_core::log::Restored;
+use coach_core::plan::ResolvedPlan;
+use coach_core::progress::{current_stage, ActKey, Marks, Progress};
+use serde::Serialize;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+/// Where the player is, as the log shows it.
+#[derive(Default)]
+pub struct Tracking {
+    /// `None` while no log file is found.
+    pub log_path: Option<PathBuf>,
+    pub restored: Restored,
+    pub progress: Progress,
+    /// Characters named in the log, most recent first. Shown on screen only, never sent anywhere.
+    pub characters_seen: Vec<String>,
+}
+
+/// Each lock is held briefly and never while taking another.
+pub struct AppState {
+    pub data_dir: PathBuf,
+    /// The agent folder's `builds`; `None` without a user folder.
+    pub builds_dir: Option<PathBuf>,
+    pub settings: Mutex<Settings>,
+    pub stored: Mutex<Stored>,
+    pub builds: Mutex<Catalog>,
+    pub tracking: Mutex<Tracking>,
+}
+
+impl AppState {
+    pub fn new(data_dir: PathBuf, builds_dir: Option<PathBuf>) -> Self {
+        AppState {
+            settings: Mutex::new(store::load_settings(&data_dir)),
+            stored: Mutex::new(store::load_state(&data_dir)),
+            builds: Mutex::new(Catalog::default()),
+            tracking: Mutex::new(Tracking::default()),
+            data_dir,
+            builds_dir,
+        }
+    }
+
+    /// The selected build's file name and plan, when it is in the folder and has no errors.
+    pub fn selected_plan(&self) -> Option<(String, ResolvedPlan)> {
+        let file = self.settings.lock().unwrap().selected_build.clone()?;
+        let plan = self.builds.lock().unwrap().resolved(&file)?.clone();
+        Some((file, plan))
+    }
+
+    pub fn selected_marks(&self) -> Marks {
+        let Some(file) = self.settings.lock().unwrap().selected_build.clone() else { return Marks::default() };
+        self.stored.lock().unwrap().marks.get(&file).cloned().unwrap_or_default()
+    }
+
+    pub fn progress_view(&self) -> ProgressView {
+        let plan = self.selected_plan();
+        let t = self.tracking.lock().unwrap();
+        ProgressView {
+            log_found: t.log_path.is_some(),
+            log_path: t.log_path.as_ref().map(|p| p.display().to_string()),
+            character: t.progress.character.clone(),
+            level: t.progress.level,
+            area_id: t.progress.area_id.clone(),
+            act: t.progress.act,
+            stage: plan.and_then(|(_, p)| current_stage(&p, t.progress.level)),
+            characters_seen: t.characters_seen.clone(),
+        }
+    }
+
+    fn save_settings(&self, s: &Settings) -> Result<(), String> {
+        store::save_settings(&self.data_dir, s).map_err(|e| format!("설정을 저장하지 못했어요: {e}"))
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgressView {
+    pub log_found: bool,
+    pub log_path: Option<String>,
+    pub character: Option<String>,
+    /// 0 while unknown.
+    pub level: u8,
+    pub area_id: Option<String>,
+    pub act: Option<ActKey>,
+    /// Index of the selected build's stage for the level.
+    pub stage: Option<usize>,
+    pub characters_seen: Vec<String>,
+}
+
+pub fn emit_progress(app: &AppHandle) {
+    let view = app.state::<AppState>().progress_view();
+    let _ = app.emit("progress-changed", view);
+}
+
+#[tauri::command]
+pub fn list_builds(state: State<'_, AppState>) -> Vec<BuildEntry> {
+    state.builds.lock().unwrap().entries()
+}
+
+#[tauri::command]
+pub fn select_build(app: AppHandle, state: State<'_, AppState>, file: String) -> Result<(), String> {
+    let mut s = state.settings.lock().unwrap().clone();
+    s.selected_build = Some(file);
+    state.save_settings(&s)?;
+    *state.settings.lock().unwrap() = s;
+    emit_progress(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_plan(state: State<'_, AppState>) -> Option<ResolvedPlan> {
+    state.selected_plan().map(|(_, p)| p)
+}
+
+/// Writes the selected build into the game's Build Planner folder and returns the file's path.
+#[tauri::command]
+pub fn send_to_game(state: State<'_, AppState>) -> Result<String, String> {
+    let (_, plan) = state.selected_plan().ok_or("오류 없는 빌드를 먼저 고르세요.")?;
+    let dir = build_planner_dir()
+        .ok_or("게임 폴더(문서\\My Games\\Path of Exile 2)를 찾지 못했어요. 게임을 한 번 켠 뒤 다시 해 보세요.")?;
+    let path = write_build(&dir, &to_build_file(&plan)).map_err(|e| e.to_string())?;
+    Ok(path.display().to_string())
+}
+
+#[tauri::command]
+pub fn get_progress(state: State<'_, AppState>) -> ProgressView {
+    state.progress_view()
+}
+
+/// Follows `name`, or the log's latest character with `None`. The level is known again at its next level-up.
+#[tauri::command]
+pub fn set_character(app: AppHandle, state: State<'_, AppState>, name: Option<String>) -> Result<(), String> {
+    let mut s = state.settings.lock().unwrap().clone();
+    s.character = name.clone();
+    state.save_settings(&s)?;
+    *state.settings.lock().unwrap() = s;
+    {
+        let mut t = state.tracking.lock().unwrap();
+        t.progress = Progress::from_restored(&t.restored, name.as_deref());
+    }
+    emit_progress(&app);
+    Ok(())
+}
+
+/// For when the log has no level-up lines (spec 4.3 #2).
+#[tauri::command]
+pub fn set_level(app: AppHandle, state: State<'_, AppState>, level: u8) -> Result<(), String> {
+    if !(1..=100).contains(&level) {
+        return Err("레벨은 1부터 100까지예요.".into());
+    }
+    state.tracking.lock().unwrap().progress.level = level;
+    emit_progress(&app);
+    Ok(())
+}
+
+fn mark(state: &AppState, edit: impl FnOnce(&mut Marks)) -> Result<(), String> {
+    let file = state.settings.lock().unwrap().selected_build.clone().ok_or("빌드를 먼저 고르세요.")?;
+    let mut stored = state.stored.lock().unwrap();
+    edit(stored.marks.entry(file).or_default());
+    store::save_state(&state.data_dir, &stored).map_err(|e| format!("완료 표시를 저장하지 못했어요: {e}"))
+}
+
+fn set_done(set: &mut std::collections::HashSet<String>, id: String, done: bool) {
+    if done {
+        set.insert(id);
+    } else {
+        set.remove(&id);
+    }
+}
+
+#[tauri::command]
+pub fn mark_target(state: State<'_, AppState>, node_id: String, done: bool) -> Result<(), String> {
+    mark(&state, |m| set_done(&mut m.targets_done, node_id, done))
+}
+
+#[tauri::command]
+pub fn mark_gem(state: State<'_, AppState>, game_id: String, done: bool) -> Result<(), String> {
+    mark(&state, |m| set_done(&mut m.gems_done, game_id, done))
+}
+
+#[tauri::command]
+pub fn get_settings(state: State<'_, AppState>) -> Settings {
+    state.settings.lock().unwrap().clone()
+}
+
+#[tauri::command]
+pub fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> Result<(), String> {
+    crate::set_toggle_hotkey(&app, &settings.hotkey_toggle)?;
+    crate::set_corner(&app, settings.corner);
+    state.save_settings(&settings)?;
+    *state.settings.lock().unwrap() = settings;
+    Ok(())
+}
+
+/// One day's events (`YYYY-MM-DD`), oldest first.
+#[tauri::command]
+pub fn list_events(state: State<'_, AppState>, day: String) -> Vec<serde_json::Value> {
+    store::list_events(&state.data_dir, &day)
+}

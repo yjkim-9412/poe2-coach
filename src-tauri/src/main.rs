@@ -1,8 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod commands;
 mod gamewin;
 mod overlay;
+mod store;
+mod watch;
 
+use commands::AppState;
 use overlay::{overlay_rect, Corner, Rect};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -10,46 +14,97 @@ use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WindowEvent};
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 /// How often the overlay looks for the game window and follows it.
 const FOLLOW_EVERY: Duration = Duration::from_millis(500);
 
 /// Overlay settings shared by the follower thread, the tray menu and the shortcut.
-#[derive(Default)]
 struct OverlayState {
-    /// Hidden by the player (F3 or the tray menu).
+    /// Hidden by the player (F3 by default, or the tray menu).
     user_hidden: AtomicBool,
     corner: Mutex<Corner>,
+    toggle: Mutex<Option<Shortcut>>,
 }
 
-fn toggle_shortcut() -> Shortcut {
-    Shortcut::new(None, Code::F3)
+/// Registers `key` (such as "F3") as the overlay toggle in place of the current one.
+pub fn set_toggle_hotkey(app: &AppHandle, key: &str) -> Result<(), String> {
+    let wanted: Shortcut = key.parse().map_err(|_| format!("'{key}'는 단축키로 쓸 수 없어요."))?;
+    let state = app.state::<OverlayState>();
+    let mut current = state.toggle.lock().unwrap();
+    if *current == Some(wanted) {
+        return Ok(());
+    }
+    let shortcuts = app.global_shortcut();
+    shortcuts.register(wanted).map_err(|e| format!("'{key}' 단축키를 등록하지 못했어요: {e}"))?;
+    if let Some(old) = current.replace(wanted) {
+        let _ = shortcuts.unregister(old);
+    }
+    Ok(())
+}
+
+pub fn set_corner(app: &AppHandle, corner: Corner) {
+    *app.state::<OverlayState>().corner.lock().unwrap() = corner;
 }
 
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_companion(app)))
+        .plugin(tauri_plugin_notification::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
-                    if event.state() == ShortcutState::Pressed && *shortcut == toggle_shortcut() {
+                    let toggle = *app.state::<OverlayState>().toggle.lock().unwrap();
+                    if event.state() == ShortcutState::Pressed && toggle == Some(*shortcut) {
                         toggle_overlay(app);
                     }
                 })
                 .build(),
         )
-        .manage(OverlayState::default())
+        .invoke_handler(tauri::generate_handler![
+            commands::list_builds,
+            commands::select_build,
+            commands::get_plan,
+            commands::send_to_game,
+            commands::get_progress,
+            commands::set_character,
+            commands::set_level,
+            commands::mark_target,
+            commands::mark_gem,
+            commands::get_settings,
+            commands::save_settings,
+            commands::list_events,
+        ])
         .setup(|app| {
+            let handle = app.handle().clone();
+            let agent_dir = coach_core::agents::agent_dir();
+            if let Some(dir) = &agent_dir {
+                // The checker ships next to the app (bundle.externalBin).
+                let cli = std::env::current_exe()?.with_file_name("poe2-coach-cli.exe");
+                if let Err(e) = coach_core::agents::write_agent_files(dir, &cli) {
+                    eprintln!("에이전트 안내를 쓰지 못했어요({}): {e}", dir.display());
+                }
+            }
+            let state = AppState::new(app.path().app_data_dir()?, agent_dir.map(|d| d.join("builds")));
+            let settings = state.settings.lock().unwrap().clone();
+            app.manage(state);
+            app.manage(OverlayState {
+                user_hidden: AtomicBool::new(false),
+                corner: Mutex::new(settings.corner),
+                toggle: Mutex::new(None),
+            });
+            if let Err(e) = set_toggle_hotkey(&handle, &settings.hotkey_toggle) {
+                eprintln!("{e}");
+            }
+
             let overlay = app.get_webview_window("overlay").expect("overlay window is in tauri.conf.json");
             // Clicks go through to the game; cards are handled with shortcuts only.
             overlay.set_ignore_cursor_events(true)?;
-            build_tray(app.handle())?;
-            if let Err(e) = app.global_shortcut().register(toggle_shortcut()) {
-                eprintln!("F3 단축키를 등록하지 못했어요: {e}");
+            build_tray(&handle)?;
+            for run in [follow_game, watch::run_builds, watch::run_log] {
+                let handle = handle.clone();
+                std::thread::spawn(move || run(handle));
             }
-            let handle = app.handle().clone();
-            std::thread::spawn(move || follow_game(handle));
             Ok(())
         })
         .on_window_event(|window, event| {
