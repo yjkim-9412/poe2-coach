@@ -1,0 +1,9 @@
+[workspace]
+resolver = "2"
+members = ["crates/coach-core"]
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.94.1"
+license = "UNLICENSED"
+publish = false

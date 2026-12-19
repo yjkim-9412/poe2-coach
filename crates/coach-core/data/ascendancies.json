@@ -1,0 +1,137 @@
+[
+ {
+  "id": "Witch1",
+  "name": "Infernalist",
+  "class": "Witch"
+ },
+ {
+  "id": "Witch2",
+  "name": "Blood Mage",
+  "class": "Witch"
+ },
+ {
+  "id": "Witch3",
+  "name": "Lich",
+  "class": "Witch"
+ },
+ {
+  "id": "Witch3b",
+  "name": "Abyssal Lich",
+  "class": "Witch"
+ },
+ {
+  "id": "Ranger1",
+  "name": "Deadeye",
+  "class": "Ranger"
+ },
+ {
+  "id": "Ranger3",
+  "name": "Pathfinder",
+  "class": "Ranger"
+ },
+ {
+  "id": "Duelist1",
+  "name": "Master at Arms",
+  "class": "Duelist"
+ },
+ {
+  "id": "Duelist2",
+  "name": "Knight",
+  "class": "Duelist"
+ },
+ {
+  "id": "Shadow1",
+  "name": "Assassin",
+  "class": "Shadow"
+ },
+ {
+  "id": "Shadow2",
+  "name": "Infiltrator",
+  "class": "Shadow"
+ },
+ {
+  "id": "Warrior1",
+  "name": "Titan",
+  "class": "Warrior"
+ },
+ {
+  "id": "Warrior2",
+  "name": "Warbringer",
+  "class": "Warrior"
+ },
+ {
+  "id": "Warrior3",
+  "name": "Smith of Kitava",
+  "class": "Warrior"
+ },
+ {
+  "id": "Sorceress1",
+  "name": "Stormweaver",
+  "class": "Sorceress"
+ },
+ {
+  "id": "Sorceress2",
+  "name": "Chronomancer",
+  "class": "Sorceress"
+ },
+ {
+  "id": "Sorceress3",
+  "name": "Disciple of Varashta",
+  "class": "Sorceress"
+ },
+ {
+  "id": "Huntress1",
+  "name": "Amazon",
+  "class": "Huntress"
+ },
+ {
+  "id": "Huntress2",
+  "name": "Spirit Walker",
+  "class": "Huntress"
+ },
+ {
+  "id": "Huntress3",
+  "name": "Ritualist",
+  "class": "Huntress"
+ },
+ {
+  "id": "Mercenary1",
+  "name": "Tactician",
+  "class": "Mercenary"
+ },
+ {
+  "id": "Mercenary2",
+  "name": "Witchhunter",
+  "class": "Mercenary"
+ },
+ {
+  "id": "Mercenary3",
+  "name": "Gemling Legionnaire",
+  "class": "Mercenary"
+ },
+ {
+  "id": "Monk1",
+  "name": "Martial Artist",
+  "class": "Monk"
+ },
+ {
+  "id": "Monk2",
+  "name": "Invoker",
+  "class": "Monk"
+ },
+ {
+  "id": "Monk3",
+  "name": "Acolyte of Chayula",
+  "class": "Monk"
+ },
+ {
+  "id": "Druid1",
+  "name": "Oracle",
+  "class": "Druid"
+ },
+ {
+  "id": "Druid2",
+  "name": "Shaman",
+  "class": "Druid"
+ }
+]
