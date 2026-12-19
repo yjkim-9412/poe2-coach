@@ -1,0 +1,82 @@
+{
+    "name": "[테스트] AI 코치 연동 확인 - 차율라 몽크",
+    "author": "AI Exile Coach (테스트)",
+    "description": "AI 코치 앱이 만든 빌드 가이드가 게임 안에 보이는지 확인하는 테스트 파일입니다. 실제 추천 빌드가 아닙니다.",
+    "ascendancy": "Monk3",
+    "passives":
+    [
+        "attack_speed25",
+        {
+            "id": "intelligence3",
+            "additional_text": "<m>{<green>{AI 코치 테스트}}\n이 문구가 보이면 패시브 안내 연동 성공입니다."
+        },
+        "intelligence4",
+        "intelligence5",
+        {
+            "id": "shadow_monk_notable1",
+            "additional_text": "<m>{<gold>{1순위 핵심 노드}}\n<grey>{스킬 속도 8% - 초반 사냥 속도가 빨라집니다.}"
+        },
+        "evasion_and_energy_shield1",
+        "evasion_and_energy_shield3",
+        "evasion_and_energy_shield2",
+        "evasion_and_energy_shield4",
+        {
+            "id": "shadow_monk_notable2",
+            "level_interval": [1, 30],
+            "additional_text": "<m>{<orange>{레벨 1~30 구간 안내}}\n<grey>{레벨 구간별 표시가 되는지 확인하는 노드입니다.}"
+        },
+        "AscendancyMonk3Small1",
+        {
+            "id": "AscendancyMonk3Notable1",
+            "additional_text": "<m>{<violet>{차율라 전직 테스트}}\n전직 트리에도 안내가 보이는지 확인합니다."
+        }
+    ],
+    "skills":
+    [
+        {
+            "id": "Metadata/Items/Gems/SkillGemFallingThunder",
+            "additional_text": "<m>{<green>{AI 코치 테스트}}\n젬 세공 창에서 이 문구가 보이면 스킬 안내 연동 성공입니다.",
+            "support_skills":
+            [
+                {
+                    "id": "Metadata/Items/Gems/SupportGemMagnifiedEffect",
+                    "additional_text": "보조 젬 안내 테스트: 범위 확대"
+                },
+                "Metadata/Items/Gems/SupportGemLightningMastery"
+            ]
+        },
+        {
+            "id": "Metadata/Items/Gems/SkillGemTempestFlurry",
+            "level_interval": [5, 100],
+            "additional_text": "<grey>{레벨 5부터 표시되는 스킬 안내 테스트입니다.}",
+            "support_skills":
+            [
+                "Metadata/Items/Gems/SupportGemMartialTempoTwo",
+                "Metadata/Items/Gems/SupportGemCloseCombatTwo"
+            ]
+        },
+        {
+            "id": "Metadata/Items/Gems/SkillGemKillingPalm",
+            "additional_text": "<grey>{보조 스킬 안내 테스트입니다.}",
+            "support_skills":
+            [
+                "Metadata/Items/Gems/SupportGemMaim"
+            ]
+        }
+    ],
+    "inventory_slots":
+    [
+        {
+            "inventory_id": "Weapon1",
+            "additional_text": "<silver>{육척봉 (Quarterstaff)}\n\n<grey>{우선순위\n-------------------\n1. 물리 피해\n2. 공격 속도}\n\n<green>{장비 안내 테스트}"
+        },
+        {
+            "inventory_id": "Ring1",
+            "additional_text": "<red>{냉기 저항 부족 시 최우선 교체}\n\n<grey>{AI 코치가 부족한 능력치를 알려주는 예시입니다.}"
+        },
+        {
+            "inventory_id": "Boots1",
+            "additional_text": "<silver>{장화}\n\n<grey>{1. 이동 속도\n2. 저항\n3. 생명력}"
+        }
+    ]
+}

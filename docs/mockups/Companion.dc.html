@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>C. 보조 창형</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&amp;display=swap">
+<style>
+body{margin:0;background:#12110E}
+a{color:#E0B05A}a:hover{color:#F2C978}
+.t{border-collapse:separate;border-spacing:0;overflow:clip}
+.t tbody tr:last-child td,.t tbody tr:last-child th{border-bottom:none}
+</style>
+</helmet>
+<div style="min-height: 900px; background: #12110E; font-family: 'Noto Sans KR', system-ui, sans-serif; color: #EEE8DA">
+
+  <header style="display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 24px; border-bottom: 1px solid #2E2A22; background: #17150F">
+    <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#E0B05A" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M15.5 8.5 L13.5 13.5 L8.5 15.5 L10.5 10.5 Z"></path></svg>
+    <span style="font-size: 16px; font-weight: 700">AI Exile Coach</span>
+    <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; font-size: 12px">
+      <span style="background: #1C3350; color: #A9D2FF; border-radius: 999px; padding: 4px 10px">게임 로그 연결됨</span>
+      <span style="background: #24201A; color: #DDD6C6; border-radius: 999px; padding: 4px 10px">Lv. 24 · 2막</span>
+      <span style="background: #24201A; color: #DDD6C6; border-radius: 999px; padding: 4px 10px">동기화 12분 전</span>
+    </div>
+  </header>
+
+  <div style="display: flex; flex-wrap: wrap; max-width: 1280px; margin: 0 auto">
+    <nav aria-label="메뉴" style="flex: 1 1 200px; max-width: 220px; padding: 20px 12px; display: flex; flex-direction: column; gap: 4px">
+      <a href="#build" style="display: block; padding: 12px 14px; border-radius: 8px; background: #24201A; color: #EEE8DA; text-decoration: none; font-size: 14px; font-weight: 700">빌드 가이드</a>
+      <a href="#build" style="display: block; padding: 12px 14px; border-radius: 8px; color: #B3AA97; text-decoration: none; font-size: 14px">진행 기록</a>
+      <a href="#build" style="display: block; padding: 12px 14px; border-radius: 8px; color: #B3AA97; text-decoration: none; font-size: 14px">아이템 평가</a>
+      <a href="#build" style="display: block; padding: 12px 14px; border-radius: 8px; color: #B3AA97; text-decoration: none; font-size: 14px">코치에게 묻기</a>
+    </nav>
+
+    <main id="build" style="flex: 999 1 560px; min-width: 0; padding: 24px; display: flex; flex-direction: column; gap: 20px">
+
+      <div style="display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px">
+        <div style="flex: 1 1 320px; min-width: 0">
+          <p style="margin: 0 0 4px; font-size: 12px; color: #B3AA97">목표 빌드 · 공략 PoB 코드에서 가져옴</p>
+          <h1 style="margin: 0; font-size: 26px; font-weight: 700">차율라 몽크</h1>
+        </div>
+        <button type="button" style="min-height: 44px; padding: 0 16px; border-radius: 8px; border: 1px solid #4A3F2C; background: transparent; color: #DDD6C6; font: inherit; font-size: 14px">PoB 코드 바꾸기</button>
+        <button type="button" style="min-height: 44px; padding: 0 18px; border-radius: 8px; border: none; background: #E0B05A; color: #1A140A; font: inherit; font-size: 14px; font-weight: 700">게임에 가이드 보내기</button>
+      </div>
+
+      <div role="group" aria-label="레벨 구간" style="display: flex; flex-wrap: wrap; gap: 8px">
+        <button type="button" style="min-height: 44px; padding: 0 16px; border-radius: 999px; border: 1px solid #3A3326; background: transparent; color: #B3AA97; font: inherit; font-size: 13px">레벨 1–12</button>
+        <button type="button" aria-pressed="true" style="min-height: 44px; padding: 0 16px; border-radius: 999px; border: 1px solid #E0B05A; background: #2A2214; color: #F2D29A; font: inherit; font-size: 13px; font-weight: 700">레벨 13–30 · 지금</button>
+        <button type="button" style="min-height: 44px; padding: 0 16px; border-radius: 999px; border: 1px solid #3A3326; background: transparent; color: #B3AA97; font: inherit; font-size: 13px">레벨 31–60</button>
+        <button type="button" style="min-height: 44px; padding: 0 16px; border-radius: 999px; border: 1px solid #3A3326; background: transparent; color: #B3AA97; font: inherit; font-size: 13px">레벨 61 이상</button>
+      </div>
+
+      <div style="display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start">
+        <section style="flex: 3 1 420px; min-width: 0; display: flex; flex-direction: column; gap: 10px">
+          <h2 style="margin: 0; font-size: 15px; font-weight: 700">젬 세공 계획</h2>
+          <div style="overflow-x: auto; border: 1px solid #2E2A22; border-radius: 10px">
+            <table class="t" style="width: 100%; font-size: 13px; background: #17150F">
+              <thead>
+                <tr>
+                  <th scope="col" style="width: 12%; text-align: left; padding: 10px 12px; color: #B3AA97; font-weight: 500; border-bottom: 1px solid #2E2A22">레벨</th>
+                  <th scope="col" style="width: 28%; text-align: left; padding: 10px 12px; color: #B3AA97; font-weight: 500; border-bottom: 1px solid #2E2A22">스킬 젬</th>
+                  <th scope="col" style="width: 42%; text-align: left; padding: 10px 12px; color: #B3AA97; font-weight: 500; border-bottom: 1px solid #2E2A22">보조 젬</th>
+                  <th scope="col" style="width: 18%; text-align: left; padding: 10px 12px; color: #B3AA97; font-weight: 500; border-bottom: 1px solid #2E2A22">상태</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td style="padding: 10px 12px; border-bottom: 1px solid #24201A; color: #8F8775">5</td>
+                  <td style="padding: 10px 12px; border-bottom: 1px solid #24201A; color: #8F8775">Tempest Flurry</td>
+                  <td style="padding: 10px 12px; border-bottom: 1px solid #24201A; color: #8F8775">Rapid Attacks II, Close Combat II</td>
+                  <td style="padding: 10px 12px; border-bottom: 1px solid #24201A; color: #8F8775">완료</td>
+                </tr>
+                <tr>
+                  <td style="padding: 10px 12px; border-bottom: 1px solid #24201A; color: #8F8775">8</td>
+                  <td style="padding: 10px 12px; border-bottom: 1px solid #24201A; color: #8F8775">Killing Palm</td>
+                  <td style="padding: 10px 12px; border-bottom: 1px solid #24201A; color: #8F8775">Maim</td>
+                  <td style="padding: 10px 12px; border-bottom: 1px solid #24201A; color: #8F8775">완료</td>
+                </tr>
+                <tr>
+                  <td style="padding: 10px 12px; border-bottom: 1px solid #24201A; font-weight: 700">26</td>
+                  <td style="padding: 10px 12px; border-bottom: 1px solid #24201A; font-weight: 700">Falling Thunder</td>
+                  <td style="padding: 10px 12px; border-bottom: 1px solid #24201A">Magnified Area I, Lightning Mastery</td>
+                  <td style="padding: 10px 12px; border-bottom: 1px solid #24201A"><span style="color: #F2D29A; font-weight: 700">다음</span></td>
+                </tr>
+                <tr>
+                  <td style="padding: 10px 12px; border-bottom: 1px solid #24201A">30</td>
+                  <td style="padding: 10px 12px; border-bottom: 1px solid #24201A">Ice Strike</td>
+                  <td style="padding: 10px 12px; border-bottom: 1px solid #24201A">Precision I</td>
+                  <td style="padding: 10px 12px; border-bottom: 1px solid #24201A; color: #B3AA97">예정</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p style="margin: 0; font-size: 12px; color: #9C947F">예시 데이터 · 실제 내용은 붙여 넣은 공략에서 채워져요</p>
+        </section>
+
+        <section style="flex: 2 1 280px; min-width: 0; display: flex; flex-direction: column; gap: 10px">
+          <h2 style="margin: 0; font-size: 15px; font-weight: 700">장비 기준</h2>
+          <div style="display: flex; flex-direction: column; gap: 8px">
+            <div style="background: #17150F; border: 1px solid #2E2A22; border-radius: 10px; padding: 10px 12px">
+              <p style="margin: 0; font-size: 13px; font-weight: 700">무기 · 육척봉</p>
+              <p style="margin: 2px 0 0; font-size: 12px; color: #B3AA97">물리 피해 → 공격 속도</p>
+            </div>
+            <div style="background: #17150F; border: 1px solid #2E2A22; border-radius: 10px; padding: 10px 12px">
+              <p style="margin: 0; font-size: 13px; font-weight: 700">갑옷 · 회피 + 에너지 보호막</p>
+              <p style="margin: 2px 0 0; font-size: 12px; color: #B3AA97">생명력 → 저항</p>
+            </div>
+            <div style="background: #2A1F10; border: 1px solid #6A4A1C; border-radius: 10px; padding: 10px 12px">
+              <p style="margin: 0; font-size: 13px; font-weight: 700; color: #F0B862">반지 · 냉기 저항 부족</p>
+              <p style="margin: 2px 0 0; font-size: 12px; color: #E8DCC4">냉기 저항 → 생명력 (지금 18%)</p>
+            </div>
+            <div style="background: #17150F; border: 1px solid #2E2A22; border-radius: 10px; padding: 10px 12px">
+              <p style="margin: 0; font-size: 13px; font-weight: 700">장화</p>
+              <p style="margin: 2px 0 0; font-size: 12px; color: #B3AA97">이동 속도 → 저항 → 생명력</p>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <section style="display: flex; flex-direction: column; gap: 10px; background: #17150F; border: 1px solid #2E2A22; border-radius: 12px; padding: 16px">
+        <h2 style="margin: 0; font-size: 15px; font-weight: 700">코치에게 묻기</h2>
+        <p style="margin: 0; align-self: flex-end; max-width: 520px; background: #24201A; border-radius: 10px; padding: 10px 12px; font-size: 13px; line-height: 1.5">방금 평가한 반지에 엑잘티드 오브 써도 돼?</p>
+        <p style="margin: 0; max-width: 620px; background: #1C2A3A; border-radius: 10px; padding: 10px 12px; font-size: 13px; line-height: 1.55; color: #E4EEF9">네. 접미사가 1칸 비어 있어서 저항이나 생명력이 붙을 수 있어요. 무기는 접두사가 가득 차서 지금은 아끼세요.</p>
+        <div style="display: flex; gap: 8px">
+          <label for="ask" style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">질문</label>
+          <input id="ask" placeholder="예: 다음 무기는 어디서 구해?" style="flex: 1 1 auto; min-width: 0; min-height: 44px; box-sizing: border-box; padding: 0 12px; border-radius: 8px; border: 1px solid #3A3326; background: #12110E; color: #EEE8DA; font: inherit; font-size: 13px">
+          <button type="button" style="min-height: 44px; padding: 0 16px; border-radius: 8px; border: none; background: #E0B05A; color: #1A140A; font: inherit; font-size: 14px; font-weight: 700">묻기</button>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

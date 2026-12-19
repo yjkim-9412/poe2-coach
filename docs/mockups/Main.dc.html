@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>A. 코너 알림형</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700&amp;display=swap">
+<style>
+body{margin:0}
+a{color:#E0B05A}a:hover{color:#F2C978}
+</style>
+</helmet>
+<div style="position: relative; width: 1280px; height: 720px; overflow: hidden; background: #12110E; font-family: 'Noto Sans KR', system-ui, sans-serif; color: #EEE8DA">
+
+  <svg aria-hidden="true" width="1280" height="720" viewBox="0 0 1280 720" style="position: absolute; inset: 0">
+    <rect x="120" y="140" width="70" height="260" fill="#1D1B16"></rect>
+    <rect x="110" y="120" width="90" height="26" fill="#23201A"></rect>
+    <rect x="330" y="220" width="54" height="170" fill="#1A1814"></rect>
+    <rect x="980" y="300" width="64" height="200" fill="#1A1814"></rect>
+    <path d="M0 470 L1280 430 L1280 720 L0 720 Z" fill="#17150F"></path>
+    <path d="M220 560 C 420 500, 620 620, 860 540 S 1180 520, 1280 560" stroke="#211E18" stroke-width="18" fill="none"></path>
+    <circle cx="640" cy="430" r="16" fill="#3A3326"></circle>
+    <circle cx="640" cy="430" r="7" fill="#E0B05A"></circle>
+    <circle cx="520" cy="380" r="12" fill="#3B1D1A"></circle>
+    <circle cx="760" cy="350" r="12" fill="#3B1D1A"></circle>
+    <circle cx="700" cy="500" r="12" fill="#3B1D1A"></circle>
+  </svg>
+
+  <p style="position: absolute; left: 24px; top: 20px; margin: 0; font-size: 12px; color: #9C947F; letter-spacing: 0.04em">게임 화면 (예시) · 2막 · 레벨 24</p>
+
+  <div style="position: absolute; left: 28px; bottom: 24px; width: 120px; height: 120px; border-radius: 50%; background: #6E2420; border: 3px solid #2E2A22; display: flex; align-items: center; justify-content: center">
+    <span style="font-size: 13px; font-weight: 500; color: #F6E9E7">생명력 487</span>
+  </div>
+  <div style="position: absolute; right: 28px; bottom: 24px; width: 120px; height: 120px; border-radius: 50%; background: #1F3D70; border: 3px solid #2E2A22; display: flex; align-items: center; justify-content: center">
+    <span style="font-size: 13px; font-weight: 500; color: #E6EEFA">마나 212</span>
+  </div>
+  <div style="position: absolute; left: 50%; bottom: 30px; transform: translateX(-50%); display: flex; gap: 6px">
+    <div style="width: 44px; height: 44px; border: 1px solid #3A3326; background: #1A1814; color: #9C947F; font-size: 11px; display: flex; align-items: flex-end; justify-content: flex-end; padding: 3px; box-sizing: border-box">Q</div>
+    <div style="width: 44px; height: 44px; border: 1px solid #3A3326; background: #1A1814; color: #9C947F; font-size: 11px; display: flex; align-items: flex-end; justify-content: flex-end; padding: 3px; box-sizing: border-box">W</div>
+    <div style="width: 44px; height: 44px; border: 1px solid #3A3326; background: #1A1814; color: #9C947F; font-size: 11px; display: flex; align-items: flex-end; justify-content: flex-end; padding: 3px; box-sizing: border-box">E</div>
+    <div style="width: 44px; height: 44px; border: 1px solid #3A3326; background: #1A1814; color: #9C947F; font-size: 11px; display: flex; align-items: flex-end; justify-content: flex-end; padding: 3px; box-sizing: border-box">R</div>
+    <div style="width: 44px; height: 44px; border: 1px solid #3A3326; background: #1A1814; color: #9C947F; font-size: 11px; display: flex; align-items: flex-end; justify-content: flex-end; padding: 3px; box-sizing: border-box">T</div>
+    <div style="width: 44px; height: 44px; border: 1px solid #3A3326; background: #1A1814; color: #9C947F; font-size: 11px; display: flex; align-items: flex-end; justify-content: flex-end; padding: 3px; box-sizing: border-box">좌</div>
+    <div style="width: 44px; height: 44px; border: 1px solid #3A3326; background: #1A1814; color: #9C947F; font-size: 11px; display: flex; align-items: flex-end; justify-content: flex-end; padding: 3px; box-sizing: border-box">우</div>
+  </div>
+
+  <div style="position: absolute; width: 360px; display: flex; flex-direction: column; gap: 10px; {{ corner }}">
+
+    <section aria-label="코치 알림: 레벨업" style="background: rgba(23, 21, 15, 0.94); border: 1px solid #4A3F2C; border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px">
+      <div style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: #B3AA97">
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="{{ accent }}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M15.5 8.5 L13.5 13.5 L8.5 15.5 L10.5 10.5 Z"></path></svg>
+        <span style="font-weight: 700; color: {{ accent }}">AI 코치</span>
+        <span>· 레벨업</span>
+        <span style="margin-left: auto">방금</span>
+      </div>
+      <p style="margin: 0; font-size: 16px; font-weight: 700; line-height: 1.4">레벨 24 달성 — 패시브 1점</p>
+      <p style="margin: 0; font-size: 14px; line-height: 1.55; color: #DDD6C6">Flow Like Water 쪽으로 찍으세요. 스킬 속도 +8%로 초반 사냥이 빨라져요.</p>
+      <p style="margin: 0; font-size: 12px; color: #B3AA97">게임 패시브 트리에 표시해 뒀어요</p>
+    </section>
+
+    <section aria-label="코치 알림: 아이템 평가" style="background: rgba(23, 21, 15, 0.94); border: 1px solid #4A3F2C; border-radius: 10px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px">
+      <div style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: #B3AA97">
+        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="{{ accent }}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M15.5 8.5 L13.5 13.5 L8.5 15.5 L10.5 10.5 Z"></path></svg>
+        <span style="font-weight: 700; color: {{ accent }}">아이템 평가</span>
+        <span>· 반지</span>
+        <span style="margin-left: auto; font-size: 12px; font-weight: 700; color: #A9D2FF; background: #1C3350; border-radius: 999px; padding: 2px 10px">빌드에 맞음</span>
+      </div>
+      <div style="display: grid; grid-template-columns: 76px minmax(0, 1fr); row-gap: 6px; column-gap: 10px; font-size: 13px; line-height: 1.5">
+        <span style="color: #B3AA97">좋은 옵션</span><span>냉기 저항 +31% · 생명력 +45</span>
+        <span style="color: #B3AA97">남은 자리</span><span>접미사 1칸</span>
+        <span style="color: #B3AA97">오브 추천</span><span>엑잘티드 오브 1개 — 저항이 붙을 가능성</span>
+      </div>
+    </section>
+
+    <p style="margin: 0; align-self: flex-end; font-size: 12px; color: #9C947F">
+      <span style="border: 1px solid #4A3F2C; border-radius: 4px; padding: 1px 6px; color: #DDD6C6">Ctrl+C</span> 후
+      <span style="border: 1px solid #4A3F2C; border-radius: 4px; padding: 1px 6px; color: #DDD6C6">F2</span> 아이템 평가
+    </p>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#E0B05A","options":["#E0B05A","#79B8F0","#C9A6F2"]},"corner":{"editor":"enum","default":"오른쪽 위","options":["오른쪽 위","오른쪽 가운데","왼쪽 위"]},"$preview":{"width":1280,"height":720}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const spots = {
+      '오른쪽 위': 'top: 24px; right: 24px;',
+      '오른쪽 가운데': 'top: 190px; right: 24px;',
+      '왼쪽 위': 'top: 52px; left: 24px;'
+    };
+    return {
+      accent: this.props.accent ?? '#E0B05A',
+      corner: spots[this.props.corner ?? '오른쪽 위'] ?? spots['오른쪽 위']
+    };
+  }
+}
+</script>
+</body>
+</html>
