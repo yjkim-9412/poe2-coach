@@ -51,14 +51,13 @@ fn eval_line(eval: &serde_json::Value) -> Option<String> {
 }
 
 /// The situation the next question is asked in. The character name stays out.
-fn context(state: &AppState) -> (Option<coach_core::plan::ResolvedPlan>, ChatContext) {
+fn context(state: &AppState) -> (Option<std::sync::Arc<coach_core::plan::ResolvedPlan>>, ChatContext) {
     let plan = state.selected_plan().map(|(_, p)| p);
     let (level, area_id) = {
         let t = state.tracking.lock().unwrap();
         (t.progress.level, t.progress.area_id.clone())
     };
-    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
-    let events = store::list_events(&state.data_dir, &today);
+    let events = store::list_events(&state.data_dir, &store::today());
     let mut recent_events: Vec<String> = events.iter().rev().filter_map(event_line).take(RECENT_EVENTS).collect();
     recent_events.reverse();
     let recent_evals = store::list_item_evals(&state.data_dir, RECENT_EVALS).iter().filter_map(eval_line).collect();
@@ -81,8 +80,8 @@ pub async fn chat_send(app: AppHandle, question: String) -> Result<ChatAnswer, S
     let _busy = Busy(&chat.busy);
     let request = {
         let (plan, ctx) = context(&app.state::<AppState>());
-        let history = chat.history.lock().unwrap().clone();
-        chat_request(plan.as_ref(), &ctx, &history, &question)
+        let history = chat.history.lock().unwrap();
+        chat_request(plan.as_deref(), &ctx, &history, &question)
     };
     let answer = ai::chat(request, |d| {
         let _ = match d {

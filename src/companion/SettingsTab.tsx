@@ -51,7 +51,7 @@ export function SettingsTab({ progress }: { progress: ProgressView | null }) {
           <input id="log-path" type="text" style={{ width: "100%" }} value={settings.log_path}
             onChange={(e) => set("log_path", e.target.value)} />
           <p className="small muted" style={{ marginTop: 4 }}>
-            {progress?.logFound ? "로그를 읽고 있어요." : "로그를 못 찾았어요. 게임을 켜면 자동으로 찾아요."}
+            {progress?.logPath ? "로그를 읽고 있어요." : "로그를 못 찾았어요. 게임을 켜면 자동으로 찾아요."}
           </p>
         </div>
 

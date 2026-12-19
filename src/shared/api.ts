@@ -32,7 +32,7 @@ export const api = {
 
 /**
  * Events the app sends: `card`, `item-card`, `item-card-close`, `items-changed`, `chat-delta`, `chat-restart`,
- * `builds-changed`, `progress-changed`.
+ * `builds-changed`, `progress-changed`, `history-changed` (a card was added to today's history).
  */
 export function onEvent<T>(name: string, handler: (payload: T) => void): Promise<UnlistenFn> {
   return listen<T>(name, (e) => handler(e.payload));

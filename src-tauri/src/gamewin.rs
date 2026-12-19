@@ -95,6 +95,11 @@ pub fn find_game_window() -> Option<GameWindow> {
     found
 }
 
+/// The game's window when it is the one in front. Cheaper than looking through every window.
+pub fn foreground_game_window() -> Option<GameWindow> {
+    game_window_at(unsafe { GetForegroundWindow() }.0 as isize)
+}
+
 pub fn is_foreground(h: isize) -> bool {
     unsafe { GetForegroundWindow() }.0 as isize == h
 }

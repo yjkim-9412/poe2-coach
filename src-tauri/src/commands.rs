@@ -8,7 +8,7 @@ use coach_core::plan::ResolvedPlan;
 use coach_core::progress::{current_stage, ActKey, Marks, Progress};
 use serde::Serialize;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 /// Where the player is, as the log shows it.
@@ -46,9 +46,9 @@ impl AppState {
     }
 
     /// The selected build's file name and plan, when it is in the folder and has no errors.
-    pub fn selected_plan(&self) -> Option<(String, ResolvedPlan)> {
+    pub fn selected_plan(&self) -> Option<(String, Arc<ResolvedPlan>)> {
         let file = self.settings.lock().unwrap().selected_build.clone()?;
-        let plan = self.builds.lock().unwrap().resolved(&file)?.clone();
+        let plan = self.builds.lock().unwrap().resolved(&file)?;
         Some((file, plan))
     }
 
@@ -61,7 +61,6 @@ impl AppState {
         let plan = self.selected_plan();
         let t = self.tracking.lock().unwrap();
         ProgressView {
-            log_found: t.log_path.is_some(),
             log_path: t.log_path.as_ref().map(|p| p.display().to_string()),
             character: t.progress.character.clone(),
             level: t.progress.level,
@@ -72,15 +71,20 @@ impl AppState {
         }
     }
 
-    fn save_settings(&self, s: &Settings) -> Result<(), String> {
-        store::save_settings(&self.data_dir, s).map_err(|e| format!("설정을 저장하지 못했어요: {e}"))
+    /// Changes the settings and saves them; they become current only once saved.
+    pub fn update_settings(&self, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
+        let mut s = self.settings.lock().unwrap().clone();
+        change(&mut s);
+        store::save_settings(&self.data_dir, &s).map_err(|e| format!("설정을 저장하지 못했어요: {e}"))?;
+        *self.settings.lock().unwrap() = s;
+        Ok(())
     }
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProgressView {
-    pub log_found: bool,
+    /// `None` while no log file is found.
     pub log_path: Option<String>,
     pub character: Option<String>,
     /// 0 while unknown.
@@ -104,17 +108,14 @@ pub fn list_builds(state: State<'_, AppState>) -> Vec<BuildEntry> {
 
 #[tauri::command]
 pub fn select_build(app: AppHandle, state: State<'_, AppState>, file: String) -> Result<(), String> {
-    let mut s = state.settings.lock().unwrap().clone();
-    s.selected_build = Some(file);
-    state.save_settings(&s)?;
-    *state.settings.lock().unwrap() = s;
+    state.update_settings(|s| s.selected_build = Some(file))?;
     emit_progress(&app);
     Ok(())
 }
 
 #[tauri::command]
 pub fn get_plan(state: State<'_, AppState>) -> Option<ResolvedPlan> {
-    state.selected_plan().map(|(_, p)| p)
+    state.selected_plan().map(|(_, p)| ResolvedPlan::clone(&p))
 }
 
 /// Writes the selected build into the game's Build Planner folder and returns the file's path.
@@ -135,10 +136,7 @@ pub fn get_progress(state: State<'_, AppState>) -> ProgressView {
 /// Follows `name`, or the log's latest character with `None`. The level is known again at its next level-up.
 #[tauri::command]
 pub fn set_character(app: AppHandle, state: State<'_, AppState>, name: Option<String>) -> Result<(), String> {
-    let mut s = state.settings.lock().unwrap().clone();
-    s.character = name.clone();
-    state.save_settings(&s)?;
-    *state.settings.lock().unwrap() = s;
+    state.update_settings(|s| s.character = name.clone())?;
     {
         let mut t = state.tracking.lock().unwrap();
         t.progress = Progress::from_restored(&t.restored, name.as_deref());
@@ -196,15 +194,22 @@ pub fn get_settings(state: State<'_, AppState>) -> Settings {
 
 #[tauri::command]
 pub fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> Result<(), String> {
-    if settings.hotkey_eval.trim().eq_ignore_ascii_case(settings.hotkey_toggle.trim()) {
+    if same_key(&settings.hotkey_eval, &settings.hotkey_toggle) {
         return Err("평가 키와 오버레이 키가 같아요. 서로 다른 키를 고르세요.".into());
     }
     crate::set_toggle_hotkey(&app, &settings.hotkey_toggle)?;
     crate::hotkeys::set_eval_hotkey(&app, &settings.hotkey_eval)?;
     crate::set_corner(&app, settings.corner);
-    state.save_settings(&settings)?;
-    *state.settings.lock().unwrap() = settings;
-    Ok(())
+    state.update_settings(|s| *s = settings)
+}
+
+/// Whether two hotkey texts name the same key, such as "Ctrl+F2" and "control+f2".
+fn same_key(a: &str, b: &str) -> bool {
+    use tauri_plugin_global_shortcut::Shortcut;
+    match (a.trim().parse::<Shortcut>(), b.trim().parse::<Shortcut>()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a.trim().eq_ignore_ascii_case(b.trim()),
+    }
 }
 
 /// Past item evaluations, newest first.
@@ -223,4 +228,17 @@ pub fn ai_status() -> Vec<crate::ai::ToolStatus> {
 #[tauri::command]
 pub fn list_events(state: State<'_, AppState>, day: String) -> Vec<serde_json::Value> {
     store::list_events(&state.data_dir, &day)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_same_key_written_two_ways_is_the_same_key() {
+        assert!(same_key("Ctrl+F2", "control+f2"));
+        assert!(same_key(" F3", "f3"));
+        assert!(!same_key("F2", "F3"));
+        assert!(!same_key("Ctrl+F2", "F2"));
+    }
 }

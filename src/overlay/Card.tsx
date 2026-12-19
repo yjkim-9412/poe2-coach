@@ -1,5 +1,6 @@
 import { cardTitle, nameOf, NO_ORB, openSlotsText } from "../shared/format";
 import type { Card as CardData, ModReason } from "../shared/types";
+import { CompassIcon } from "../shared/CompassIcon";
 
 const KIND_LABEL: Record<CardData["kind"], string> = {
   levelUp: "레벨업",
@@ -26,16 +27,6 @@ function Mods({ label, mods, tone }: { label: string; mods: ModReason[]; tone: "
         ))}
       </ul>
     </div>
-  );
-}
-
-function CompassIcon() {
-  return (
-    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-      strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ color: "var(--accent)" }}>
-      <circle cx="12" cy="12" r="9" />
-      <path d="M15.5 8.5 L13.5 13.5 L8.5 15.5 L10.5 10.5 Z" />
-    </svg>
   );
 }
 
@@ -116,7 +107,7 @@ export function Card({ card }: { card: CardData }) {
   return (
     <section className="card" aria-label={`코치 알림: ${KIND_LABEL[card.kind]}`}>
       <div className="card-head">
-        <CompassIcon />
+        <CompassIcon size={16} color="var(--accent)" />
         <span className="who">AI 코치</span>
         <span>· {KIND_LABEL[card.kind]}</span>
         <span className="when">방금</span>

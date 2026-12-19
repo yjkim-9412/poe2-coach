@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, errorText, onEvent } from "../shared/api";
+import { api, errorText } from "../shared/api";
+import { useEvent } from "../shared/useEvent";
 import { BUILD_NEEDS_RESTART, gemStatus, nameOf, nextGemLevel, slotLabel } from "../shared/format";
 import type { BuildEntry, Issue, Marks, ProgressView, ResolvedPlan, ResolvedStage } from "../shared/types";
 
@@ -141,11 +142,8 @@ export function BuildTab({ progress }: { progress: ProgressView | null }) {
     setMarks(m);
   }, []);
 
-  useEffect(() => {
-    void refresh();
-    const stops = [onEvent("builds-changed", () => void refresh()), onEvent("progress-changed", () => void api.getMarks().then(setMarks))];
-    return () => stops.forEach((s) => void s.then((stop) => stop()));
-  }, [refresh]);
+  useEffect(() => void refresh(), [refresh]);
+  useEvent("builds-changed", () => void refresh());
 
   const select = async (file: string) => {
     setSendResult(null);

@@ -91,6 +91,21 @@ pub fn save_state(dir: &Path, s: &State) -> io::Result<()> {
     save_json(&dir.join(STATE_FILE), s)
 }
 
+/// How history files name a day.
+const DAY: &str = "%Y-%m-%d";
+
+/// Today's date in local time (`YYYY-MM-DD`).
+pub fn today() -> String {
+    chrono::Local::now().format(DAY).to_string()
+}
+
+/// Appends one JSON line to a history file.
+fn append_line(path: &Path, line: &serde_json::Value) -> io::Result<()> {
+    std::fs::create_dir_all(path.parent().expect("history files have a folder"))?;
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    writeln!(file, "{line}")
+}
+
 fn events_file(dir: &Path, day: &str) -> PathBuf {
     dir.join("history").join(format!("events-{day}.jsonl"))
 }
@@ -98,11 +113,8 @@ fn events_file(dir: &Path, day: &str) -> PathBuf {
 /// Appends one event, stamped with the local time, to today's file.
 pub fn append_event(dir: &Path, event: &serde_json::Value) -> io::Result<()> {
     let now = chrono::Local::now();
-    let path = events_file(dir, &now.format("%Y-%m-%d").to_string());
-    std::fs::create_dir_all(path.parent().expect("events file has a folder"))?;
     let line = serde_json::json!({ "at": now.to_rfc3339(), "event": event });
-    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
-    writeln!(file, "{line}")
+    append_line(&events_file(dir, &now.format(DAY).to_string()), &line)
 }
 
 /// The events of one day (`YYYY-MM-DD`), oldest first. Lines that do not parse are skipped.
@@ -119,12 +131,9 @@ fn items_file(dir: &Path) -> PathBuf {
 
 /// Appends one item evaluation, stamped with the local time.
 pub fn append_item_eval(dir: &Path, eval: &serde_json::Value) -> io::Result<()> {
-    let path = items_file(dir);
-    std::fs::create_dir_all(path.parent().expect("items file has a folder"))?;
     let mut line = eval.clone();
     line["at"] = serde_json::json!(chrono::Local::now().to_rfc3339());
-    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
-    writeln!(file, "{line}")
+    append_line(&items_file(dir), &line)
 }
 
 /// The last `limit` item evaluations, newest first. Lines that do not parse are skipped.
@@ -136,10 +145,6 @@ pub fn list_item_evals(dir: &Path, limit: usize) -> Vec<serde_json::Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn today() -> String {
-        chrono::Local::now().format("%Y-%m-%d").to_string()
-    }
 
     #[test]
     fn settings_fill_missing_fields_with_defaults() {

@@ -3,7 +3,6 @@
 use crate::ai;
 use crate::commands::AppState;
 use crate::store::{self, CardMode};
-use crate::watch::card_text;
 use coach_core::item::{open_slots, parse_item, OpenSlots, ParsedItem};
 use coach_core::orbs::applicable_orbs;
 use coach_core::plan::ResolvedPlan;
@@ -15,7 +14,6 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
-use tauri_plugin_notification::NotificationExt;
 
 /// How long a result stays on the overlay when the key is not pressed again.
 const RESULT_SECONDS: u64 = 60;
@@ -73,8 +71,7 @@ fn show(app: &AppHandle, card: Card, generation: u64) {
     let mode = app.state::<AppState>().settings.lock().unwrap().card_mode;
     if mode == CardMode::Toast {
         if card != Card::ItemPending {
-            let (title, body) = card_text(&card);
-            let _ = app.notification().builder().title(title).body(body).show();
+            crate::watch::toast(app, &card);
         }
         return;
     }
@@ -112,7 +109,7 @@ pub fn on_eval_pressed(app: &AppHandle) {
     let state = app.state::<AppState>();
     let selected = state.selected_plan();
     let level = state.tracking.lock().unwrap().progress.level;
-    let Ask { request, item, open_slots, stage_title } = match prepare(&text, selected.as_ref().map(|(_, p)| p), level) {
+    let Ask { request, item, open_slots, stage_title } = match prepare(&text, selected.as_ref().map(|(_, p)| &**p), level) {
         Prepared::NoItem => return show(app, Card::NoItem, generation),
         Prepared::NoBuild => {
             return show(app, error_card("빌드를 먼저 골라 주세요. 보조 창의 빌드 가이드에서 고를 수 있어요."), generation)

@@ -14,6 +14,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
@@ -28,23 +29,6 @@ const LOG_SEARCH_EVERY: Duration = Duration::from_secs(2);
 /// The game's log names, Kakao client first.
 const LOG_NAMES: &[&str] = &["KakaoClient.txt", "Client.txt"];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReloadAction {
-    Show,
-    /// The file may still be being written: read it again shortly.
-    RetryLater,
-    ShowError,
-}
-
-/// A file that does not parse gets one more read before its error is shown.
-pub fn reload_action(prev_failures: u8, parsed_ok: bool) -> ReloadAction {
-    match (parsed_ok, prev_failures) {
-        (true, _) => ReloadAction::Show,
-        (false, 0) => ReloadAction::RetryLater,
-        (false, _) => ReloadAction::ShowError,
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct BuildEntry {
     /// File name in `builds`.
@@ -57,16 +41,14 @@ pub struct BuildEntry {
 /// File modification time and size: a changed stamp means the file was written.
 type Stamp = (Option<SystemTime>, u64);
 
-/// `failures` for a file whose error is already shown.
-const ERROR_SHOWN: u8 = 2;
-
 struct Loaded {
     stamp: Stamp,
-    /// Failed reads of the current content: 0, 1 (a retry is due) or `ERROR_SHOWN`.
-    failures: u8,
+    /// The file did not parse once and is read again at the next scan, in case it was still being
+    /// written. A second failure shows its error.
+    retry_due: bool,
     /// `None` until the file has been read once with a result to show.
     entry: Option<BuildEntry>,
-    resolved: Option<ResolvedPlan>,
+    resolved: Option<Arc<ResolvedPlan>>,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -86,8 +68,8 @@ impl Catalog {
         self.files.values().filter_map(|l| l.entry.clone()).collect()
     }
 
-    pub fn resolved(&self, file: &str) -> Option<&ResolvedPlan> {
-        self.files.get(file)?.resolved.as_ref()
+    pub fn resolved(&self, file: &str) -> Option<Arc<ResolvedPlan>> {
+        self.files.get(file)?.resolved.clone()
     }
 
     /// Reads the plan files that changed since the last scan and forgets deleted ones.
@@ -98,32 +80,32 @@ impl Catalog {
             seen.insert(file.clone());
             let meta = std::fs::metadata(&path).ok();
             let stamp = (meta.as_ref().and_then(|m| m.modified().ok()), meta.map_or(0, |m| m.len()));
-            let failures = match self.files.get(&file) {
-                Some(l) if l.stamp == stamp && l.failures != 1 => continue,
-                Some(l) if l.failures == 1 => 1,
-                _ => 0,
+            let retrying = match self.files.get(&file) {
+                Some(l) if l.retry_due => true,
+                Some(l) if l.stamp == stamp => continue,
+                _ => false,
             };
             let parsed = std::fs::read(&path)
                 .ok()
                 .and_then(|b| String::from_utf8(b).ok())
-                .ok_or_else(|| issue("파일을 읽지 못했어요. UTF-8 JSON 파일이어야 해요."))
+                .ok_or_else(|| Issue::new("", "파일을 읽지 못했어요. UTF-8 JSON 파일이어야 해요."))
                 .and_then(|text| load_plan(&text));
-            let loaded = match (parsed, reload_action(failures, false)) {
-                (Ok(plan), _) => {
+            let loaded = match parsed {
+                Ok(plan) => {
                     let (resolved, report) = validate(&plan, data);
                     let entry = BuildEntry { file: file.clone(), name: plan.name, errors: report.errors, warnings: report.warnings };
-                    Loaded { stamp, failures: 0, entry: Some(entry), resolved }
+                    Loaded { stamp, retry_due: false, entry: Some(entry), resolved: resolved.map(Arc::new) }
                 }
-                (Err(_), ReloadAction::RetryLater) => {
+                Err(_) if !retrying => {
                     out.retry = true;
                     let entry = self.files.remove(&file).and_then(|l| l.entry);
-                    self.files.insert(file, Loaded { stamp, failures: 1, entry, resolved: None });
+                    self.files.insert(file, Loaded { stamp, retry_due: true, entry, resolved: None });
                     continue;
                 }
-                (Err(e), _) => {
+                Err(e) => {
                     let name = Path::new(&file).file_stem().map_or(file.clone(), |s| s.to_string_lossy().into_owned());
                     let entry = BuildEntry { file: file.clone(), name, errors: vec![e], warnings: Vec::new() };
-                    Loaded { stamp, failures: ERROR_SHOWN, entry: Some(entry), resolved: None }
+                    Loaded { stamp, retry_due: false, entry: Some(entry), resolved: None }
                 }
             };
             self.files.insert(file, loaded);
@@ -136,9 +118,6 @@ impl Catalog {
     }
 }
 
-fn issue(message_ko: &str) -> Issue {
-    Issue { path: String::new(), message_ko: message_ko.to_string(), candidates: Vec::new() }
-}
 
 /// `*.json` files in `dir`, by name.
 fn plan_files(dir: &Path) -> Vec<(String, PathBuf)> {
@@ -210,19 +189,20 @@ pub fn run_log(app: AppHandle) {
     let state = app.state::<AppState>();
     loop {
         let Some(path) = find_log(&app) else {
-            state.tracking.lock().unwrap().log_path = None;
-            emit_progress(&app);
+            if state.tracking.lock().unwrap().log_path.take().is_some() {
+                emit_progress(&app);
+            }
             std::thread::sleep(LOG_SEARCH_EVERY);
             continue;
         };
-        let restored = restore(&path, RESTORE_BYTES).unwrap_or_default();
+        let mut restored = restore(&path, RESTORE_BYTES).unwrap_or_default();
         let tail = LogTail::open_at_end(&path);
         {
             let character = state.settings.lock().unwrap().character.clone();
             let mut t = state.tracking.lock().unwrap();
             t.log_path = Some(path.clone());
             t.progress = Progress::from_restored(&restored, character.as_deref());
-            t.characters_seen = restored.characters_seen.clone();
+            t.characters_seen = std::mem::take(&mut restored.characters_seen);
             t.restored = restored;
         }
         emit_progress(&app);
@@ -254,7 +234,7 @@ fn handle_event(app: &AppHandle, event: &LogEvent) {
                 t.characters_seen.insert(0, character.clone());
             }
         }
-        t.progress.apply(event, plan.as_ref(), &marks)
+        t.progress.apply(event, plan.as_deref(), &marks)
     };
     for card in &cards {
         deliver(app, card);
@@ -269,18 +249,24 @@ fn show_card(app: &AppHandle, card: &Card) {
         CardMode::Overlay => {
             let _ = app.emit_to("overlay", "card", card);
         }
-        CardMode::Toast => {
-            let (title, body) = card_text(card);
-            let _ = app.notification().builder().title(title).body(body).show();
-        }
+        CardMode::Toast => toast(app, card),
     }
+}
+
+/// Shows a card as a Windows notification.
+pub fn toast(app: &AppHandle, card: &Card) {
+    let (title, body) = card_text(card);
+    let _ = app.notification().builder().title(title).body(body).show();
 }
 
 fn deliver(app: &AppHandle, card: &Card) {
     show_card(app, card);
     let state = app.state::<AppState>();
-    if let Err(e) = store::append_event(&state.data_dir, &serde_json::json!({ "kind": "card", "card": card })) {
-        eprintln!("사건 기록을 쓰지 못했어요: {e}");
+    match store::append_event(&state.data_dir, &serde_json::json!({ "kind": "card", "card": card })) {
+        Ok(()) => {
+            let _ = app.emit("history-changed", ());
+        }
+        Err(e) => eprintln!("사건 기록을 쓰지 못했어요: {e}"),
     }
     if let Card::RepeatedDeath { area_id, count, advice: None } = card {
         add_death_advice(app, area_id.clone(), *count);
@@ -337,7 +323,7 @@ pub fn card_text(card: &Card) -> (String, String) {
             format!("같은 지역에서 {count}번째 사망"),
             advice.clone().unwrap_or_else(|| "장비의 저항과 생명력을 점검해 보세요.".to_string()),
         ),
-        Card::ItemPending => ("아이템 평가 중".to_string(), "Claude가 아이템을 보고 있어요.".to_string()),
+        Card::ItemPending => ("아이템 평가 중".to_string(), "AI가 아이템을 보고 있어요.".to_string()),
         Card::ItemResult { verdict, .. } => {
             let mut body = verdict.summary.clone();
             if verdict.orb != NO_ORB {
@@ -367,14 +353,6 @@ mod tests {
     use coach_core::plan::ResolvedTarget;
 
     const EXAMPLE: &str = coach_core::agents::EXAMPLE_PLAN;
-
-    #[test]
-    fn reload_waits_for_a_second_failure() {
-        assert_eq!(reload_action(0, false), ReloadAction::RetryLater);
-        assert_eq!(reload_action(1, false), ReloadAction::ShowError);
-        assert_eq!(reload_action(1, true), ReloadAction::Show);
-        assert_eq!(reload_action(0, true), ReloadAction::Show);
-    }
 
     #[test]
     fn half_written_file_is_retried_then_shown_as_an_error() {

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { api, errorText, onEvent } from "../shared/api";
+import { api, errorText } from "../shared/api";
+import { useEvent } from "../shared/useEvent";
 import type { Source } from "../shared/types";
 
 type Turn =
@@ -35,13 +36,8 @@ export function ChatTab() {
   const log = useRef<HTMLDivElement>(null);
   const pending = live !== null;
 
-  useEffect(() => {
-    const stops = [
-      onEvent<string>("chat-delta", (t) => setLive((l) => (l === null ? null : l + t))),
-      onEvent("chat-restart", () => setLive((l) => (l === null ? null : ""))),
-    ];
-    return () => stops.forEach((s) => void s.then((stop) => stop()));
-  }, []);
+  useEvent<string>("chat-delta", (t) => setLive((l) => (l === null ? null : l + t)));
+  useEvent("chat-restart", () => setLive((l) => (l === null ? null : "")));
 
   useEffect(() => {
     log.current?.scrollTo({ top: log.current.scrollHeight });

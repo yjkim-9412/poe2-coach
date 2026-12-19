@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WindowEvent};
+use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WindowEvent};
 use tauri_plugin_global_shortcut::{Shortcut, ShortcutState};
 
 /// How often the overlay looks for the game window and follows it.
@@ -171,7 +171,8 @@ fn follow_game(app: AppHandle) {
     let mut placed: Option<Rect> = None;
     let mut shown = false;
     loop {
-        let game = game_hwnd.and_then(gamewin::game_window_at).or_else(gamewin::find_game_window);
+        // The overlay shows only over the game in front, so only the front window needs a look.
+        let game = game_hwnd.and_then(gamewin::game_window_at).or_else(gamewin::foreground_game_window);
         game_hwnd = game.as_ref().map(|g| g.hwnd);
         let target = game
             .filter(|g| gamewin::is_foreground(g.hwnd) && !state.user_hidden.load(Ordering::Relaxed))
@@ -185,13 +186,11 @@ fn follow_game(app: AppHandle) {
                 }
                 if !shown && overlay.show().is_ok() {
                     shown = true;
-                    let _ = app.emit("overlay-visible", true);
                 }
             }
             None if shown => {
                 let _ = overlay.hide();
                 shown = false;
-                let _ = app.emit("overlay-visible", false);
             }
             None => {}
         }

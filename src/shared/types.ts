@@ -151,7 +151,6 @@ export interface ItemEval {
 }
 
 export interface ProgressView {
-  logFound: boolean;
   logPath: string | null;
   character: string | null;
   /** 0 while unknown. */

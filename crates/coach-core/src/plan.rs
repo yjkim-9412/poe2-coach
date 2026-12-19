@@ -180,7 +180,7 @@ pub struct Issue {
 }
 
 impl Issue {
-    fn new(path: impl Into<String>, message_ko: impl Into<String>) -> Self {
+    pub fn new(path: impl Into<String>, message_ko: impl Into<String>) -> Self {
         Issue { path: path.into(), message_ko: message_ko.into(), candidates: Vec::new() }
     }
 

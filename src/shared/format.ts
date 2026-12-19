@@ -86,6 +86,15 @@ export function nameOf(x: { nameKo: string | null; nameEn: string }): string {
 }
 
 /** Today's date in local time as `YYYY-MM-DD`, as the history files are named. */
+/** A history time as the Korean clock shows it, such as "오후 03:12"; with `date`, the day too. */
+export function timeText(at: string, date = false): string {
+  const d = new Date(at);
+  if (Number.isNaN(d.getTime())) return "";
+  return date
+    ? d.toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })
+    : d.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" });
+}
+
 export function todayKey(now = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;

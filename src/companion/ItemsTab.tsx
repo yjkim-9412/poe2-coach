@@ -1,14 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, onEvent } from "../shared/api";
-import { fitLabel, NO_ORB, openSlotsText } from "../shared/format";
+import { api } from "../shared/api";
+import { fitLabel, NO_ORB, openSlotsText, timeText } from "../shared/format";
 import type { ItemEval, ModReason } from "../shared/types";
-
-function when(at: string): string {
-  const d = new Date(at);
-  return Number.isNaN(d.getTime())
-    ? ""
-    : d.toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
-}
+import { useEvent } from "../shared/useEvent";
 
 function ModList({ title, mods }: { title: string; mods: ModReason[] }) {
   if (mods.length === 0) return null;
@@ -66,11 +60,8 @@ export function ItemsTab() {
   const [evals, setEvals] = useState<ItemEval[] | null>(null);
   const refresh = useCallback(() => void api.listItemEvals().then(setEvals), []);
 
-  useEffect(() => {
-    refresh();
-    const stop = onEvent("items-changed", refresh);
-    return () => void stop.then((s) => s());
-  }, [refresh]);
+  useEffect(refresh, [refresh]);
+  useEvent("items-changed", refresh);
 
   return (
     <section className="section">
@@ -85,7 +76,7 @@ export function ItemsTab() {
             <summary>
               <span className="head">{e.item.name ? `${e.item.name} (${e.item.base})` : e.item.base}</span>
               <span className={`fit fit-${e.verdict.verdict}`}>{fitLabel(e.verdict.verdict)}</span>
-              <span className="line">{when(e.at)}</span>
+              <span className="line">{timeText(e.at, true)}</span>
             </summary>
             <Detail e={e} />
           </details>
