@@ -87,7 +87,68 @@ export interface BuildEntry {
 export type Card =
   | { kind: "levelUp"; level: number; nextTarget: ResolvedTarget | null; gems: ResolvedSkill[] }
   | { kind: "actChanged"; act: ActKey; stageTitle: string | null; tips: string[] }
-  | { kind: "repeatedDeath"; areaId: string; count: number };
+  /** Sent again with `advice` once Claude answers. */
+  | { kind: "repeatedDeath"; areaId: string; count: number; advice?: string }
+  | { kind: "itemPending" }
+  | { kind: "itemResult"; verdict: ItemVerdict; openSlots: OpenSlots }
+  | { kind: "noItem" }
+  | { kind: "error"; messageKo: string };
+
+export type Fit = "fit" | "maybe" | "poor";
+
+export interface ModReason {
+  mod_text: string;
+  reason: string;
+}
+
+/** Claude's answer, as its output schema names it (snake_case). */
+export interface ItemVerdict {
+  verdict: Fit;
+  good_mods: ModReason[];
+  weak_mods: ModReason[];
+  /** One of the listed orbs, or "없음". */
+  orb: string;
+  orb_reason: string;
+  summary: string;
+}
+
+/** Free affix slots; null when the copy was not advanced (Ctrl+Alt+C) or the item has no affixes to add. */
+export interface OpenSlots {
+  prefix: number | null;
+  suffix: number | null;
+  any: number | null;
+}
+
+export type Rarity = "normal" | "magic" | "rare" | "unique" | "other";
+
+export interface ModLine {
+  text: string;
+  affix: "prefix" | "suffix" | null;
+  tier: number | null;
+}
+
+export interface ParsedItem {
+  itemClass: string;
+  rarity: Rarity;
+  name: string | null;
+  base: string;
+  itemLevel: number | null;
+  quality: number | null;
+  corrupted: boolean;
+  implicits: string[];
+  explicits: ModLine[];
+  advanced: boolean;
+}
+
+/** One line of history/items.jsonl. */
+export interface ItemEval {
+  at: string;
+  build: string | null;
+  stage: string;
+  item: ParsedItem;
+  openSlots: OpenSlots;
+  verdict: ItemVerdict;
+}
 
 export interface ProgressView {
   logFound: boolean;

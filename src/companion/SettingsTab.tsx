@@ -18,7 +18,17 @@ export function SettingsTab({ progress }: { progress: ProgressView | null }) {
   const [level, setLevel] = useState("");
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
+  const [claude, setClaude] = useState<{ ok: boolean; text: string } | "checking">("checking");
+  const checkClaude = () => {
+    setClaude("checking");
+    api.claudeStatus().then(
+      () => setClaude({ ok: true, text: "Claude에 연결됐어요." }),
+      (e) => setClaude({ ok: false, text: errorText(e) }),
+    );
+  };
+
   useEffect(() => void api.getSettings().then(setSettings), []);
+  useEffect(checkClaude, []);
 
   if (!settings) return null;
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => setSettings({ ...settings, [key]: value });
@@ -87,6 +97,19 @@ export function SettingsTab({ progress }: { progress: ProgressView | null }) {
             <option key={c} value={c}>{c}</option>
           ))}
         </select>
+
+        <span style={{ alignSelf: "start", paddingTop: 2 }}>Claude 연결 상태</span>
+        <div>
+          <p className={`message ${claude === "checking" ? "" : claude.ok ? "ok" : "error"}`} role="status" style={{ margin: 0 }}>
+            {claude === "checking" ? "확인하는 중…" : claude.text}
+          </p>
+          <p className="small muted" style={{ margin: "4px 0 8px" }}>
+            아이템 평가와 사망 조언에 써요. 앱은 키를 저장하지 않아요.
+          </p>
+          <button type="button" onClick={checkClaude} disabled={claude === "checking"}>
+            다시 확인
+          </button>
+        </div>
 
         <label htmlFor="level">레벨 직접 바꾸기</label>
         <div className="row">

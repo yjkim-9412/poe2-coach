@@ -3,6 +3,7 @@ import { api, onEvent } from "../shared/api";
 import { actLabel } from "../shared/format";
 import type { ProgressView } from "../shared/types";
 import { BuildTab } from "./BuildTab";
+import { ItemsTab } from "./ItemsTab";
 import { ProgressTab } from "./ProgressTab";
 import { SettingsTab } from "./SettingsTab";
 
@@ -58,7 +59,7 @@ export function App() {
         <main className="main">
           {tab === "빌드 가이드" && <BuildTab progress={progress} />}
           {tab === "진행 기록" && <ProgressTab />}
-          {tab === "아이템 평가" && <Coming what="아이템 평가" />}
+          {tab === "아이템 평가" && <ItemsTab />}
           {tab === "코치에게 묻기" && <Coming what="코치에게 묻기" />}
           {tab === "설정" && <SettingsTab progress={progress} />}
         </main>

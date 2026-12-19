@@ -1,7 +1,9 @@
 //! Where the player is (character, level, act) and which notification cards an event raises (spec 6.5).
 
+use crate::item::OpenSlots;
 use crate::log::{LogEvent, Restored};
 use crate::plan::{ResolvedPlan, ResolvedSkill, ResolvedTarget};
+use crate::prompts::ItemVerdict;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -48,12 +50,33 @@ pub struct Marks {
 pub enum Card {
     LevelUp { level: u8, next_target: Option<ResolvedTarget>, gems: Vec<ResolvedSkill> },
     ActChanged { act: ActKey, stage_title: Option<String>, tips: Vec<String> },
-    RepeatedDeath { area_id: String, count: u32 },
+    RepeatedDeath {
+        area_id: String,
+        count: u32,
+        /// Claude's one or two sentences, added when they arrive (the card goes out first without them).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        advice: Option<String>,
+    },
+    /// F2 was pressed on an item and Claude is evaluating it.
+    ItemPending,
+    ItemResult { verdict: ItemVerdict, open_slots: OpenSlots },
+    /// F2 was pressed but the clipboard holds no item.
+    NoItem,
+    Error { message_ko: String },
 }
 
 /// The index of the stage whose level range holds `level`.
 pub fn current_stage(plan: &ResolvedPlan, level: u8) -> Option<usize> {
     plan.stages.iter().position(|s| (s.levels[0]..=s.levels[1]).contains(&level))
+}
+
+/// The stage to judge by when the level is unknown (0), between stages or past the plan:
+/// the last stage that starts at or below the level, else the first. `None` only for a plan without stages.
+pub fn nearest_stage(plan: &ResolvedPlan, level: u8) -> Option<usize> {
+    if plan.stages.is_empty() {
+        return None;
+    }
+    Some(plan.stages.iter().rposition(|s| s.levels[0] <= level).unwrap_or(0))
 }
 
 /// The next key node to aim for. Progress through a stage's targets is assumed to follow the level
@@ -147,7 +170,7 @@ impl Progress {
                 let count = self.deaths.entry(area_id.clone()).or_default();
                 *count += 1;
                 if *count == DEATHS_FOR_CARD {
-                    vec![Card::RepeatedDeath { area_id: area_id.clone(), count: *count }]
+                    vec![Card::RepeatedDeath { area_id: area_id.clone(), count: *count, advice: None }]
                 } else {
                     Vec::new()
                 }

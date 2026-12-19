@@ -1,0 +1,247 @@
+//! The item-evaluation key (F2 by default; spec 6.6 and 6.10).
+
+use crate::claude::ClaudeClient;
+use crate::commands::AppState;
+use crate::store::{self, CardMode};
+use crate::watch::card_text;
+use coach_core::item::{open_slots, parse_item, OpenSlots, ParsedItem};
+use coach_core::orbs::applicable_orbs;
+use coach_core::plan::ResolvedPlan;
+use coach_core::progress::{nearest_stage, Card};
+use coach_core::prompts::{item_eval_request, sanitize_verdict, slot_criteria, ItemEvalRequest};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_clipboard_manager::ClipboardExt;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
+use tauri_plugin_notification::NotificationExt;
+
+/// How long a result stays on the overlay when the key is not pressed again.
+const RESULT_SECONDS: u64 = 60;
+/// How long the short cards (no item, error) stay, like the event cards.
+const NOTE_SECONDS: u64 = 8;
+/// Evaluations kept for the companion's list.
+pub const ITEMS_SHOWN: usize = 200;
+
+/// The evaluation key and the item card it controls.
+#[derive(Default)]
+pub struct EvalState {
+    key: Mutex<Option<Shortcut>>,
+    /// An item card is on the overlay: the next press closes it.
+    card_open: AtomicBool,
+    /// Bumped by each press and each close, so a late answer for an older press is dropped.
+    generation: AtomicU64,
+}
+
+/// Registers `key` in place of the shortcut held in `slot`.
+pub fn replace_shortcut(app: &AppHandle, slot: &Mutex<Option<Shortcut>>, key: &str) -> Result<(), String> {
+    let wanted: Shortcut = key.parse().map_err(|_| format!("'{key}'는 단축키로 쓸 수 없어요."))?;
+    let mut current = slot.lock().unwrap();
+    if *current == Some(wanted) {
+        return Ok(());
+    }
+    let shortcuts = app.global_shortcut();
+    shortcuts.register(wanted).map_err(|e| format!("'{key}' 단축키를 등록하지 못했어요: {e}"))?;
+    if let Some(old) = current.replace(wanted) {
+        let _ = shortcuts.unregister(old);
+    }
+    Ok(())
+}
+
+pub fn set_eval_hotkey(app: &AppHandle, key: &str) -> Result<(), String> {
+    replace_shortcut(app, &app.state::<EvalState>().key, key)
+}
+
+pub fn is_eval_key(app: &AppHandle, shortcut: &Shortcut) -> bool {
+    *app.state::<EvalState>().key.lock().unwrap() == Some(*shortcut)
+}
+
+fn close_card(app: &AppHandle) {
+    let st = app.state::<EvalState>();
+    st.card_open.store(false, Ordering::SeqCst);
+    st.generation.fetch_add(1, Ordering::SeqCst);
+    let _ = app.emit_to("overlay", "item-card-close", ());
+}
+
+/// Shows an item card for press `generation`, unless a later press or a close came first.
+fn show(app: &AppHandle, card: Card, generation: u64) {
+    let st = app.state::<EvalState>();
+    if st.generation.load(Ordering::SeqCst) != generation {
+        return;
+    }
+    let mode = app.state::<AppState>().settings.lock().unwrap().card_mode;
+    if mode == CardMode::Toast {
+        if card != Card::ItemPending {
+            let (title, body) = card_text(&card);
+            let _ = app.notification().builder().title(title).body(body).show();
+        }
+        return;
+    }
+    let seconds = match card {
+        Card::ItemPending => None,
+        Card::ItemResult { .. } => Some(RESULT_SECONDS),
+        _ => Some(NOTE_SECONDS),
+    };
+    st.card_open.store(true, Ordering::SeqCst);
+    let _ = app.emit_to("overlay", "item-card", &card);
+    if let Some(seconds) = seconds {
+        let app = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(seconds));
+            if app.state::<EvalState>().generation.load(Ordering::SeqCst) == generation {
+                close_card(&app);
+            }
+        });
+    }
+}
+
+fn error_card(message_ko: &str) -> Card {
+    Card::Error { message_ko: message_ko.to_string() }
+}
+
+/// One press: close the card that is up, or read the clipboard once and evaluate what is on it.
+pub fn on_eval_pressed(app: &AppHandle) {
+    let st = app.state::<EvalState>();
+    if st.card_open.load(Ordering::SeqCst) {
+        close_card(app);
+        return;
+    }
+    let generation = st.generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let text = app.clipboard().read_text().unwrap_or_default();
+    let state = app.state::<AppState>();
+    let selected = state.selected_plan();
+    let level = state.tracking.lock().unwrap().progress.level;
+    let Ask { request, item, open_slots, stage_title } = match prepare(&text, selected.as_ref().map(|(_, p)| p), level) {
+        Prepared::NoItem => return show(app, Card::NoItem, generation),
+        Prepared::NoBuild => {
+            return show(app, error_card("빌드를 먼저 골라 주세요. 보조 창의 빌드 가이드에서 고를 수 있어요."), generation)
+        }
+        Prepared::NoCriteria => return show(app, error_card("이 아이템 칸의 기준이 빌드에 없어요."), generation),
+        Prepared::Ask(ask) => *ask,
+    };
+    show(app, Card::ItemPending, generation);
+    let build = selected.map(|(file, _)| file);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let allowed = request.allowed_orbs.clone();
+        let answer = match ClaudeClient::from_env() {
+            Ok(client) => client.evaluate_item(request).await,
+            Err(e) => Err(e),
+        };
+        let card = match answer {
+            Ok(verdict) => {
+                let verdict = sanitize_verdict(verdict, &allowed);
+                let record = serde_json::json!({
+                    "build": build, "stage": stage_title, "item": item, "openSlots": open_slots, "verdict": verdict,
+                });
+                let dir = &app.state::<AppState>().data_dir;
+                if let Err(e) = store::append_item_eval(dir, &record) {
+                    eprintln!("평가 기록을 쓰지 못했어요: {e}");
+                }
+                let _ = app.emit("items-changed", ());
+                Card::ItemResult { verdict, open_slots }
+            }
+            Err(e) => error_card(e.message_ko()),
+        };
+        show(&app, card, generation);
+    });
+}
+
+/// What one press of the evaluation key leads to, before anything is sent.
+#[derive(Debug)]
+pub enum Prepared {
+    /// The clipboard holds no item.
+    NoItem,
+    /// No build is selected, or the selected one has errors.
+    NoBuild,
+    /// The plan has no rule for the slots this item goes in: Claude is not asked.
+    NoCriteria,
+    Ask(Box<Ask>),
+}
+
+/** What goes to Claude, and what is kept with the answer. */
+#[derive(Debug)]
+pub struct Ask {
+    pub request: ItemEvalRequest,
+    pub item: ParsedItem,
+    pub open_slots: OpenSlots,
+    pub stage_title: String,
+}
+
+/// Decides from the clipboard text, the selected plan and the level (0 when unknown).
+pub fn prepare(clipboard: &str, plan: Option<&ResolvedPlan>, level: u8) -> Prepared {
+    let Some(item) = parse_item(clipboard) else { return Prepared::NoItem };
+    let Some(plan) = plan else { return Prepared::NoBuild };
+    let Some(stage) = nearest_stage(plan, level) else { return Prepared::NoCriteria };
+    if slot_criteria(&plan.stages[stage], &item).is_empty() {
+        return Prepared::NoCriteria;
+    }
+    let slots = open_slots(&item);
+    let request = item_eval_request(plan, stage, &item, &slots, &applicable_orbs(&item, &slots));
+    Prepared::Ask(Box::new(Ask { request, item, open_slots: slots, stage_title: plan.stages[stage].title_ko.clone() }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use coach_core::gamedata::GameData;
+    use coach_core::plan::check;
+
+    const BODY: &str = "Item Class: Body Armours
+Rarity: Rare
+Gale Shell
+Waxed Jacket
+--------
+Item Level: 20
+--------
+{ Prefix Modifier \"Healthy\" (Tier: 8) — Life }
++25(20-29) to maximum Life
+";
+    const RING: &str = "Item Class: Rings
+Rarity: Magic
+Healthy Ruby Ring
+--------
++30 to maximum Life
+";
+
+    /// The bundled example: stage 1 (levels 1–30) has weapon and body rules, stage 2 only weapon.
+    fn example() -> ResolvedPlan {
+        let (plan, report) = check(coach_core::agents::EXAMPLE_PLAN, GameData::bundled());
+        plan.unwrap_or_else(|| panic!("{report}"))
+    }
+
+    #[test]
+    fn text_that_is_no_item_is_said_so() {
+        assert!(matches!(prepare("hello", Some(&example()), 10), Prepared::NoItem));
+        assert!(matches!(prepare("", None, 10), Prepared::NoItem));
+    }
+
+    #[test]
+    fn an_item_without_a_build_asks_for_one() {
+        assert!(matches!(prepare(BODY, None, 10), Prepared::NoBuild));
+    }
+
+    #[test]
+    fn a_slot_the_stage_has_no_rule_for_is_not_sent() {
+        assert!(matches!(prepare(RING, Some(&example()), 10), Prepared::NoCriteria));
+        // Stage 2 has no body rule.
+        assert!(matches!(prepare(BODY, Some(&example()), 40), Prepared::NoCriteria));
+    }
+
+    #[test]
+    fn an_item_with_a_rule_is_sent_with_the_stage() {
+        let Prepared::Ask(ask) = prepare(BODY, Some(&example()), 10) else { panic!("expected Ask") };
+        let Ask { request, item, open_slots, stage_title } = *ask;
+        assert_eq!(item.base, "Waxed Jacket");
+        assert_eq!(open_slots.prefix, Some(2));
+        assert_eq!(stage_title, "1~3막");
+        assert!(request.user.contains("최대 생명력"));
+    }
+
+    #[test]
+    fn unknown_or_past_the_plan_levels_use_the_nearest_stage() {
+        assert!(matches!(prepare(BODY, Some(&example()), 0), Prepared::Ask(_)));
+        assert!(matches!(prepare(BODY, Some(&example()), 90), Prepared::NoCriteria)); // last stage: weapon only
+    }
+}

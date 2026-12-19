@@ -196,11 +196,28 @@ pub fn get_settings(state: State<'_, AppState>) -> Settings {
 
 #[tauri::command]
 pub fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> Result<(), String> {
+    if settings.hotkey_eval.trim().eq_ignore_ascii_case(settings.hotkey_toggle.trim()) {
+        return Err("평가 키와 오버레이 키가 같아요. 서로 다른 키를 고르세요.".into());
+    }
     crate::set_toggle_hotkey(&app, &settings.hotkey_toggle)?;
+    crate::hotkeys::set_eval_hotkey(&app, &settings.hotkey_eval)?;
     crate::set_corner(&app, settings.corner);
     state.save_settings(&settings)?;
     *state.settings.lock().unwrap() = settings;
     Ok(())
+}
+
+/// Past item evaluations, newest first.
+#[tauri::command]
+pub fn list_item_evals(state: State<'_, AppState>) -> Vec<serde_json::Value> {
+    store::list_item_evals(&state.data_dir, crate::hotkeys::ITEMS_SHOWN)
+}
+
+/// Whether Claude answers with the credentials the SDK finds (a free request). The error is Korean.
+#[tauri::command]
+pub async fn claude_status() -> Result<(), String> {
+    let client = crate::claude::ClaudeClient::from_env().map_err(|e| e.message_ko().to_string())?;
+    client.check().await.map_err(|e| e.message_ko().to_string())
 }
 
 /// One day's events (`YYYY-MM-DD`), oldest first.

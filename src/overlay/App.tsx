@@ -1,28 +1,53 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { onEvent } from "../shared/api";
 import { CARD_SECONDS } from "../shared/format";
 import type { Card as CardData } from "../shared/types";
 import { Card } from "./Card";
+import { placeCard, type Shown } from "./stack";
 
-/** Cards stacked at most. */
+/** Event cards stacked at most. */
 const MAX_CARDS = 2;
 
 let nextId = 0;
 
 export function App() {
-  const [cards, setCards] = useState<{ id: number; card: CardData }[]>([]);
+  const [cards, setCards] = useState<Shown[]>([]);
+  /** The evaluation key's card: shown above the others until the app closes it. */
+  const [item, setItem] = useState<CardData | null>(null);
+  const timers = useRef(new Map<number, number>());
 
   useEffect(() => {
-    const unlisten = onEvent<CardData>("card", (card) => {
-      const id = ++nextId;
-      setCards((shown) => [{ id, card }, ...shown].slice(0, MAX_CARDS));
-      setTimeout(() => setCards((shown) => shown.filter((c) => c.id !== id)), CARD_SECONDS * 1000);
-    });
-    return () => void unlisten.then((stop) => stop());
+    const expire = (id: number) => {
+      timers.current.set(
+        id,
+        window.setTimeout(() => {
+          timers.current.delete(id);
+          setCards((shown) => shown.filter((c) => c.id !== id));
+        }, CARD_SECONDS * 1000),
+      );
+    };
+    const stops = [
+      onEvent<CardData>("card", (card) => {
+        const id = ++nextId;
+        setCards((shown) => {
+          const { cards, replaced } = placeCard(shown, id, card, MAX_CARDS);
+          if (replaced !== null) {
+            window.clearTimeout(timers.current.get(replaced));
+            timers.current.delete(replaced);
+          }
+          return cards;
+        });
+        expire(id);
+      }),
+      onEvent<CardData>("item-card", setItem),
+      onEvent("item-card-close", () => setItem(null)),
+    ];
+    return () => stops.forEach((stop) => void stop.then((s) => s()));
   }, []);
 
   return (
     <div className="column" aria-live="polite">
+      {item && <Card card={item} />}
       {cards.map(({ id, card }) => (
         <Card key={id} card={card} />
       ))}

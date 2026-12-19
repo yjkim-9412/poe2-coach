@@ -384,3 +384,54 @@ tr.next td {
 .message.error {
   color: var(--error-text);
 }
+
+details.panel summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  cursor: pointer;
+}
+
+details.panel summary .line {
+  margin: 0 0 0 auto;
+}
+
+.fit {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.fit-fit {
+  color: #9ad49a;
+}
+
+.fit-maybe {
+  color: var(--accent-text);
+}
+
+.fit-poor {
+  color: var(--error-text);
+}
+
+.detail {
+  margin-top: 10px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-soft);
+}
+
+.detail h4 {
+  margin: 12px 0 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.detail p,
+.detail ul {
+  margin: 0;
+}
+
+.detail ul {
+  padding-left: 18px;
+}

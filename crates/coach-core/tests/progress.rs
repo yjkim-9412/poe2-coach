@@ -82,7 +82,7 @@ fn third_death_in_same_area_triggers_once() {
     let death = LogEvent::Death { character: "TestChar".into() };
     assert!(p.apply(&death, None, &marks).is_empty());
     assert!(p.apply(&death, None, &marks).is_empty());
-    assert_eq!(p.apply(&death, None, &marks), vec![Card::RepeatedDeath { area_id: "G2_3".into(), count: 3 }]);
+    assert_eq!(p.apply(&death, None, &marks), vec![Card::RepeatedDeath { area_id: "G2_3".into(), count: 3, advice: None }]);
     assert!(p.apply(&death, None, &marks).is_empty());
     // Another area counts on its own.
     p.apply(&area("G2_4"), None, &marks);
@@ -144,7 +144,38 @@ fn level_up_card_fields_are_camel_case_all_the_way_down() {
 
 #[test]
 fn cards_serialize_for_the_screen() {
-    let card = Card::RepeatedDeath { area_id: "G2_3".into(), count: 3 };
+    let card = Card::RepeatedDeath { area_id: "G2_3".into(), count: 3, advice: None };
     assert_eq!(serde_json::to_value(&card).unwrap(), serde_json::json!({"kind": "repeatedDeath", "areaId": "G2_3", "count": 3}));
     assert_eq!(serde_json::to_value(ActKey::Act(2)).unwrap(), serde_json::json!({"act": 2}));
+}
+
+#[test]
+fn item_cards_serialize_for_the_overlay() {
+    use coach_core::item::OpenSlots;
+    use coach_core::prompts::ItemVerdict;
+    let verdict: ItemVerdict = serde_json::from_value(serde_json::json!({
+        "verdict": "fit", "good_mods": [], "weak_mods": [], "orb": "없음", "orb_reason": "", "summary": "좋아요"
+    }))
+    .unwrap();
+    let slots = OpenSlots { prefix: Some(1), suffix: None, any: None };
+    let json = serde_json::to_value(Card::ItemResult { verdict, open_slots: slots }).unwrap();
+    assert_eq!(json["kind"], "itemResult");
+    assert_eq!(json["verdict"]["summary"], "좋아요");
+    assert_eq!(json["openSlots"]["prefix"], 1);
+    assert_eq!(serde_json::to_value(Card::ItemPending).unwrap(), serde_json::json!({ "kind": "itemPending" }));
+    assert_eq!(serde_json::to_value(Card::NoItem).unwrap(), serde_json::json!({ "kind": "noItem" }));
+    let error = serde_json::to_value(Card::Error { message_ko: "앗".into() }).unwrap();
+    assert_eq!(error, serde_json::json!({ "kind": "error", "messageKo": "앗" }));
+    let death = Card::RepeatedDeath { area_id: "G2_3".into(), count: 3, advice: Some("저항을 맞추세요.".into()) };
+    assert_eq!(serde_json::to_value(death).unwrap()["advice"], "저항을 맞추세요.");
+}
+
+#[test]
+fn nearest_stage_covers_unknown_and_past_levels() {
+    use coach_core::progress::nearest_stage;
+    let plan = example(); // stages 1–30 and 31–60
+    assert_eq!(nearest_stage(&plan, 0), Some(0));
+    assert_eq!(nearest_stage(&plan, 12), Some(0));
+    assert_eq!(nearest_stage(&plan, 31), Some(1));
+    assert_eq!(nearest_stage(&plan, 95), Some(1));
 }

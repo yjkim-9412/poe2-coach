@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod claude;
 mod commands;
 mod gamewin;
+mod hotkeys;
 mod overlay;
 mod store;
 mod watch;
@@ -14,7 +16,7 @@ use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WindowEvent};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{Shortcut, ShortcutState};
 
 /// How often the overlay looks for the game window and follows it.
 const FOLLOW_EVERY: Duration = Duration::from_millis(500);
@@ -29,18 +31,7 @@ struct OverlayState {
 
 /// Registers `key` (such as "F3") as the overlay toggle in place of the current one.
 pub fn set_toggle_hotkey(app: &AppHandle, key: &str) -> Result<(), String> {
-    let wanted: Shortcut = key.parse().map_err(|_| format!("'{key}'는 단축키로 쓸 수 없어요."))?;
-    let state = app.state::<OverlayState>();
-    let mut current = state.toggle.lock().unwrap();
-    if *current == Some(wanted) {
-        return Ok(());
-    }
-    let shortcuts = app.global_shortcut();
-    shortcuts.register(wanted).map_err(|e| format!("'{key}' 단축키를 등록하지 못했어요: {e}"))?;
-    if let Some(old) = current.replace(wanted) {
-        let _ = shortcuts.unregister(old);
-    }
-    Ok(())
+    hotkeys::replace_shortcut(app, &app.state::<OverlayState>().toggle, key)
 }
 
 pub fn set_corner(app: &AppHandle, corner: Corner) {
@@ -51,12 +42,18 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_companion(app)))
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
+                    if event.state() != ShortcutState::Pressed {
+                        return;
+                    }
                     let toggle = *app.state::<OverlayState>().toggle.lock().unwrap();
-                    if event.state() == ShortcutState::Pressed && toggle == Some(*shortcut) {
+                    if toggle == Some(*shortcut) {
                         toggle_overlay(app);
+                    } else if hotkeys::is_eval_key(app, shortcut) {
+                        hotkeys::on_eval_pressed(app);
                     }
                 })
                 .build(),
@@ -75,6 +72,8 @@ fn main() {
             commands::get_settings,
             commands::save_settings,
             commands::list_events,
+            commands::list_item_evals,
+            commands::claude_status,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -94,7 +93,11 @@ fn main() {
                 corner: Mutex::new(settings.corner),
                 toggle: Mutex::new(None),
             });
+            app.manage(hotkeys::EvalState::default());
             if let Err(e) = set_toggle_hotkey(&handle, &settings.hotkey_toggle) {
+                eprintln!("{e}");
+            }
+            if let Err(e) = hotkeys::set_eval_hotkey(&handle, &settings.hotkey_eval) {
                 eprintln!("{e}");
             }
 

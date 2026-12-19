@@ -112,6 +112,27 @@ pub fn list_events(dir: &Path, day: &str) -> Vec<serde_json::Value> {
         .unwrap_or_default()
 }
 
+/// Item evaluations, newest last (spec 6.9).
+fn items_file(dir: &Path) -> PathBuf {
+    dir.join("history").join("items.jsonl")
+}
+
+/// Appends one item evaluation, stamped with the local time.
+pub fn append_item_eval(dir: &Path, eval: &serde_json::Value) -> io::Result<()> {
+    let path = items_file(dir);
+    std::fs::create_dir_all(path.parent().expect("items file has a folder"))?;
+    let mut line = eval.clone();
+    line["at"] = serde_json::json!(chrono::Local::now().to_rfc3339());
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    writeln!(file, "{line}")
+}
+
+/// The last `limit` item evaluations, newest first. Lines that do not parse are skipped.
+pub fn list_item_evals(dir: &Path, limit: usize) -> Vec<serde_json::Value> {
+    let text = std::fs::read_to_string(items_file(dir)).unwrap_or_default();
+    text.lines().rev().filter_map(|l| serde_json::from_str(l).ok()).take(limit).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,5 +172,18 @@ mod tests {
         assert_eq!(events.len(), 2);
         assert_eq!(events[1]["event"]["n"], 2);
         assert!(events[0]["at"].is_string());
+    }
+
+    #[test]
+    fn item_evals_come_back_newest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(list_item_evals(dir.path(), 10).is_empty());
+        for n in 1..=3 {
+            append_item_eval(dir.path(), &serde_json::json!({ "n": n })).unwrap();
+        }
+        std::fs::OpenOptions::new().append(true).open(items_file(dir.path())).unwrap();
+        let evals = list_item_evals(dir.path(), 2);
+        assert_eq!(evals.iter().map(|e| e["n"].as_i64().unwrap()).collect::<Vec<_>>(), vec![3, 2]);
+        assert!(evals[0]["at"].is_string());
     }
 }

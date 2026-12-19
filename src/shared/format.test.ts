@@ -1,5 +1,10 @@
 import { expect, test } from "vitest";
-import { actLabel, cardTitle, gemStatus, nameOf, nextGemLevel, slotLabel } from "./format";
+import { actLabel, cardTitle, fitLabel, gemStatus, nameOf, nextGemLevel, openSlotsText, slotLabel } from "./format";
+import type { ItemVerdict } from "./types";
+
+const verdict = (fit: ItemVerdict["verdict"]): ItemVerdict => ({
+  verdict: fit, good_mods: [], weak_mods: [], orb: "없음", orb_reason: "", summary: "",
+});
 
 test("gem status follows level and marks", () => {
   expect(gemStatus(10, 8, false, 10)).toBe("완료"); // past levels count as done
@@ -29,4 +34,20 @@ test("labels and names", () => {
   expect(slotLabel("ring2")).toBe("반지 2");
   expect(nameOf({ nameKo: "신비한 자세", nameEn: "Mystic Stance" })).toBe("신비한 자세");
   expect(nameOf({ nameKo: null, nameEn: "Mystic Stance" })).toBe("Mystic Stance");
+});
+
+test("item card titles", () => {
+  expect(cardTitle({ kind: "itemPending" })).toBe("아이템 평가 중");
+  expect(cardTitle({ kind: "itemResult", verdict: verdict("maybe"), openSlots: { prefix: 1, suffix: 0, any: 1 } })).toBe(
+    "아이템 평가: 애매",
+  );
+  expect(cardTitle({ kind: "noItem" })).toBe("복사된 아이템이 없어요");
+  expect(cardTitle({ kind: "error", messageKo: "앗" })).toBe("코치가 답하지 못했어요");
+  expect(fitLabel("fit")).toBe("맞음");
+  expect(fitLabel("poor")).toBe("안 맞음");
+});
+
+test("open slots say what is free, or how to see it", () => {
+  expect(openSlotsText({ prefix: 1, suffix: 0, any: 1 })).toBe("빈 접두어 1 · 빈 접미어 0");
+  expect(openSlotsText({ prefix: null, suffix: null, any: null })).toBe("빈 칸: 모름 (Ctrl+Alt+C로 복사하면 보여요)");
 });

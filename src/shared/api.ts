@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { BuildEntry, HistoryLine, Marks, ProgressView, ResolvedPlan, Settings } from "./types";
+import type { BuildEntry, HistoryLine, ItemEval, Marks, ProgressView, ResolvedPlan, Settings } from "./types";
 
 /** The app's commands (src-tauri/src/commands.rs). Failures reject with a Korean message. */
 export const api = {
@@ -17,9 +17,16 @@ export const api = {
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
   listEvents: (day: string) => invoke<HistoryLine[]>("list_events", { day }),
+  /** Newest first. */
+  listItemEvals: () => invoke<ItemEval[]>("list_item_evals"),
+  /** Resolves when Claude answers with the credentials the app finds. */
+  claudeStatus: () => invoke<void>("claude_status"),
 };
 
-/** Events the app sends: `card`, `builds-changed`, `progress-changed`, `overlay-visible`. */
+/**
+ * Events the app sends: `card`, `item-card`, `item-card-close`, `items-changed`, `builds-changed`,
+ * `progress-changed`, `overlay-visible`.
+ */
 export function onEvent<T>(name: string, handler: (payload: T) => void): Promise<UnlistenFn> {
   return listen<T>(name, (e) => handler(e.payload));
 }

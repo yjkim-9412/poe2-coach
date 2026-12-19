@@ -6,6 +6,7 @@ pub mod log;
 pub mod orbs;
 pub mod plan;
 pub mod progress;
+pub mod prompts;
 pub mod pob;
 
 /// Files written by Windows editors may start with a UTF-8 byte order mark.

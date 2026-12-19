@@ -6,7 +6,9 @@ use crate::store::{self, CardMode};
 use coach_core::gamedata::GameData;
 use coach_core::log::{parse_line, restore, LogEvent, LogTail, RESTORE_BYTES};
 use coach_core::plan::{load_plan, validate, Issue, ResolvedPlan};
-use coach_core::progress::{ActKey, Card, Progress};
+use crate::claude::ClaudeClient;
+use coach_core::progress::{nearest_stage, ActKey, Card, Progress};
+use coach_core::prompts::{death_advice_request, Fit, NO_ORB};
 use notify::{RecursiveMode, Watcher};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
@@ -260,9 +262,9 @@ fn handle_event(app: &AppHandle, event: &LogEvent) {
     emit_progress(app);
 }
 
-fn deliver(app: &AppHandle, card: &Card) {
-    let state = app.state::<AppState>();
-    let mode = state.settings.lock().unwrap().card_mode;
+/// Puts a card on the overlay, or in a Windows notification in toast mode.
+fn show_card(app: &AppHandle, card: &Card) {
+    let mode = app.state::<AppState>().settings.lock().unwrap().card_mode;
     match mode {
         CardMode::Overlay => {
             let _ = app.emit_to("overlay", "card", card);
@@ -272,9 +274,38 @@ fn deliver(app: &AppHandle, card: &Card) {
             let _ = app.notification().builder().title(title).body(body).show();
         }
     }
+}
+
+fn deliver(app: &AppHandle, card: &Card) {
+    show_card(app, card);
+    let state = app.state::<AppState>();
     if let Err(e) = store::append_event(&state.data_dir, &serde_json::json!({ "kind": "card", "card": card })) {
         eprintln!("사건 기록을 쓰지 못했어요: {e}");
     }
+    if let Card::RepeatedDeath { area_id, count, advice: None } = card {
+        add_death_advice(app, area_id.clone(), *count);
+    }
+}
+
+/// Asks Claude for a sentence or two and shows the death card again with them (spec 6.5).
+/// Without a build or an answer the card stays as it was.
+fn add_death_advice(app: &AppHandle, area_id: String, count: u32) {
+    let state = app.state::<AppState>();
+    let Some((_, plan)) = state.selected_plan() else { return };
+    let level = state.tracking.lock().unwrap().progress.level;
+    let Some(stage) = nearest_stage(&plan, level) else { return };
+    let request = death_advice_request(&plan, stage, &area_id, count);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let answer = match ClaudeClient::from_env() {
+            Ok(client) => client.death_advice(request).await,
+            Err(e) => Err(e),
+        };
+        match answer {
+            Ok(advice) => show_card(&app, &Card::RepeatedDeath { area_id, count, advice: Some(advice) }),
+            Err(e) => eprintln!("사망 조언을 받지 못했어요: {e:?}"),
+        }
+    });
 }
 
 pub fn act_label(act: ActKey) -> String {
@@ -306,9 +337,31 @@ pub fn card_text(card: &Card) -> (String, String) {
             lines.push("저항과 생명력을 점검할 때예요.".to_string());
             (format!("{} 시작", act_label(*act)), lines.join("\n"))
         }
-        Card::RepeatedDeath { count, .. } => {
-            (format!("같은 지역에서 {count}번째 사망"), "보조 창에서 생존 조언을 볼 수 있어요.".to_string())
+        Card::RepeatedDeath { count, advice, .. } => (
+            format!("같은 지역에서 {count}번째 사망"),
+            advice.clone().unwrap_or_else(|| "장비의 저항과 생명력을 점검해 보세요.".to_string()),
+        ),
+        Card::ItemPending => ("아이템 평가 중".to_string(), "Claude가 아이템을 보고 있어요.".to_string()),
+        Card::ItemResult { verdict, .. } => {
+            let mut body = verdict.summary.clone();
+            if verdict.orb != NO_ORB {
+                body.push_str(&format!("\n추천 오브: {}", verdict.orb));
+            }
+            (format!("아이템 평가: {}", fit_label(verdict.verdict)), body)
         }
+        Card::NoItem => (
+            "복사된 아이템이 없어요".to_string(),
+            "아이템에 마우스를 올리고 Ctrl+Alt+C를 누른 뒤 평가 키를 누르세요.".to_string(),
+        ),
+        Card::Error { message_ko } => ("코치가 답하지 못했어요".to_string(), message_ko.clone()),
+    }
+}
+
+pub fn fit_label(fit: Fit) -> &'static str {
+    match fit {
+        Fit::Fit => "맞음",
+        Fit::Maybe => "애매",
+        Fit::Poor => "안 맞음",
     }
 }
 

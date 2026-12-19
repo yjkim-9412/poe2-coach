@@ -1,4 +1,4 @@
-import type { ActKey, Card, SlotKind } from "./types";
+import type { ActKey, Card, Fit, OpenSlots, SlotKind } from "./types";
 
 /** How long an event card stays on the overlay. */
 export const CARD_SECONDS = 8;
@@ -38,7 +38,29 @@ export function cardTitle(card: Card): string {
       return `${actLabel(card.act)} 시작`;
     case "repeatedDeath":
       return `같은 지역에서 ${card.count}번째 사망`;
+    case "itemPending":
+      return "아이템 평가 중";
+    case "itemResult":
+      return `아이템 평가: ${fitLabel(card.verdict.verdict)}`;
+    case "noItem":
+      return "복사된 아이템이 없어요";
+    case "error":
+      return "코치가 답하지 못했어요";
   }
+}
+
+/** What Claude answers when no listed orb helps (coach-core prompts::NO_ORB). */
+export const NO_ORB = "없음";
+
+const FIT_LABELS: Record<Fit, string> = { fit: "맞음", maybe: "애매", poor: "안 맞음" };
+
+export function fitLabel(fit: Fit): string {
+  return FIT_LABELS[fit];
+}
+
+export function openSlotsText(slots: OpenSlots): string {
+  if (slots.prefix === null || slots.suffix === null) return "빈 칸: 모름 (Ctrl+Alt+C로 복사하면 보여요)";
+  return `빈 접두어 ${slots.prefix} · 빈 접미어 ${slots.suffix}`;
 }
 
 const SLOT_LABELS: Record<SlotKind, string> = {
