@@ -232,3 +232,114 @@ pub fn death_advice_request(plan: &ResolvedPlan, stage: usize, area_id: &str, co
         effort: Effort::Low,
     }
 }
+
+/// The chat's server-side web search tool (spec 6.7).
+pub const WEB_SEARCH_TOOL: &str = "web_search_20260318";
+/// The only sites the chat may search (spec 6.7).
+pub const WEB_SEARCH_DOMAINS: [&str; 6] =
+    ["poe2db.tw", "poe2wiki.net", "pathofexile.com", "poe.kakaogames.com", "maxroll.gg", "poe.ninja"];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    User,
+    Assistant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatTurn {
+    pub role: Role,
+    pub text: String,
+}
+
+/// Where the player is now. No character name.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChatContext {
+    pub stage: Option<usize>,
+    pub level: u8,
+    pub area_id: Option<String>,
+    pub recent_events: Vec<String>,
+    pub recent_evals: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatRequest {
+    pub system: String,
+    pub build_context: String,
+    pub messages: Vec<ChatTurn>,
+    pub web_search_domains: Vec<&'static str>,
+    pub effort: Effort,
+}
+
+/// Past turns sent with a question (spec 6.7).
+pub const CHAT_HISTORY_TURNS: usize = 20;
+
+const CHAT_SYSTEM: &str = "너는 Path of Exile 2 한국 서버(카카오) 플레이어의 코치야. 플레이어가 고른 공략 빌드를 따라가도록 돕고, 보스 공략이나 젬 설명 같은 일반 질문에도 답해.
+
+규칙:
+- 한국어로, 짧고 바로 쓸 수 있게 답한다. 마크다운 기호(**, #, 표) 없이 평문으로 쓰고, 목록은 \"- \"로 쓴다.
+- 게임이 패치마다 바뀌니, 수치·패턴·최신 정보가 필요하면 웹 검색을 쓴다. 검색은 POE2 자료 사이트에서만 된다.
+- 웹 검색 결과를 썼으면 답 끝에 \"출처:\" 줄을 두고 사이트 이름과 주소를 적는다.
+- 검색 없이 일반 지식으로 답했으면 답 끝에 \"패치로 바뀌었을 수 있어요\"를 붙인다.
+- 오브 효과는 맥락의 오브 규칙표에 있는 것만 단정한다. 표에 없는 효과는 확실하지 않다고 말한다.
+- 옵션 이름이나 수치를 지어내지 않는다.
+- 플레이어의 빌드와 지금 상황은 맥락과 질문 앞의 [지금 상황]을 본다.";
+
+fn orb_table() -> String {
+    let mut out = String::from("오브 규칙표(이 효과만 단정한다):\n");
+    for o in crate::orbs::orb_rules() {
+        let rarities: Vec<_> = o.rarities.iter().map(|r| rarity_ko(*r)).collect();
+        out.push_str(&format!(
+            "- {} ({}): {} 대상: {}. 위험: {}\n",
+            o.name_ko,
+            o.name_en,
+            o.effect_ko,
+            rarities.join("·"),
+            o.risk_ko
+        ));
+    }
+    out
+}
+
+fn situation(ctx: &ChatContext) -> String {
+    let mut out = String::from("[지금 상황]\n");
+    out.push_str(&if ctx.level > 0 { format!("레벨 {}\n", ctx.level) } else { "레벨 모름\n".to_string() });
+    if let Some(area) = &ctx.area_id {
+        out.push_str(&format!("지역 {area}\n"));
+    }
+    if !ctx.recent_events.is_empty() {
+        out.push_str(&format!("최근 일: {}\n", ctx.recent_events.join(", ")));
+    }
+    if !ctx.recent_evals.is_empty() {
+        out.push_str("최근 아이템 평가:\n");
+        for e in &ctx.recent_evals {
+            out.push_str(&format!("- {e}\n"));
+        }
+    }
+    out
+}
+
+/// A chat question with the build, the orb table and the last turns (spec 6.7). The build context
+/// changes only with the stage, so it is cached; the situation rides on the question instead.
+pub fn chat_request(plan: Option<&ResolvedPlan>, ctx: &ChatContext, history: &[ChatTurn], question: &str) -> ChatRequest {
+    let mut build = match (plan, ctx.stage) {
+        (Some(p), Some(stage)) if stage < p.stages.len() => build_context(p, stage),
+        (Some(p), _) => format!("목표 빌드: {}\n전직: {}\n요약: {}\n", p.plan.name, p.plan.ascendancy, p.plan.summary_ko),
+        (None, _) => "목표 빌드: 아직 고르지 않았어요.\n".to_string(),
+    };
+    build.push('\n');
+    build.push_str(&orb_table());
+
+    let recent = &history[history.len().saturating_sub(CHAT_HISTORY_TURNS)..];
+    let first_question = recent.iter().position(|t| t.role == Role::User).unwrap_or(recent.len());
+    let mut messages = recent[first_question..].to_vec();
+    messages.push(ChatTurn { role: Role::User, text: format!("{}\n{question}", situation(ctx)) });
+
+    ChatRequest {
+        system: CHAT_SYSTEM.to_string(),
+        build_context: build,
+        messages,
+        web_search_domains: WEB_SEARCH_DOMAINS.to_vec(),
+        effort: Effort::Medium,
+    }
+}

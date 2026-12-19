@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod chat;
 mod claude;
 mod commands;
 mod gamewin;
@@ -43,6 +44,7 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_companion(app)))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_opener::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
@@ -74,6 +76,9 @@ fn main() {
             commands::list_events,
             commands::list_item_evals,
             commands::claude_status,
+            chat::chat_send,
+            chat::chat_clear,
+            chat::open_link,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -94,6 +99,7 @@ fn main() {
                 toggle: Mutex::new(None),
             });
             app.manage(hotkeys::EvalState::default());
+            app.manage(chat::ChatState::default());
             if let Err(e) = set_toggle_hotkey(&handle, &settings.hotkey_toggle) {
                 eprintln!("{e}");
             }

@@ -3,6 +3,7 @@ import { api, onEvent } from "../shared/api";
 import { actLabel } from "../shared/format";
 import type { ProgressView } from "../shared/types";
 import { BuildTab } from "./BuildTab";
+import { ChatTab } from "./ChatTab";
 import { ItemsTab } from "./ItemsTab";
 import { ProgressTab } from "./ProgressTab";
 import { SettingsTab } from "./SettingsTab";
@@ -18,10 +19,6 @@ function CompassIcon() {
       <path d="M15.5 8.5 L13.5 13.5 L8.5 15.5 L10.5 10.5 Z" />
     </svg>
   );
-}
-
-function Coming({ what }: { what: string }) {
-  return <p className="muted">{what}은(는) 곧 열려요.</p>;
 }
 
 export function App() {
@@ -60,7 +57,9 @@ export function App() {
           {tab === "빌드 가이드" && <BuildTab progress={progress} />}
           {tab === "진행 기록" && <ProgressTab />}
           {tab === "아이템 평가" && <ItemsTab />}
-          {tab === "코치에게 묻기" && <Coming what="코치에게 묻기" />}
+          <div hidden={tab !== "코치에게 묻기"}>
+            <ChatTab />
+          </div>
           {tab === "설정" && <SettingsTab progress={progress} />}
         </main>
       </div>

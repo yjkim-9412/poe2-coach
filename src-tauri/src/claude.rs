@@ -3,11 +3,14 @@
 use anthropic::error::RequestError;
 use anthropic::types::beta::messages::{
     BetaCacheControl, BetaContentBlock, BetaEffortLevel, BetaFallbacksParam, BetaJsonOutputFormat, BetaMessage,
-    BetaMessageParam, BetaOutputConfig, BetaOutputError, BetaStopReason, BetaTextBlockParam, MessageCreateParams,
+    BetaMessageParam, BetaMessageStreamEvent, BetaOutputConfig, BetaOutputError, BetaStopReason, BetaTextBlockParam,
+    BetaTextCitation, BetaToolUnion, BetaWebSearchTool20260318, MessageCreateParams,
 };
+use anthropic::StreamError;
 use anthropic::types::models::ModelListParams;
 use anthropic::{ApiErrorKind, CallError, Client};
-use coach_core::prompts::{Effort, ItemEvalRequest, ItemVerdict, TextRequest, NO_ORB};
+use coach_core::prompts::{ChatRequest, Effort, ItemEvalRequest, ItemVerdict, Role, TextRequest, NO_ORB};
+use serde::Serialize;
 use std::time::Duration;
 
 pub const MODEL: &str = "claude-opus-5-5";
@@ -18,6 +21,14 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 /// Thinking is always on for this model and counts toward the limit; the answers themselves are short.
 const ITEM_MAX_TOKENS: i64 = 8000;
 const ADVICE_MAX_TOKENS: i64 = 4000;
+/// Chat answers can search and think at length; they stream, so a long one does not time out.
+const CHAT_MAX_TOKENS: i64 = 16000;
+const CHAT_MAX_SEARCHES: i64 = 5;
+/// How many times a turn the server paused (`pause_turn`) is sent back to go on.
+const CHAT_CONTINUATIONS: usize = 3;
+/// A streamed answer may wait this long for its headers, then this long between pieces.
+const CHAT_HEADERS_TIMEOUT: Duration = Duration::from_secs(30);
+const CHAT_READ_TIMEOUT: Duration = Duration::from_secs(90);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoachError {
@@ -38,6 +49,16 @@ impl CoachError {
             CoachError::Refused => "Claude가 이 요청에는 답하지 않았어요.",
             CoachError::Timeout => "Claude가 30초 안에 답하지 않았어요. 잠시 뒤 다시 해 보세요.",
             CoachError::Other(_) => "Claude 요청이 실패했어요. 잠시 뒤 다시 해 보세요.",
+        }
+    }
+}
+
+impl From<StreamError> for CoachError {
+    fn from(e: StreamError) -> Self {
+        match e {
+            StreamError::Timeout(_) => CoachError::Timeout,
+            StreamError::Connection(_) => CoachError::Network,
+            other => CoachError::Other(other.to_string()),
         }
     }
 }
@@ -67,7 +88,16 @@ fn effort_level(e: Effort) -> BetaEffortLevel {
 
 /// System prompt, then the build context with a cache breakpoint, then the question (spec 6.8).
 fn params(system: String, build_context: String, user: String, max_tokens: i64) -> MessageCreateParams {
-    MessageCreateParams::new(MODEL, [BetaMessageParam::user(user)], max_tokens)
+    params_with(system, build_context, vec![BetaMessageParam::user(user)], max_tokens)
+}
+
+fn params_with(
+    system: String,
+    build_context: String,
+    messages: Vec<BetaMessageParam>,
+    max_tokens: i64,
+) -> MessageCreateParams {
+    MessageCreateParams::new(MODEL, messages, max_tokens)
         .system([
             BetaTextBlockParam::new(system),
             BetaTextBlockParam::new(build_context).cache_control(BetaCacheControl::ephemeral()),
@@ -84,16 +114,59 @@ fn verdict_format(allowed_orbs: &[String]) -> BetaJsonOutputFormat {
     format
 }
 
-/// The text after the last `fallback` block: what came before it is from a model that declined.
-fn answer_text(message: &BetaMessage) -> String {
-    let attempt = message.content.rsplit(|b| b.kind() == "fallback").next().unwrap_or_default();
-    attempt
+/// The blocks after the last `fallback` block: what came before it is from a model that declined.
+fn after_fallback(content: &[BetaContentBlock]) -> &[BetaContentBlock] {
+    content.rsplit(|b| b.kind() == "fallback").next().unwrap_or_default()
+}
+
+fn blocks_text(content: &[BetaContentBlock]) -> String {
+    content
         .iter()
         .filter_map(|b| match b {
             BetaContentBlock::Text(t) => Some(t.text.as_str()),
             _ => None,
         })
         .collect()
+}
+
+fn answer_text(message: &BetaMessage) -> String {
+    blocks_text(after_fallback(&message.content))
+}
+
+/// The web pages the text cites, each once, in order.
+fn sources(content: &[BetaContentBlock]) -> Vec<Source> {
+    let mut out: Vec<Source> = Vec::new();
+    for block in content {
+        let BetaContentBlock::Text(t) = block else { continue };
+        for c in t.citations.iter().flatten() {
+            if let BetaTextCitation::WebSearchResultLocation(w) = c {
+                if !out.iter().any(|s| s.url == w.url) {
+                    out.push(Source { title: w.title.clone().unwrap_or_else(|| w.url.clone()), url: w.url.clone() });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A web page the answer cites.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Source {
+    pub title: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ChatAnswer {
+    pub text: String,
+    pub sources: Vec<Source>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ChatDelta<'a> {
+    Text(&'a str),
+    /// The model declined and the fallback model starts over: drop the text shown so far.
+    Restart,
 }
 
 #[derive(Clone)]
@@ -135,6 +208,71 @@ impl ClaudeClient {
             return Err(CoachError::Other("빈 답".into()));
         }
         Ok(text)
+    }
+
+    /// A chat answer, streamed through `on_delta` (spec 6.7). Restarts the text when the server
+    /// hands the turn to the fallback model.
+    pub async fn chat_stream(
+        &self,
+        r: ChatRequest,
+        mut on_delta: impl FnMut(ChatDelta<'_>),
+    ) -> Result<ChatAnswer, CoachError> {
+        let search = BetaWebSearchTool20260318::new()
+            .allowed_domains(r.web_search_domains.iter().map(|d| d.to_string()).collect::<Vec<_>>())
+            .max_uses(CHAT_MAX_SEARCHES);
+        let mut messages: Vec<BetaMessageParam> = r
+            .messages
+            .iter()
+            .map(|t| match t.role {
+                Role::User => BetaMessageParam::user(t.text.clone()),
+                Role::Assistant => BetaMessageParam::assistant(t.text.clone()),
+            })
+            .collect();
+        let mut content: Vec<BetaContentBlock> = Vec::new();
+        for _ in 0..=CHAT_CONTINUATIONS {
+            let p = params_with(r.system.clone(), r.build_context.clone(), messages.clone(), CHAT_MAX_TOKENS)
+                .output_config(BetaOutputConfig::new().effort(effort_level(r.effort)))
+                .tools(vec![BetaToolUnion::from(search.clone())]);
+            let mut stream = self
+                .client
+                .beta()
+                .messages()
+                .create_stream(p)
+                .accumulate()
+                .timeout(CHAT_HEADERS_TIMEOUT)
+                .read_timeout(CHAT_READ_TIMEOUT)
+                .await?;
+            while let Some(event) = stream.try_next().await? {
+                if let BetaMessageStreamEvent::ContentBlockStart(start) = &event {
+                    if start.content_block.kind() == "fallback" {
+                        on_delta(ChatDelta::Restart);
+                    }
+                }
+                if let Some(text) = event.text_delta() {
+                    on_delta(ChatDelta::Text(text));
+                }
+            }
+            let mut message = stream.final_message().await?;
+            if message.stop_reason == Some(BetaStopReason::Refusal) {
+                return Err(CoachError::Refused);
+            }
+            let paused = message.stop_reason == Some(BetaStopReason::PauseTurn);
+            if message.content.iter().any(|b| b.kind() == "fallback") {
+                content.clear();
+                message.content = after_fallback(&message.content).to_vec();
+            }
+            content.extend(message.content.iter().cloned());
+            if !paused {
+                break;
+            }
+            // The API takes the paused turn back as the last assistant message and goes on from there.
+            messages.push(message.into());
+        }
+        let text = blocks_text(&content).trim().to_string();
+        if text.is_empty() {
+            return Err(CoachError::Other("빈 답".into()));
+        }
+        Ok(ChatAnswer { text, sources: sources(&content) })
     }
 
     /// A free request (the model list) that tells whether Claude can be reached with these credentials.
@@ -240,6 +378,114 @@ mod tests {
         }
         let r = ClaudeClient::with_client(api.client()).evaluate_item(sample_request()).await;
         assert_eq!(r.unwrap_err(), CoachError::Timeout);
+    }
+
+    fn chat_request() -> ChatRequest {
+        coach_core::prompts::chat_request(None, &Default::default(), &[], "2막 보스 패턴 알려줘")
+    }
+
+    fn sse(events: Vec<serde_json::Value>) -> Vec<(String, serde_json::Value)> {
+        let mut all = vec![serde_json::json!({ "type": "message_start", "message": {
+            "id": "msg_1", "type": "message", "role": "assistant", "model": MODEL, "content": [],
+            "stop_reason": null, "stop_sequence": null, "usage": { "input_tokens": 1, "output_tokens": 0 } } })];
+        all.extend(events);
+        all.push(serde_json::json!({ "type": "message_stop" }));
+        all.into_iter().map(|e| (e["type"].as_str().unwrap().to_string(), e)).collect()
+    }
+
+    fn text_block(index: i64, parts: &[&str]) -> Vec<serde_json::Value> {
+        let mut v = vec![serde_json::json!({ "type": "content_block_start", "index": index,
+            "content_block": { "type": "text", "text": "", "citations": null } })];
+        for p in parts {
+            v.push(serde_json::json!({ "type": "content_block_delta", "index": index, "delta": { "type": "text_delta", "text": p } }));
+        }
+        v
+    }
+
+    fn stop(index: i64) -> serde_json::Value {
+        serde_json::json!({ "type": "content_block_stop", "index": index })
+    }
+
+    fn end(reason: &str) -> serde_json::Value {
+        serde_json::json!({ "type": "message_delta", "delta": { "stop_reason": reason, "stop_sequence": null }, "usage": { "output_tokens": 5 } })
+    }
+
+    fn citation(index: i64, title: &str, url: &str) -> serde_json::Value {
+        serde_json::json!({ "type": "content_block_delta", "index": index, "delta": { "type": "citations_delta", "citation": {
+            "type": "web_search_result_location", "cited_text": "…", "encrypted_index": "x", "title": title, "url": url } } })
+    }
+
+    fn collect(deltas: &mut Vec<String>) -> impl FnMut(ChatDelta<'_>) + '_ {
+        move |d| match d {
+            ChatDelta::Text(t) => deltas.push(t.to_string()),
+            ChatDelta::Restart => deltas.push("<restart>".to_string()),
+        }
+    }
+
+    #[tokio::test]
+    async fn chat_streams_text_and_searches_only_poe2_sites() {
+        let api = MockHttpClient::new();
+        let mut events = text_block(0, &["보스는 ", "세 번 내려찍어요."]);
+        events.push(citation(0, "poe2db", "https://poe2db.tw/kr/boss"));
+        events.push(citation(0, "poe2db", "https://poe2db.tw/kr/boss"));
+        events.extend([stop(0), end("end_turn")]);
+        api.push_events(sse(events));
+        let mut deltas = Vec::new();
+        let answer = ClaudeClient::with_client(api.client()).chat_stream(chat_request(), collect(&mut deltas)).await.unwrap();
+        assert_eq!(deltas, ["보스는 ", "세 번 내려찍어요."]);
+        assert_eq!(answer.text, "보스는 세 번 내려찍어요.");
+        assert_eq!(answer.sources, vec![Source { title: "poe2db".into(), url: "https://poe2db.tw/kr/boss".into() }]);
+        let body = api.last_request().json();
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["output_config"]["effort"], "medium");
+        assert_eq!(body["tools"][0]["type"], "web_search_20260318");
+        assert_eq!(body["tools"][0]["allowed_domains"], serde_json::json!(coach_core::prompts::WEB_SEARCH_DOMAINS));
+        assert_eq!(body["fallbacks"], "default");
+        assert_eq!(body["system"][1]["cache_control"]["type"], "ephemeral");
+    }
+
+    #[tokio::test]
+    async fn chat_drops_the_text_of_a_model_that_declined() {
+        let api = MockHttpClient::new();
+        let mut events = text_block(0, &["거절 전"]);
+        events.push(stop(0));
+        events.push(serde_json::json!({ "type": "content_block_start", "index": 1, "content_block": {
+            "type": "fallback", "from": { "model": MODEL }, "to": { "model": "claude-opus-5" }, "trigger": { "type": "refusal" } } }));
+        events.push(stop(1));
+        events.extend(text_block(2, &["대체 답"]));
+        events.extend([stop(2), end("end_turn")]);
+        api.push_events(sse(events));
+        let mut deltas = Vec::new();
+        let answer = ClaudeClient::with_client(api.client()).chat_stream(chat_request(), collect(&mut deltas)).await.unwrap();
+        assert_eq!(deltas, ["거절 전", "<restart>", "대체 답"]);
+        assert_eq!(answer.text, "대체 답");
+    }
+
+    #[tokio::test]
+    async fn chat_continues_a_paused_turn() {
+        let api = MockHttpClient::new();
+        let mut first = text_block(0, &["찾아볼게요. "]);
+        first.extend([stop(0), end("pause_turn")]);
+        let mut second = text_block(0, &["끝."]);
+        second.extend([stop(0), end("end_turn")]);
+        api.push_events(sse(first));
+        api.push_events(sse(second));
+        let mut deltas = Vec::new();
+        let answer = ClaudeClient::with_client(api.client()).chat_stream(chat_request(), collect(&mut deltas)).await.unwrap();
+        assert_eq!(answer.text, "찾아볼게요. 끝.");
+        let body = api.last_request().json();
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.last().unwrap()["role"], "assistant");
+    }
+
+    #[tokio::test]
+    async fn chat_refusal_becomes_coach_error() {
+        let api = MockHttpClient::new();
+        let mut events = text_block(0, &[]);
+        events.extend([stop(0), end("refusal")]);
+        api.push_events(sse(events));
+        let r = ClaudeClient::with_client(api.client()).chat_stream(chat_request(), |_| {}).await;
+        assert_eq!(r.unwrap_err(), CoachError::Refused);
     }
 
     #[test]

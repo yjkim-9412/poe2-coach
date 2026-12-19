@@ -188,3 +188,14 @@ export interface HistoryLine {
   /** `card` is set when `kind` is "card". */
   event: { kind: string; card?: Card };
 }
+
+/** A page the coach's answer cites. */
+export interface Source {
+  title: string;
+  url: string;
+}
+
+export interface ChatAnswer {
+  text: string;
+  sources: Source[];
+}

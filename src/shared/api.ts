@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import type { BuildEntry, HistoryLine, ItemEval, Marks, ProgressView, ResolvedPlan, Settings } from "./types";
+import type { BuildEntry, ChatAnswer, HistoryLine, ItemEval, Marks, ProgressView, ResolvedPlan, Settings } from "./types";
 
 /** The app's commands (src-tauri/src/commands.rs). Failures reject with a Korean message. */
 export const api = {
@@ -21,11 +21,16 @@ export const api = {
   listItemEvals: () => invoke<ItemEval[]>("list_item_evals"),
   /** Resolves when Claude answers with the credentials the app finds. */
   claudeStatus: () => invoke<void>("claude_status"),
+  /** Streams `chat-delta` / `chat-restart` while it waits for the whole answer. */
+  chatSend: (question: string) => invoke<ChatAnswer>("chat_send", { question }),
+  chatClear: () => invoke<void>("chat_clear"),
+  /** Opens a cited page in the browser (POE2 sites only). */
+  openLink: (url: string) => invoke<void>("open_link", { url }),
 };
 
 /**
- * Events the app sends: `card`, `item-card`, `item-card-close`, `items-changed`, `builds-changed`,
- * `progress-changed`, `overlay-visible`.
+ * Events the app sends: `card`, `item-card`, `item-card-close`, `items-changed`, `chat-delta`, `chat-restart`,
+ * `chat-done`, `builds-changed`, `progress-changed`, `overlay-visible`.
  */
 export function onEvent<T>(name: string, handler: (payload: T) => void): Promise<UnlistenFn> {
   return listen<T>(name, (e) => handler(e.payload));

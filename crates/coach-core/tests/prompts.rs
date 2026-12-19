@@ -120,3 +120,81 @@ fn death_request_is_short_and_low_effort() {
     assert_eq!(d.effort, Effort::Low);
     assert!(d.user.contains("3번째") && d.user.contains("G1_4"));
 }
+
+mod chat {
+    use super::plan_with_rings;
+    use coach_core::orbs::orb_rules;
+    use coach_core::prompts::{chat_request, ChatContext, ChatTurn, Effort, Role, WEB_SEARCH_DOMAINS, WEB_SEARCH_TOOL};
+
+    fn ctx() -> ChatContext {
+        ChatContext {
+            stage: Some(0),
+            level: 12,
+            area_id: Some("G1_4".into()),
+            recent_events: vec!["레벨 12".into(), "같은 지역에서 3번째 사망".into()],
+            recent_evals: vec!["Suede Bracers: 애매 — 생명력은 좋아요".into()],
+        }
+    }
+
+    fn turn(role: Role, n: usize) -> ChatTurn {
+        ChatTurn { role, text: format!("말 {n}") }
+    }
+
+    #[test]
+    fn chat_allows_only_poe2_sites() {
+        let r = chat_request(Some(&plan_with_rings()), &ctx(), &[], "보스 공략 알려줘");
+        assert_eq!(r.web_search_domains, WEB_SEARCH_DOMAINS.to_vec());
+        assert_eq!(WEB_SEARCH_TOOL, "web_search_20260318");
+        assert_eq!(
+            WEB_SEARCH_DOMAINS,
+            ["poe2db.tw", "poe2wiki.net", "pathofexile.com", "poe.kakaogames.com", "maxroll.gg", "poe.ninja"]
+        );
+        assert_eq!(r.effort, Effort::Medium);
+    }
+
+    #[test]
+    fn chat_system_asks_for_sources_and_patch_caveat() {
+        let s = chat_request(None, &ctx(), &[], "q").system;
+        assert!(s.contains("출처") && s.contains("패치로 바뀌었을 수 있어요"));
+    }
+
+    #[test]
+    fn chat_context_includes_orb_rules() {
+        for plan in [None, Some(plan_with_rings())] {
+            let r = chat_request(plan.as_ref(), &ctx(), &[], "카오스 오브 써도 돼?");
+            for o in orb_rules() {
+                assert!(r.build_context.contains(&o.name_ko), "{} missing", o.name_ko);
+            }
+        }
+        let with_plan = chat_request(Some(&plan_with_rings()), &ctx(), &[], "q").build_context;
+        assert!(with_plan.contains(&plan_with_rings().plan.name));
+    }
+
+    #[test]
+    fn chat_keeps_last_20_turns() {
+        let history: Vec<ChatTurn> = (0..30).map(|n| turn(if n % 2 == 0 { Role::User } else { Role::Assistant }, n)).collect();
+        let r = chat_request(None, &ctx(), &history, "새 질문");
+        assert_eq!(r.messages.len(), 21);
+        assert_eq!(r.messages[0], history[10]);
+        let last = r.messages.last().unwrap();
+        assert_eq!(last.role, Role::User);
+        assert!(last.text.ends_with("새 질문"));
+    }
+
+    #[test]
+    fn chat_never_starts_with_an_answer() {
+        let history: Vec<ChatTurn> = (0..21).map(|n| turn(if n % 2 == 0 { Role::User } else { Role::Assistant }, n)).collect();
+        let r = chat_request(None, &ctx(), &history, "q");
+        assert_eq!(r.messages[0].role, Role::User);
+    }
+
+    #[test]
+    fn chat_question_carries_the_current_situation() {
+        let r = chat_request(Some(&plan_with_rings()), &ctx(), &[], "다음에 뭐 해?");
+        let q = &r.messages.last().unwrap().text;
+        assert!(q.contains("레벨 12") && q.contains("G1_4") && q.contains("3번째 사망") && q.contains("Suede Bracers"));
+        // The build context stays the same while the situation changes, so it can be cached.
+        let later = ChatContext { level: 13, recent_events: vec![], ..ctx() };
+        assert_eq!(chat_request(Some(&plan_with_rings()), &later, &[], "q").build_context, r.build_context);
+    }
+}
