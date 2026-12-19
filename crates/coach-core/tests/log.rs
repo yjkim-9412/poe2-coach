@@ -1,0 +1,104 @@
+use coach_core::log::{parse_line, restore, LogEvent, LogTail};
+use std::io::Write;
+
+fn append(path: &std::path::Path, text: &str) {
+    std::fs::OpenOptions::new().append(true).open(path).unwrap().write_all(text.as_bytes()).unwrap();
+}
+
+#[test]
+fn parses_area_line() {
+    assert_eq!(
+        parse_line(r#"2026/12/19 20:01:02 1 a [INFO Client 1] Generating level 12 area "G1_4" with seed 3"#),
+        Some(LogEvent::AreaEntered { level: 12, area_id: "G1_4".into() })
+    );
+}
+
+#[test]
+fn parses_english_level_up_and_death() {
+    assert_eq!(
+        parse_line("2026/12/19 20:01:02 1 a [INFO Client 1] : TestChar (Monk) is now level 7"),
+        Some(LogEvent::LevelUp { character: "TestChar".into(), class: "Monk".into(), level: 7 })
+    );
+    assert_eq!(
+        parse_line("2026/12/19 20:01:02 1 a [INFO Client 1] : TestChar has been slain."),
+        Some(LogEvent::Death { character: "TestChar".into() })
+    );
+}
+
+/// Pattern from the game's Korean client strings (exiled-exchange-2 `data/ko/client_strings.js`, LOG_LEVEL_UP).
+#[test]
+fn parses_korean_level_up() {
+    assert_eq!(
+        parse_line("2026/12/19 20:01:02 1 a [INFO Client 1] : TestChar (몽크)의 레벨이 12이(가) 되었습니다"),
+        Some(LogEvent::LevelUp { character: "TestChar".into(), class: "몽크".into(), level: 12 })
+    );
+}
+
+#[test]
+fn player_chat_is_not_an_event() {
+    assert_eq!(parse_line("2026/12/19 20:01:02 1 a [INFO Client 1] #Other: TestChar has been slain."), None);
+    assert_eq!(parse_line("2026/12/19 20:01:02 1 a [INFO Client 1] Other: TestChar (Monk) is now level 7"), None);
+}
+
+#[test]
+#[ignore = "needs tests/fixtures/kakao/client-sample.txt from the game check (Task G)"]
+fn parses_korean_sample() {
+    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/kakao/client-sample.txt")).unwrap();
+    let evs: Vec<_> = text.lines().filter_map(parse_line).collect();
+    assert!(evs.iter().any(|e| matches!(e, LogEvent::LevelUp { .. })));
+    assert!(evs.iter().any(|e| matches!(e, LogEvent::Death { .. })));
+    assert!(evs.iter().any(|e| matches!(e, LogEvent::AreaEntered { .. })));
+}
+
+#[test]
+fn parses_english_sample() {
+    let evs: Vec<_> = include_str!("fixtures/logs/en-sample.txt").lines().filter_map(parse_line).collect();
+    assert_eq!(
+        evs,
+        vec![
+            LogEvent::AreaEntered { level: 1, area_id: "G1_1".into() },
+            LogEvent::LevelUp { character: "TestChar".into(), class: "Monk".into(), level: 2 },
+            LogEvent::AreaEntered { level: 2, area_id: "G1_2".into() },
+            LogEvent::Death { character: "TestChar".into() },
+            LogEvent::LevelUp { character: "TestChar".into(), class: "Monk".into(), level: 3 },
+        ]
+    );
+}
+
+#[test]
+fn tail_returns_only_complete_new_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("Client.txt");
+    std::fs::write(&p, "old\n").unwrap();
+    let mut t = LogTail::open_at_end(&p).unwrap();
+    assert!(t.poll().unwrap().is_empty());
+    append(&p, "x\r\ny");
+    assert_eq!(t.poll().unwrap(), vec!["x".to_string()]);
+    append(&p, "\n");
+    assert_eq!(t.poll().unwrap(), vec!["y".to_string()]);
+}
+
+#[test]
+fn tail_restarts_after_truncation() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("Client.txt");
+    std::fs::write(&p, "a".repeat(99) + "\n").unwrap();
+    let mut t = LogTail::open_at_end(&p).unwrap();
+    std::fs::write(&p, "new line\n").unwrap();
+    assert_eq!(t.poll().unwrap(), vec!["new line".to_string()]);
+}
+
+#[test]
+fn restore_reads_only_the_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("Client.txt");
+    let filler = "2026/12/19 20:00:00 1 a [INFO Client 1] : OldChar (Witch) is now level 90\n".repeat(5 * 1024 * 1024 / 75);
+    std::fs::write(&p, filler).unwrap();
+    append(&p, "2026/12/19 20:01:00 1 a [INFO Client 1] Generating level 23 area \"G2_1\" with seed 9\n");
+    append(&p, "2026/12/19 20:01:05 1 a [INFO Client 1] : TestChar (Monk) is now level 23\n");
+    let r = restore(&p, 1024).unwrap();
+    assert_eq!(r.level, Some(23));
+    assert_eq!(r.area_id.as_deref(), Some("G2_1"));
+    assert_eq!(r.character.as_deref(), Some("TestChar"));
+    assert!(r.characters_seen.contains(&"TestChar".to_string()));
+}

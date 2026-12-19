@@ -157,6 +157,7 @@ dependencies = [
  "dirs",
  "flate2",
  "jsonschema",
+ "regex",
  "roxmltree",
  "serde",
  "serde_json",

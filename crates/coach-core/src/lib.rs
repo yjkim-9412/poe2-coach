@@ -1,6 +1,7 @@
 pub mod agents;
 pub mod buildfile;
 pub mod gamedata;
+pub mod log;
 pub mod plan;
 pub mod pob;
 

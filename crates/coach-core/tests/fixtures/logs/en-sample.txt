@@ -1,0 +1,7 @@
+2026/12/19 20:00:01 1186640 cff9459c [INFO Client 21720] [ENGINE] Init
+2026/12/19 20:00:05 1190812 2caa1679 [DEBUG Client 21720] Generating level 1 area "G1_1" with seed 2871649923
+2026/12/19 20:03:40 1405921 cb3b8b5b [INFO Client 21720] : TestChar (Monk) is now level 2
+2026/12/19 20:04:12 1437201 2caa1679 [DEBUG Client 21720] Generating level 2 area "G1_2" with seed 4127349912
+2026/12/19 20:05:00 1485002 cb3b8b5b [INFO Client 21720] #SomeoneElse: TestChar has been slain.
+2026/12/19 20:06:31 1576544 cb3b8b5b [INFO Client 21720] : TestChar has been slain.
+2026/12/19 20:07:10 1615212 cb3b8b5b [INFO Client 21720] : TestChar (Monk) is now level 3
