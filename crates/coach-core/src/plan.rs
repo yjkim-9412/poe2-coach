@@ -230,6 +230,28 @@ pub fn validate(plan: &BuildPlan, data: &GameData) -> (Option<ResolvedPlan>, Rep
     }
     let ascendancy_id = ascendancy.map(|a| a.id.clone()).unwrap_or_default();
 
+    let pob = match plan.pob_code.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        None => None,
+        Some(code) => match crate::pob::decode(code) {
+            Ok(b) => {
+                if let Some(name) = &b.ascendancy_name {
+                    let pob_asc = data.ascendancy(name).map(|a| a.id.as_str());
+                    if !ascendancy_id.is_empty() && pob_asc != Some(ascendancy_id.as_str()) {
+                        rep.errors.push(Issue::new(
+                            "pob_code",
+                            format!("PoB 코드의 전직({name})이 ascendancy({})와 달라요.", plan.ascendancy),
+                        ));
+                    }
+                }
+                Some(b)
+            }
+            Err(e) => {
+                rep.errors.push(Issue::new("pob_code", e.to_string()));
+                None
+            }
+        },
+    };
+
     if plan.stages.is_empty() {
         rep.errors.push(Issue::new("stages", "단계가 하나 이상 있어야 해요."));
     }
@@ -253,8 +275,35 @@ pub fn validate(plan: &BuildPlan, data: &GameData) -> (Option<ResolvedPlan>, Rep
         }
         prev_end = Some(end);
 
-        if stage.pob_tree.is_some() && plan.pob_code.as_deref().map_or(true, |c| c.trim().is_empty()) {
-            rep.errors.push(Issue::new(format!("{sp}.pob_tree"), "pob_tree를 쓰려면 pob_code가 있어야 해요."));
+        let mut tree_nodes = Vec::new();
+        if let Some(title) = &stage.pob_tree {
+            let path = format!("{sp}.pob_tree");
+            if plan.pob_code.as_deref().map_or(true, |c| c.trim().is_empty()) {
+                rep.errors.push(Issue::new(path, "pob_tree를 쓰려면 pob_code가 있어야 해요."));
+            } else if let Some(b) = &pob {
+                match b.trees.iter().find(|t| t.title.trim() == title.trim()) {
+                    Some(tree) => {
+                        let mut unknown = 0;
+                        for h in &tree.node_hashes {
+                            match data.passive_by_hash(*h) {
+                                Some(n) => tree_nodes.push(n.id.clone()),
+                                None => unknown += 1,
+                            }
+                        }
+                        if unknown > 0 {
+                            rep.warnings.push(Issue::new(
+                                path,
+                                format!("이 트리의 노드 {unknown}개는 현재 게임 데이터에 없어서 뺐어요(패치로 바뀐 노드일 수 있어요)."),
+                            ));
+                        }
+                    }
+                    None => {
+                        let mut e = Issue::new(path, format!("PoB 코드에 '{title}' 제목의 트리가 없어요. 아래 제목 중 하나를 쓰세요."));
+                        e.candidates = b.trees.iter().map(|t| t.title.clone()).collect();
+                        rep.errors.push(e);
+                    }
+                }
+            }
         }
 
         // Passive targets.
@@ -377,7 +426,7 @@ pub fn validate(plan: &BuildPlan, data: &GameData) -> (Option<ResolvedPlan>, Rep
             }
         }
 
-        stages.push(ResolvedStage { levels: (start, end), targets, tree_nodes: Vec::new(), skills });
+        stages.push(ResolvedStage { levels: (start, end), targets, tree_nodes, skills });
     }
 
     if rep.errors.is_empty() {
