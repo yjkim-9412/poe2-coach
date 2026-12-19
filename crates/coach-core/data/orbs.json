@@ -1,0 +1,101 @@
+[
+  {
+    "id": "transmutation",
+    "name_ko": "진화의 오브",
+    "name_en": "Orb of Transmutation",
+    "rarities": ["normal"],
+    "needs_open": "nothing",
+    "needs_explicit": false,
+    "effect_ko": "일반 아이템을 속성 1개가 포함된 마법 아이템으로 업그레이드합니다.",
+    "risk_ko": "붙는 속성은 고를 수 없어요.",
+    "source_url": "https://poe2db.tw/kr/Orb_of_Transmutation"
+  },
+  {
+    "id": "augmentation",
+    "name_ko": "확장의 오브",
+    "name_en": "Orb of Augmentation",
+    "rarities": ["magic"],
+    "needs_open": "any",
+    "needs_explicit": false,
+    "effect_ko": "마법 아이템에 무작위로 새로운 속성을 부여합니다.",
+    "risk_ko": "남은 자리에 무작위 속성이 붙어요.",
+    "source_url": "https://poe2db.tw/kr/Orb_of_Augmentation"
+  },
+  {
+    "id": "regal",
+    "name_ko": "제왕의 오브",
+    "name_en": "Regal Orb",
+    "rarities": ["magic"],
+    "needs_open": "nothing",
+    "needs_explicit": false,
+    "effect_ko": "마법 아이템을 희귀 아이템으로 업그레이드해 속성을 1개 추가합니다.",
+    "risk_ko": "추가되는 속성은 고를 수 없고, 희귀가 되면 확장의 오브를 더 쓸 수 없어요.",
+    "source_url": "https://poe2db.tw/kr/Regal_Orb"
+  },
+  {
+    "id": "alchemy",
+    "name_ko": "연금술의 오브",
+    "name_en": "Orb of Alchemy",
+    "rarities": ["normal", "magic"],
+    "needs_open": "nothing",
+    "needs_explicit": false,
+    "effect_ko": "일반 또는 마법 아이템을 무작위 속성 4개가 포함된 희귀 아이템으로 업그레이드합니다.",
+    "risk_ko": "속성 4개가 모두 무작위예요.",
+    "source_url": "https://poe2db.tw/kr/Orb_of_Alchemy"
+  },
+  {
+    "id": "exalted",
+    "name_ko": "엑잘티드 오브",
+    "name_en": "Exalted Orb",
+    "rarities": ["rare"],
+    "needs_open": "any",
+    "needs_explicit": false,
+    "effect_ko": "희귀 아이템에 무작위로 새로운 속성을 부여합니다.",
+    "risk_ko": "쓸모없는 속성이 남은 자리를 차지할 수 있어요.",
+    "source_url": "https://poe2db.tw/kr/Exalted_Orb"
+  },
+  {
+    "id": "chaos",
+    "name_ko": "카오스 오브",
+    "name_en": "Chaos Orb",
+    "rarities": ["rare"],
+    "needs_open": "nothing",
+    "needs_explicit": true,
+    "effect_ko": "희귀 아이템에서 무작위 속성을 제거하고 새로운 무작위 속성으로 보강합니다.",
+    "risk_ko": "좋은 속성이 지워질 수 있어요.",
+    "source_url": "https://poe2db.tw/kr/Chaos_Orb"
+  },
+  {
+    "id": "annulment",
+    "name_ko": "소멸의 오브",
+    "name_en": "Orb of Annulment",
+    "rarities": ["magic", "rare"],
+    "needs_open": "nothing",
+    "needs_explicit": true,
+    "effect_ko": "아이템에 부여된 속성을 무작위로 하나 제거합니다.",
+    "risk_ko": "어떤 속성이 지워질지 고를 수 없어요.",
+    "source_url": "https://poe2db.tw/kr/Orb_of_Annulment"
+  },
+  {
+    "id": "divine",
+    "name_ko": "신성한 오브",
+    "name_en": "Divine Orb",
+    "rarities": ["magic", "rare", "unique"],
+    "needs_open": "nothing",
+    "needs_explicit": true,
+    "effect_ko": "아이템에 부여된 속성의 수치를 무작위로 다시 정합니다.",
+    "risk_ko": "수치가 지금보다 낮아질 수도 있어요.",
+    "source_url": "https://poe2db.tw/kr/Divine_Orb"
+  },
+  {
+    "id": "vaal",
+    "name_ko": "바알 오브",
+    "name_en": "Vaal Orb",
+    "rarities": ["normal", "magic", "rare", "unique"],
+    "needs_open": "nothing",
+    "needs_explicit": false,
+    "effect_ko": "아이템을 예측 불가능하게 변경하고 타락시킵니다.",
+    "risk_ko": "타락한 아이템은 더 고칠 수 없고, 결과가 나빠질 수 있어요.",
+    "source_url": "https://poe2db.tw/kr/Vaal_Orb"
+  }
+]

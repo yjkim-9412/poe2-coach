@@ -1,0 +1,24 @@
+Item Class: Boots
+Rarity: Rare
+Storm Track
+Laced Boots
+--------
+Quality: +12% (augmented)
+Evasion Rating: 120 (augmented)
+--------
+Requires: Level 45, 60 Dex
+--------
+Item Level: 61
+--------
+{ Prefix Modifier "Hummingbird's" (Tier: 2) — Speed }
+25% increased Movement Speed
+{ Prefix Modifier "Healthy" (Tier: 5) — Life }
++55(50-59) to maximum Life
+{ Prefix Modifier "Agile" (Tier: 4) — Defences, Evasion }
++40(36-45) to Evasion Rating
+{ Suffix Modifier "of the Kiln" (Tier: 4) — Elemental, Fire, Resistance }
++28(26-30)% to Fire Resistance
+{ Suffix Modifier "of the Squall" (Tier: 5) — Elemental, Lightning, Resistance }
++22(21-25)% to Lightning Resistance
+{ Suffix Modifier "of the Lynx" (Tier: 6) — Attribute }
++12(9-12) to Dexterity

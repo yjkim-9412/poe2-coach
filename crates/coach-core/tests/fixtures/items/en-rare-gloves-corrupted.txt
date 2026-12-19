@@ -1,0 +1,13 @@
+Item Class: Gloves
+Rarity: Rare
+Doom Grip
+Stocky Mitts
+--------
+Item Level: 33
+--------
+{ Prefix Modifier "Healthy" (Tier: 7) — Life }
++35(30-39) to maximum Life
+{ Suffix Modifier "of the Kiln" (Tier: 6) — Elemental, Fire, Resistance }
++18(16-20)% to Fire Resistance
+--------
+Corrupted

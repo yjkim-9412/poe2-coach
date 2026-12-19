@@ -1,0 +1,16 @@
+Item Class: Rings
+Rarity: Rare
+Grim Loop
+Ruby Ring
+--------
+Item Level: 52
+--------
++25% to Fire Resistance (implicit)
+--------
+{ Prefix Modifier "Healthy" (Tier: 6) — Life }
++60(60-69) to maximum Life
+{ Prefix Modifier "Hale" (Tier: 3) — Life, Mana }
++20 to maximum Life
++15 to maximum Mana
+{ Suffix Modifier "of the Kiln" (Tier: 4) — Elemental, Fire, Resistance }
++28(26-30)% to Fire Resistance
