@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "poe2-coach/build-plan@1",
+  "title": "POE2 AI 코치 빌드 계획 파일",
+  "description": "AI 에이전트가 조사한 공략 빌드를 POE2 AI 코치에 넣는 파일. 노드와 젬은 영어 이름이나 ID로 쓴다. *_ko 필드는 화면에 보이는 한국어다.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "name", "researched_by", "sources", "patch", "ascendancy", "summary_ko", "stages"],
+  "properties": {
+    "format": { "const": "poe2-coach/build-plan@1" },
+    "name": { "type": "string", "minLength": 1, "description": "빌드 이름. 게임 Build Planner에 'AI코치 - <name>'으로 보인다." },
+    "researched_by": { "type": "string", "description": "조사한 에이전트, 예: Codex, Claude Code" },
+    "sources": { "type": "array", "items": { "type": "string" }, "description": "조사한 공략 URL 목록" },
+    "patch": { "type": "string", "description": "기준 게임 버전, 예: 0.4" },
+    "ascendancy": { "type": "string", "description": "전직 ID(예: Monk3)나 영어 이름(예: Acolyte of Chayula)" },
+    "summary_ko": { "type": "string", "description": "빌드 요약 한두 문단" },
+    "pob_code": { "type": "string", "description": "선택. Path of Building 2 내보내기 코드. 있으면 pob_tree로 단계별 패시브 전체 경로를 가져온다." },
+    "stages": {
+      "type": "array",
+      "minItems": 1,
+      "description": "레벨 구간별 단계. 첫 단계는 1레벨에서 시작하고, 다음 단계는 이전 끝 + 1에서 시작한다.",
+      "items": { "$ref": "#/$defs/stage" }
+    }
+  },
+  "$defs": {
+    "stage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["title_ko", "levels", "passives", "slots"],
+      "properties": {
+        "title_ko": { "type": "string", "minLength": 1, "description": "단계 제목, 예: 1~3막" },
+        "levels": {
+          "type": "array",
+          "prefixItems": [
+            { "type": "integer", "minimum": 1, "maximum": 100 },
+            { "type": "integer", "minimum": 1, "maximum": 100 }
+          ],
+          "items": false,
+          "minItems": 2,
+          "description": "[시작, 끝] 레벨"
+        },
+        "pob_tree": { "type": "string", "description": "선택. pob_code 안 트리 세트의 제목" },
+        "passives": {
+          "type": "array",
+          "minItems": 1,
+          "description": "이 단계의 목표 주요 노드(특출·핵심·전직), 찍을 순서대로",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["node"],
+            "properties": {
+              "node": { "type": "string", "description": "영어 이름이나 ID. poe2-coach-cli find로 찾는다." },
+              "name_ko": { "type": "string" },
+              "note_ko": { "type": "string" }
+            }
+          }
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["gem", "supports"],
+            "properties": {
+              "gem": { "type": "string", "description": "스킬 젬의 영어 이름이나 ID" },
+              "supports": { "type": "array", "items": { "type": "string" }, "description": "보조 젬의 영어 이름이나 ID" },
+              "from_level": { "type": "integer", "minimum": 1, "maximum": 100, "description": "선택. 없으면 단계 시작 레벨" },
+              "name_ko": { "type": "string" },
+              "note_ko": { "type": "string" }
+            }
+          }
+        },
+        "slots": {
+          "type": "array",
+          "minItems": 1,
+          "description": "지금 단계 기준의 장비 기준. 아이템 평가가 이 기준을 쓴다.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["slot", "base_types_ko", "wanted_mods_ko"],
+            "properties": {
+              "slot": { "enum": ["weapon", "offhand", "helmet", "body", "gloves", "boots", "belt", "amulet", "ring1", "ring2"] },
+              "base_types_ko": { "type": "array", "items": { "type": "string" } },
+              "wanted_mods_ko": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "원하는 옵션, 우선순위 순" },
+              "avoid_ko": { "type": "array", "items": { "type": "string" } },
+              "note_ko": { "type": "string" }
+            }
+          }
+        },
+        "tips_ko": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

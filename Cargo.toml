@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/coach-core"]
+members = ["crates/coach-core", "crates/coach-cli"]
 
 [workspace.package]
 edition = "2021"
