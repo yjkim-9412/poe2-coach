@@ -1,0 +1,57 @@
+{
+  "format": "poe2-coach/build-plan@1",
+  "name": "차율라 몽크 번개 레벨링 (예시)",
+  "researched_by": "예시",
+  "sources": ["https://maxroll.gg/poe2/build-guides/"],
+  "patch": "0.4",
+  "ascendancy": "Acolyte of Chayula",
+  "summary_ko": "번개 내려치기로 사냥하는 몽크 예시 빌드입니다. 실제 추천 빌드가 아니라 파일 형식을 보여주는 예시입니다.",
+  "stages": [
+    {
+      "title_ko": "1~3막",
+      "levels": [1, 30],
+      "passives": [
+        { "node": "Mystic Stance", "name_ko": "신비한 자세", "note_ko": "에너지 보호막 회복이 빨라집니다." },
+        { "node": "Lightning Quick", "name_ko": "번개 같은 속도", "note_ko": "공격 속도를 올립니다." },
+        { "node": "Order of the Keepers", "name_ko": "수호자의 질서", "note_ko": "첫 전직 노드입니다." }
+      ],
+      "skills": [
+        { "gem": "Falling Thunder", "supports": ["Momentum"], "from_level": 1, "name_ko": "낙뢰", "note_ko": "주력 사냥 스킬입니다." },
+        { "gem": "Tempest Flurry", "supports": ["Concentrated Area"], "from_level": 8, "name_ko": "폭풍 연타", "note_ko": "보스에게 씁니다." }
+      ],
+      "slots": [
+        {
+          "slot": "weapon",
+          "base_types_ko": ["육척봉"],
+          "wanted_mods_ko": ["물리 피해 증가", "번개 피해 추가", "공격 속도 증가"],
+          "avoid_ko": ["주문 피해"],
+          "note_ko": "피해가 가장 높은 육척봉으로 자주 바꿉니다."
+        },
+        {
+          "slot": "body",
+          "base_types_ko": ["회피/에너지 보호막 갑옷"],
+          "wanted_mods_ko": ["최대 생명력", "원소 저항"]
+        }
+      ],
+      "tips_ko": ["3막 전에 원소 저항을 확인하세요."]
+    },
+    {
+      "title_ko": "4막~끝",
+      "levels": [31, 60],
+      "passives": [
+        { "node": "Lightning Rod", "name_ko": "피뢰침" },
+        { "node": "Archon of Chayula", "name_ko": "차율라의 집정관" }
+      ],
+      "skills": [
+        { "gem": "Tempest Flurry", "supports": ["Concentrated Area", "Momentum"], "name_ko": "폭풍 연타" }
+      ],
+      "slots": [
+        {
+          "slot": "weapon",
+          "base_types_ko": ["육척봉"],
+          "wanted_mods_ko": ["번개 피해 추가", "공격 속도 증가", "치명타 확률"]
+        }
+      ]
+    }
+  ]
+}
