@@ -329,7 +329,22 @@ export interface ProgressView {
   areaId: string | null;
   act: ActKey | null;
   stage: number | null;
-  charactersSeen: string[];
+}
+
+/** Why the app follows another character (spec 6.3). */
+export type SwitchWhy = { kind: "log"; level: number | null } | { kind: "manual" } | { kind: "startup" };
+
+/** `character-switched`: character ids, never names. `from` is the one left, for [되돌리기]. */
+export interface CharacterSwitched {
+  id: string;
+  from: string | null;
+  why: SwitchWhy;
+}
+
+/** `startup-notice` (spec 6.4): the app started with `current`, one of `count` characters not archived. */
+export interface StartupNotice {
+  current: string;
+  count: number;
 }
 
 export type Corner = "top_right" | "middle_right" | "top_left";
@@ -356,8 +371,6 @@ export interface Settings {
   /** Where the "level" mode turns detailed. */
   eval_level: number;
   card_mode: CardMode;
-  character: string | null;
-  selected_build: string | null;
   /** Set from the chat tab. */
   chat_ai: ChatAi;
 }

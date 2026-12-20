@@ -20,6 +20,8 @@ export function App() {
   const [progress, setProgress] = useState<ProgressView | null>(null);
 
   useEffect(() => void api.getProgress().then(setProgress), []);
+  const [chatEpoch, setChatEpoch] = useState(0);
+  useEvent("character-switched", () => setChatEpoch((n) => n + 1));
   useEvent<ProgressView>("progress-changed", setProgress);
 
   const where = progress && [progress.level ? `Lv. ${progress.level}` : "레벨 미확인", progress.act && actLabel(progress.act)].filter(Boolean).join(" · ");
@@ -51,7 +53,7 @@ export function App() {
           {tab === "진행 기록" && <ProgressTab />}
           {tab === "아이템 평가" && <ItemsTab />}
           <div hidden={tab !== "코치에게 묻기"}>
-            <ChatTab active={tab === "코치에게 묻기"} />
+            <ChatTab key={chatEpoch} active={tab === "코치에게 묻기"} />
           </div>
           {tab === "설정" && <SettingsTab progress={progress} />}
         </main>

@@ -3,6 +3,7 @@
 mod account_check;
 mod accounts;
 mod ai;
+mod characters;
 mod chat;
 mod commands;
 mod gamewin;
@@ -13,6 +14,7 @@ mod hotkeys;
 mod overlay;
 mod passives;
 mod store;
+mod switch;
 mod watch;
 
 use commands::AppState;
@@ -22,7 +24,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, WindowEvent};
 use tauri_plugin_global_shortcut::{Shortcut, ShortcutState};
 
 /// How often the overlay looks for the game window and follows it.
@@ -90,7 +92,6 @@ fn main() {
             commands::get_plan,
             commands::send_to_game,
             commands::get_progress,
-            commands::set_character,
             commands::set_level,
             commands::get_marks,
             commands::mark_target,
@@ -102,6 +103,7 @@ fn main() {
             commands::get_roadmap,
             commands::open_in_solved_exile,
             commands::get_settings,
+            commands::get_selected_build,
             commands::save_settings,
             commands::set_chat_ai,
             commands::list_events,
@@ -133,10 +135,13 @@ fn main() {
                     eprintln!("에이전트 안내 파일을 생성하지 못했어요({}): {e}", dir.display());
                 }
             }
-            let state = AppState::new(app.path().app_data_dir()?, agent_dir.map(|d| d.join("builds")));
+            let data_dir = app.path().app_data_dir()?;
+            // The old single-character records move into the first character before anything reads them (spec 6.8).
+            let records = characters::prepare(&data_dir);
+            let state = AppState::new(data_dir, agent_dir.map(|d| d.join("builds")), records);
             let settings = state.settings.lock().unwrap().clone();
-            app.manage(gear::Gear::load(&state.data_dir));
-            app.manage(chat::ChatState::load(&state.data_dir));
+            app.manage(gear::Gear::load(&state.current_id(), state.char_dir()));
+            app.manage(chat::ChatState::load(&state.data_dir, state.old_layout()));
             app.manage(state);
             app.manage(OverlayState {
                 user_hidden: AtomicBool::new(false),
@@ -178,8 +183,14 @@ fn main() {
                 }
             }
         })
-        .run(tauri::generate_context!())
-        .expect("POE2 AI 코치를 시작하지 못했어요");
+        .build(tauri::generate_context!())
+        .expect("POE2 AI 코치를 시작하지 못했어요")
+        .run(|app, event| {
+            // The current character's level and last play, held back for up to a minute, are written now (spec 6.3).
+            if let RunEvent::Exit = event {
+                switch::on_exit(app);
+            }
+        });
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {

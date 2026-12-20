@@ -34,7 +34,7 @@ const PATTERNS: &[(&str, Kind, &str)] = &[
     ("any", Kind::Passive, r"^\[INFO Client [0-9]+\] Successfully (?<action>allocated|unallocated|deallocated|refunded) passive skill id: (?<id>[-A-Za-z0-9_+]{1,128}), name: (?<name>[^[:cntrl:]]{1,160})$"),
     ("any", Kind::Area, r#"\] Generating level (?<level>\d+) area "(?<area>[^"]+)""#),
     ("en", Kind::LevelUp, r"\] : (?<char>\S+) \((?<class>[^)]+)\) is now level (?<level>\d+)$"),
-    ("ko", Kind::LevelUp, r"\] : (?<char>\S+) ?\((?<class>[^)]+)\) 님이 (?<level>\d+)레벨이 되었습니다\.$"),
+    ("ko", Kind::LevelUp, r"\] : (?<char>[^\s(]+) ?\((?<class>[^)]+)\) 님이 (?<level>\d+)레벨이 되었습니다\.?$"),
     ("ko", Kind::LevelUp, r"\] : (?<char>\S+) \((?<class>[^)]+)\)의 레벨이 (?<level>\d+)이\(가\) 되었습니다$"),
     ("en", Kind::Death, r"\] : (?<char>\S+) has been slain\.$"),
 ];
@@ -129,13 +129,25 @@ impl LogTail {
     }
 }
 
+/// A character name in the restored window with the class and level of its latest level-up line.
+/// A name that only died in the window has neither.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeenName {
+    pub name: String,
+    pub class: Option<String>,
+    pub level: Option<u8>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Restored {
     pub character: Option<String>,
     pub level: Option<u8>,
     pub area_id: Option<String>,
-    /// Characters named in the window, most recent first.
-    pub characters_seen: Vec<String>,
+    /// Names in the window, most recent first, each with its latest class and level.
+    pub names: Vec<SeenName>,
+    /// Owner of the most recent level-up or death line.
+    pub last_named: Option<String>,
 }
 
 /// Where the player was, from the last `max_bytes` of the log: the latest level-up and area.
@@ -164,23 +176,28 @@ fn replay(start: u64, bytes: &[u8], mut observe: impl FnMut(&str, Option<&LogEve
         let event = parse_line(line);
         observe(line, event.as_ref());
         let Some(event) = event else { continue };
-        let who = match event {
+        let (who, class, level) = match event {
             LogEvent::AreaEntered { area_id, .. } => {
                 r.area_id = Some(area_id);
-                None
+                continue;
             }
-            LogEvent::LevelUp { character, level, .. } => {
+            LogEvent::LevelUp { character, class, level } => {
                 r.character = Some(character.clone());
                 r.level = Some(level);
-                Some(character)
+                (character, Some(class), Some(level))
             }
-            LogEvent::Death { character } => Some(character),
-            LogEvent::Passive { .. } => None,
+            LogEvent::Death { character } => (character, None, None),
+            LogEvent::Passive { .. } => continue,
         };
-        if let Some(who) = who {
-            r.characters_seen.retain(|name| name != &who);
-            r.characters_seen.insert(0, who);
+        r.last_named = Some(who.clone());
+        let mut seen = SeenName { name: who, class, level };
+        if let Some(i) = r.names.iter().position(|n| n.name == seen.name) {
+            let prev = r.names.remove(i);
+            if level.is_none() {
+                seen = prev;
+            }
         }
+        r.names.insert(0, seen);
     }
     r
 }

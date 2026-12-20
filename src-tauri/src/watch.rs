@@ -9,6 +9,7 @@ use coach_core::log::{parse_line, LogEvent, LogTail, RESTORE_BYTES};
 use coach_core::plan::{load_plan, validate, Issue, ResolvedPlan};
 use crate::ai;
 use coach_core::judge::NO_SHORT_ORB;
+use crate::switch::{self, SwitchWhy};
 use coach_core::progress::{nearest_stage, ActKey, AiPart, Card, ItemCard};
 use coach_core::prompts::{death_advice_request, Fit, SwapChoice, NO_ORB};
 use notify::{RecursiveMode, Watcher};
@@ -190,9 +191,11 @@ fn find_log(app: &AppHandle) -> Option<PathBuf> {
     Some(found)
 }
 
-/// Follows the game log: restores where the player is, then turns new lines into cards.
+/// Follows the game log: restores where the player is, then turns new lines into cards. The first restore is the
+/// app's start (spec 6.4): it may switch to the character the log played last, or say which one the app started with.
 pub fn run_log(app: AppHandle) {
     let state = app.state::<AppState>();
+    let mut started = false;
     loop {
         let Some(path) = find_log(&app) else {
             if state.tracking.lock().unwrap().log_path.take().is_some() {
@@ -201,7 +204,11 @@ pub fn run_log(app: AppHandle) {
             std::thread::sleep(LOG_SEARCH_EVERY);
             continue;
         };
-        let mut passives = crate::passives::Tracker::load(&state.data_dir, &path);
+        // One per-log cache, already keyed by log path and character. The initial
+        // migration moves this file together with the first character's history.
+        let cache_dir = if state.old_layout() { state.data_dir.clone() }
+            else { crate::characters::char_dir(&state.data_dir, "c1") };
+        let mut passives = crate::passives::Tracker::load(&cache_dir, &path);
         let Ok((mut tail, restored)) = LogTail::resume(&path, RESTORE_BYTES, |line, event| {
             passives.observe(line, event);
         }) else {
@@ -209,21 +216,31 @@ pub fn run_log(app: AppHandle) {
             std::thread::sleep(LOG_SEARCH_EVERY);
             continue;
         };
-        passives.flush(&state.data_dir);
+        passives.flush(&cache_dir);
         {
-            let character = state.settings.lock().unwrap().character.clone();
             let mut tracking = state.tracking.lock().unwrap();
-            let previous = tracking.progress.character.clone();
-            tracking.start(path.clone(), restored, character.as_deref());
+            tracking.log_path = Some(path.clone());
             tracking.passives = passives;
-            if previous != tracking.progress.character {
-                drop(tracking);
-                crate::gear::reset_reminders(&app);
+        }
+        let start = switch::on_restore(&state, &restored, switch::now());
+        let _ = app.emit("characters-changed", ());
+        emit_progress(&app);
+        if !std::mem::replace(&mut started, true) {
+            match (start.switch_to, start.notice) {
+                (Some(id), _) => {
+                    if let Err(e) = switch::switch_to(&app, &id, SwitchWhy::Startup) {
+                        eprintln!("지난번에 한 캐릭터로 바꾸지 못했어요: {e}");
+                    }
+                }
+                (None, Some(notice)) => { let _ = app.emit("startup-notice", notice); }
+                (None, None) => {}
             }
         }
-        emit_progress(&app);
         loop {
             std::thread::sleep(LOG_POLL_EVERY);
+            if switch::flush_due(&state, switch::now()) {
+                let _ = app.emit("characters-changed", ());
+            }
             if state.settings.lock().unwrap().log_path != path {
                 break; // The player chose another log.
             }
@@ -238,7 +255,7 @@ pub fn run_log(app: AppHandle) {
                 }
             }
             if changed {
-                state.tracking.lock().unwrap().passives.flush(&state.data_dir);
+                state.tracking.lock().unwrap().passives.flush(&cache_dir);
                 emit_progress(&app);
             }
         }
@@ -246,18 +263,18 @@ pub fn run_log(app: AppHandle) {
 }
 
 fn handle_event(app: &AppHandle, event: &LogEvent) {
-    let state = app.state::<AppState>();
-    let plan = state.selected_plan().map(|(_, p)| p);
-    let marks = state.selected_marks();
-    let cards = {
-        let mut t = state.tracking.lock().unwrap();
-        t.observe(event).then(|| t.progress.apply(event, plan.as_deref(), &marks))
-    };
-    if let Some(cards) = cards {
-        for card in &cards {
-            deliver(app, card);
-        }
-        crate::gear::on_log_event(app, event);
+    let line = switch::on_line(&switch::Parts::of(app), event, switch::now(), &crate::gear::game_running);
+    if let Some(switched) = &line.switched {
+        switch::announce(app, switched);
+    }
+    for card in &line.cards {
+        deliver(app, &line.dir, card);
+    }
+    if let Some(nudge) = line.nudge {
+        crate::gear::show_nudge(app, nudge);
+    }
+    if line.roster_changed {
+        let _ = app.emit("characters-changed", ());
     }
     emit_progress(app);
 }
@@ -280,10 +297,15 @@ pub fn toast(app: &AppHandle, card: &Card) {
     let _ = app.notification().builder().title(title).body(body).show();
 }
 
-fn deliver(app: &AppHandle, card: &Card) {
+/// Keeps a card in the character's history of today, where the progress tab and the chat's context read it.
+pub(crate) fn record_card(dir: &Path, card: &Card) -> std::io::Result<()> {
+    store::append_event(dir, &serde_json::json!({ "kind": "card", "card": card }))
+}
+
+/// Shows a card and keeps it in `dir`, the folder of the character the log line was applied to.
+fn deliver(app: &AppHandle, dir: &Path, card: &Card) {
     show_card(app, card);
-    let state = app.state::<AppState>();
-    match store::append_event(&state.data_dir, &serde_json::json!({ "kind": "card", "card": card })) {
+    match record_card(dir, card) {
         Ok(()) => {
             let _ = app.emit("history-changed", ());
         }

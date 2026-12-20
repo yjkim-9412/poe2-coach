@@ -91,7 +91,7 @@ pub fn xml_of(code: &str) -> Result<String, PobError> {
     Ok(xml)
 }
 
-fn read_xml(xml: &str) -> Result<PobBuild, PobError> {
+pub fn read_xml(xml: &str) -> Result<PobBuild, PobError> {
     let doc = roxmltree::Document::parse(xml).map_err(|e| PobError::Xml(e.to_string()))?;
 
     let build = doc

@@ -1,0 +1,1128 @@
+//! Following the character being played (spec 6.3, 6.4): switching from the game log, by hand and at start-up, and
+//! keeping each character's level and last play in `characters.json`. Character names stay on this computer: the
+//! events carry ids only, and nothing here makes a card (cards go into the history and the chat's context).
+
+use crate::characters;
+use crate::commands::{emit_progress, AppState, Slot};
+use crate::gear::{self, Gear, Held};
+use crate::store::DeathMark;
+use coach_core::gear_sync::Nudge;
+use coach_core::log::{LogEvent, Restored};
+use coach_core::progress::{ActKey, Card, Progress};
+use coach_core::roster::{decide, CharacterRecord, Decision, Roster};
+use serde::Serialize;
+use std::path::PathBuf;
+use tauri::{AppHandle, Emitter, Manager};
+
+/// Level and last-played changes reach `characters.json` at most this often (seconds); a switch and the app's exit
+/// write at once.
+const WRITE_EVERY: i64 = 60;
+
+/// Said when a switch is asked for in a run whose move to character folders failed.
+pub const OLD_LAYOUT_SWITCH: &str = "기록을 캐릭터 폴더로 옮기지 못해서 지금은 캐릭터를 바꿀 수 없어요. 앱을 다시 켜 주세요.";
+
+/// Why the app follows another character. Sent with `character-switched`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SwitchWhy {
+    /// A level-up (with its level) or death line of the character.
+    Log { level: Option<u8> },
+    #[allow(dead_code)] // Task 9's `switch_character` command switches by hand.
+    Manual,
+    /// The log's last named line at start-up was this character's.
+    Startup,
+}
+
+/// `character-switched`: ids only, never names. `from` is the character left, for [되돌리기].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Switched {
+    pub id: String,
+    pub from: Option<String>,
+    pub why: SwitchWhy,
+}
+
+/// `startup-notice` (spec 6.4 #5): the app started with `current` and there are `count` characters (not archived).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StartupNotice {
+    pub current: String,
+    pub count: usize,
+}
+
+/// When the roster was last written, and whether it has changed since.
+#[derive(Debug, Default)]
+pub struct RosterWrites {
+    dirty: bool,
+    last: Option<i64>,
+}
+
+impl RosterWrites {
+    /// Whether a write may happen at `now`: none yet, or the last one a minute ago (or later than now: a clock set back).
+    fn due(&self, now: i64) -> bool {
+        self.last.is_none_or(|t| !(t..t + WRITE_EVERY).contains(&now))
+    }
+}
+
+/// The app's states a log line or a switch touches. The chat needs nothing: its conversations are kept by id.
+pub(crate) struct Parts<'a> {
+    pub state: &'a AppState,
+    pub gear: &'a Gear,
+}
+
+impl<'a> Parts<'a> {
+    pub fn of(app: &'a AppHandle) -> Parts<'a> {
+        Parts { state: app.state::<AppState>().inner(), gear: app.state::<Gear>().inner() }
+    }
+}
+
+/// What one log line led to; the caller shows and sends it.
+#[derive(Debug, Default)]
+pub(crate) struct Line {
+    pub cards: Vec<Card>,
+    /// The folder of the character the cards are for, read with its records: the history keeps them there.
+    pub dir: PathBuf,
+    pub nudge: Option<Nudge>,
+    pub switched: Option<Switched>,
+    /// Something the character list shows changed (a seen name, a level, an act), or the roster was written, which
+    /// shows the last plays held back: `characters-changed`. A switch sends its own.
+    pub roster_changed: bool,
+}
+
+/// What a restore of the log's end leads to (spec 6.4).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Start {
+    /// The character to switch to: the log's last named line was another registered one's.
+    pub switch_to: Option<String>,
+    pub notice: Option<StartupNotice>,
+}
+
+pub fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+/// Makes `id` the current character and tells every window.
+pub fn switch_to(app: &AppHandle, id: &str, why: SwitchWhy) -> Result<(), String> {
+    if let Some(switched) = switch(&Parts::of(app), id, why, now())? {
+        announce(app, &switched);
+    }
+    Ok(())
+}
+
+/// The events of a switch. The tabs reload on the events they already follow.
+pub fn announce(app: &AppHandle, switched: &Switched) {
+    crate::guide::close(app);
+    gear::clear_comparison(app);
+    emit_progress(app);
+    let _ = app.emit("character-switched", switched);
+    let _ = app.emit("characters-changed", ());
+    let _ = app.emit("builds-changed", ());
+    let _ = app.emit("history-changed", ());
+    let _ = app.emit("items-changed", ());
+    gear::emit_changed(app);
+}
+
+/// The app is closing: the current character's record is written now.
+pub fn on_exit(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        flush_all(&state, now());
+    }
+}
+
+/// Makes `id` the current character (spec 6.3). The switch gate is held from start to end, so two switches never
+/// interleave; the other locks are taken one at a time:
+/// 1. The new character's `character.json` (selected build, deaths), `state.json` and `gear.json` are read, with no
+///    lock held.
+/// 2. Each pair is put in place in one step: the records with their folder, then the gear with its folder. A writer
+///    running in between still saves data into the folder it came from. The leaving character's `character.json` is
+///    saved from the pair that left.
+/// 3. The roster: the leaving record takes the progress's level and place (rolled back to its last named line when
+///    the log switched), the new one becomes current, and the roster is written now with every change waiting.
+/// 4. The progress follows the new character: the log's live place for a switch from the log or at start-up, the
+///    character's saved act and area for one by hand.
+///
+/// `Ok(None)` when `id` is already current. Refused for an archived or unknown id, and in an old-layout run.
+pub(crate) fn switch(p: &Parts, id: &str, why: SwitchWhy, now: i64) -> Result<Option<Switched>, String> {
+    switch_with(p, id, why, now, &|_| {})
+}
+
+/// A point between the steps of a switch, where tests run what another thread could.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Step {
+    Read,
+    Slot,
+    Gear,
+    Roster,
+}
+
+/// [`switch`], calling `between` after each step with no lock held but the gate.
+pub(crate) fn switch_with(p: &Parts, id: &str, why: SwitchWhy, now: i64, between: &dyn Fn(Step)) -> Result<Option<Switched>, String> {
+    let state = p.state;
+    if state.old_layout() {
+        return Err(OLD_LAYOUT_SWITCH.into());
+    }
+    // Serialize with other switches and with operations that need one character across several stores.
+    let _gate = state.switch_gate.lock().unwrap();
+    {
+        let roster = state.roster.lock().unwrap();
+        let target = roster.characters.iter().find(|c| c.id == id).ok_or("그런 캐릭터가 없어요.")?;
+        if target.archived {
+            return Err("보관한 캐릭터예요. 되살린 뒤에 바꿀 수 있어요.".into());
+        }
+        if roster.current.as_deref() == Some(id) {
+            return Ok(None);
+        }
+    }
+
+    let dir = characters::char_dir(&state.data_dir, id);
+    let (slot, gear) = (Slot::read(id, dir.clone()), Held::read(id, dir));
+    between(Step::Read);
+    let old = state.take_slot(slot);
+    between(Step::Slot);
+    p.gear.take(gear);
+    between(Step::Gear);
+    if let Err(e) = characters::save_character_file(&old.dir, &old.character) {
+        eprintln!("떠나는 캐릭터의 기록을 저장하지 못했어요: {e}");
+    }
+
+    // Read inside the gate: no other switch has changed the progress since.
+    let (level, act, area) = progress_now(state);
+    let (from, new) = {
+        let mut roster = state.roster.lock().unwrap();
+        if let Some(c) = roster.characters.iter_mut().find(|c| c.id == old.id && c.id != id) {
+            leave(c, why, level, act, area);
+        }
+        if let (Some(new), SwitchWhy::Log { level }) = (roster.characters.iter_mut().find(|c| c.id == id), why) {
+            // The line that switched is the new character's: its level and time are known already.
+            if let Some(level) = level {
+                new.level = level;
+            }
+            new.last_played = Some(now);
+        }
+        let from = roster.current.replace(id.to_string());
+        (from, roster.characters.iter().find(|c| c.id == id).cloned().unwrap_or_default())
+    };
+    write_now(state, now);
+    between(Step::Roster);
+
+    {
+        let mut t = state.tracking.lock().unwrap();
+        match why {
+            SwitchWhy::Manual => {
+                // The log's place is the character left's; the new one is where it was saved, or unknown.
+                t.progress.switch_character(new.name, new.level, new.act);
+                t.progress.act = new.act;
+                t.progress.area_id = new.area_id;
+            }
+            SwitchWhy::Log { .. } | SwitchWhy::Startup => t.progress.switch_character(new.name, new.level, None),
+        }
+    }
+    Ok(Some(Switched { id: id.to_string(), from, why }))
+}
+
+/// What the leaving character's record keeps of the progress.
+fn leave(old: &mut CharacterRecord, why: SwitchWhy, level: u8, act: Option<ActKey>, area: Option<String>) {
+    match why {
+        SwitchWhy::Log { .. } => {
+            if level > 0 {
+                old.level = level;
+            }
+            // The area lines since its last named line may be the new character's: they carry no name (spec 6.3).
+            if old.named_act.is_some() || old.named_area_id.is_some() {
+                old.act = old.named_act;
+                old.area_id = old.named_area_id.clone();
+            }
+        }
+        SwitchWhy::Manual => keep(old, level, act, area),
+        // The progress came from a log the new character wrote while the app was off: nothing in it is the old one's.
+        SwitchWhy::Startup => {}
+    }
+}
+
+/// One log line (spec 6.3): applied to the current character, switching first when it is another registered one's;
+/// only a level and last-played time for a character not switched to; a new name noted (and, while the current
+/// character has no name, also applied as before characters, spec 6.4 #6); a hidden name ignored. A card, a death
+/// mark and a gear reminder come only from lines the progress takes, never from a party member's once the character
+/// is known.
+pub(crate) fn on_line(p: &Parts, event: &LogEvent, now: i64, game_running: &dyn Fn() -> bool) -> Line {
+    let state = p.state;
+    let mut line = Line::default();
+    let decision = if state.old_layout() { old_layout_decision(state, event) } else { decide(&state.roster.lock().unwrap(), event) };
+    match decision {
+        Decision::Apply => {}
+        // The current character has no name yet: the app follows the log as before, and lists the name (spec 6.4 #6).
+        Decision::ApplyAndNote => line.roster_changed = note_seen(state, event, now),
+        Decision::SwitchTo(id) => match switch(p, &id, SwitchWhy::Log { level: level_of(event) }, now) {
+            Ok(switched) => line.switched = switched,
+            Err(e) => {
+                eprintln!("캐릭터를 바꾸지 못했어요: {e}");
+                line.roster_changed = update_only(state, &id, event, now);
+                return line;
+            }
+        },
+        Decision::UpdateOnly(id) => {
+            line.roster_changed = update_only(state, &id, event, now);
+            return line;
+        }
+        Decision::Seen => {
+            line.roster_changed = note_seen(state, event, now);
+            return line;
+        }
+        Decision::Ignore => return line,
+    }
+    apply(p, event, now, game_running, line)
+}
+
+fn level_of(event: &LogEvent) -> Option<u8> {
+    match event {
+        LogEvent::LevelUp { level, .. } => Some(*level),
+        _ => None,
+    }
+}
+
+fn name_of(event: &LogEvent) -> Option<&str> {
+    match event {
+        LogEvent::LevelUp { character, .. } | LogEvent::Death { character } => Some(character),
+        LogEvent::AreaEntered { .. } | LogEvent::Passive { .. } => None,
+    }
+}
+
+/// An old-layout run has no roster to decide by: the progress follows its own character (the settings' one, or the
+/// first to level up) and other names are only seen, in memory.
+fn old_layout_decision(state: &AppState, event: &LogEvent) -> Decision {
+    let name = match event {
+        LogEvent::AreaEntered { .. } | LogEvent::Passive { .. } => return Decision::Apply,
+        LogEvent::LevelUp { character, .. } | LogEvent::Death { character } => character,
+    };
+    let followed = state.tracking.lock().unwrap().progress.character.clone();
+    if followed.is_none_or(|f| &f == name) {
+        Decision::Apply
+    } else {
+        Decision::Seen
+    }
+}
+
+/// Another character's level and last play. Whether the character list shows something new: the level, or the last
+/// plays once written.
+fn update_only(state: &AppState, id: &str, event: &LogEvent, now: i64) -> bool {
+    let shown = {
+        let mut roster = state.roster.lock().unwrap();
+        roster.characters.iter_mut().find(|c| c.id == id).is_some_and(|c| {
+            let before = c.level;
+            if let Some(level) = level_of(event) {
+                c.level = level;
+            }
+            c.last_played = Some(now);
+            c.level != before
+        })
+    };
+    let written = touched(state, now);
+    shown || written
+}
+
+/// An unregistered name for '로그에서 본 이름'. Whether the list shows something new: the name, its class or level, or
+/// the last plays once written.
+fn note_seen(state: &AppState, event: &LogEvent, now: i64) -> bool {
+    let listed = |roster: &Roster| roster.seen.iter().map(|s| (s.name.clone(), s.class.clone(), s.level)).collect::<Vec<_>>();
+    let shown = {
+        let mut roster = state.roster.lock().unwrap();
+        let before = listed(&roster);
+        match event {
+            LogEvent::LevelUp { character, class, level } => roster.note_seen(character, Some(class), Some(*level), now),
+            LogEvent::Death { character } => roster.note_seen(character, None, None, now),
+            LogEvent::AreaEntered { .. } | LogEvent::Passive { .. } => {}
+        }
+        listed(&roster) != before
+    };
+    let written = touched(state, now);
+    shown || written
+}
+
+/// Feeds a line of the current character into the progress, and keeps its record, deaths and gear reminder. A named
+/// line the progress does not take (another name once an unnamed character's log name is known) leaves no death
+/// mark and no reminder.
+fn apply(p: &Parts, event: &LogEvent, now: i64, game_running: &dyn Fn() -> bool, mut line: Line) -> Line {
+    let state = p.state;
+    // The character in place, its build and checks, read together.
+    let _gate = state.switch_gate.lock().unwrap();
+    let marks = state.selected_marks();
+    let (id, build) = {
+        let slot = state.slot.lock().unwrap();
+        let build = slot.character.selected_build.clone();
+        line.dir = slot.dir.clone();
+        (slot.id.clone(), build)
+    };
+    let plan = build.and_then(|b| state.plan_of(b)).map(|(_, plan)| plan);
+    let (cards, level, act, area, taken) = {
+        let mut t = state.tracking.lock().unwrap();
+        // As the progress decides it: a named line is its character's, or anyone's until a character is known.
+        let taken = name_of(event).is_none_or(|n| t.progress.character.as_deref().is_none_or(|c| c == n));
+        let cards = t.progress.apply(event, plan.as_deref(), &marks);
+        (cards, t.progress.level, t.progress.act, t.progress.area_id.clone(), taken)
+    };
+    let named = name_of(event).is_some();
+    let shown = {
+        let mut roster = state.roster.lock().unwrap();
+        roster.characters.iter_mut().find(|c| c.id == id).map(|c| {
+            let before = (c.level, c.act);
+            keep(c, level, act, area.clone());
+            c.last_played = Some(now);
+            if named && taken {
+                c.named_act = act;
+                c.named_area_id = area;
+            }
+            (c.level, c.act) != before
+        })
+    };
+    if let Some(shown) = shown {
+        let written = touched(state, now);
+        line.roster_changed |= shown || written;
+    }
+    if !taken {
+        return line;
+    }
+    if let LogEvent::Death { .. } = event {
+        // Saved with the records it goes into, in their folder; not at all if a switch put another character in place.
+        let mut slot = state.slot.lock().unwrap();
+        if slot.id == id {
+            let mut file = slot.character.clone();
+            file.add_death(DeathMark { level, at: now });
+            match characters::save_character_file(&slot.dir, &file) {
+                Ok(()) => slot.character = file,
+                Err(e) => eprintln!("죽은 기록을 저장하지 못했어요: {e}"),
+            }
+        }
+    }
+    line.nudge = gear::nudge_for(p.gear, &id, event, level, now, game_running);
+    line.cards = cards;
+    line
+}
+
+/// At each restore of the log's end (spec 6.4): registered characters take the log's higher levels, unregistered
+/// names are noted, and the progress starts from the current character's record at the log's place. Says whether to
+/// switch to the character of the log's last named line, else whether to show the start-up line.
+pub(crate) fn on_restore(state: &AppState, restored: &Restored, now: i64) -> Start {
+    if state.old_layout() {
+        let followed = state.settings.lock().unwrap().character.clone();
+        state.tracking.lock().unwrap().progress = Progress::from_restored(restored, followed.as_deref());
+        return Start::default();
+    }
+    let (name, level, follow_log, start) = {
+        let mut roster = state.roster.lock().unwrap();
+        // Oldest first, so the latest name ends last in `seen`.
+        for seen in restored.names.iter().rev() {
+            match roster.characters.iter_mut().find(|c| c.name.as_deref() == Some(seen.name.as_str())) {
+                Some(c) => {
+                    if let Some(level) = seen.level.filter(|l| *l > c.level) {
+                        c.level = level;
+                    }
+                }
+                None => roster.note_seen(&seen.name, seen.class.as_deref(), seen.level, now),
+            }
+        }
+        let (name, level) = current_mut(&mut roster).map(|c| (c.name.clone(), c.level)).unwrap_or_default();
+        // An unnamed character follows the log's last character, as before characters (spec 6.4 #6), unless that
+        // one is registered or hidden.
+        let follow_log = name.is_none()
+            && restored.character.as_deref().is_none_or(|n| roster.by_name(n).is_none() && !roster.hidden.iter().any(|h| h == n));
+        let current = roster.current.clone();
+        let last = restored.last_named.as_deref().and_then(|n| roster.by_name(n));
+        let switch_to = last
+            .filter(|c| roster.auto_switch && !c.archived && current.as_deref() != Some(c.id.as_str()))
+            .map(|c| c.id.clone());
+        let count = roster.characters.iter().filter(|c| !c.archived).count();
+        let notice = match (&switch_to, current) {
+            (None, Some(current)) if count >= 2 => Some(StartupNotice { current, count }),
+            _ => None,
+        };
+        (name, level, follow_log, Start { switch_to, notice })
+    };
+    let mut progress = Progress::from_restored(restored, None);
+    if !follow_log {
+        progress.switch_character(name, level, None);
+    } else if progress.level == 0 {
+        progress.level = level;
+    }
+    state.tracking.lock().unwrap().progress = progress;
+    touched(state, now);
+    start
+}
+
+fn progress_now(state: &AppState) -> (u8, Option<ActKey>, Option<String>) {
+    let t = state.tracking.lock().unwrap();
+    (t.progress.level, t.progress.act, t.progress.area_id.clone())
+}
+
+fn current_mut(roster: &mut Roster) -> Option<&mut CharacterRecord> {
+    let id = roster.current.clone()?;
+    roster.characters.iter_mut().find(|c| c.id == id)
+}
+
+/// What the progress knows into a record: a known level, and the act and area once known.
+fn keep(c: &mut CharacterRecord, level: u8, act: Option<ActKey>, area: Option<String>) {
+    if level > 0 {
+        c.level = level;
+    }
+    if act.is_some() {
+        c.act = act;
+    }
+    if area.is_some() {
+        c.area_id = area;
+    }
+}
+
+/// The roster changed: written now when the last write is a minute old, else later. Whether it was written now.
+fn touched(state: &AppState, now: i64) -> bool {
+    let due = {
+        let mut writes = state.roster_writes.lock().unwrap();
+        writes.dirty = true;
+        writes.due(now)
+    };
+    due && write_now(state, now)
+}
+
+/// Writes the roster with every change waiting for the minute. A failed write waits for the next minute. Whether it
+/// was written (a read-only roster counts: it is as written as it can be).
+fn write_now(state: &AppState, now: i64) -> bool {
+    {
+        let mut writes = state.roster_writes.lock().unwrap();
+        writes.dirty = false;
+        writes.last = Some(now);
+    }
+    match state.save_roster() {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("{e}");
+            state.roster_writes.lock().unwrap().dirty = true;
+            false
+        }
+    }
+}
+
+/// Writes waiting changes once their minute is up; called as the log is read. Whether it wrote: the last plays held
+/// back are then shown (`characters-changed`).
+pub(crate) fn flush_due(state: &AppState, now: i64) -> bool {
+    let due = {
+        let writes = state.roster_writes.lock().unwrap();
+        writes.dirty && writes.due(now)
+    };
+    due && write_now(state, now)
+}
+
+/// The app's exit: the current character's record takes the progress (a level set by hand too) and is written now.
+pub(crate) fn flush_all(state: &AppState, now: i64) {
+    let (level, act, area) = progress_now(state);
+    if let Some(c) = current_mut(&mut state.roster.lock().unwrap()) {
+        keep(c, level, act, area);
+    }
+    write_now(state, now);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::{ChatAnswer, Provider};
+    use crate::chat::ChatState;
+    use crate::characters::{self, char_dir, Records};
+    use crate::store::{self, CharacterFile};
+    use coach_core::gear::{GearSnapshot, GearStore, SyncSource};
+    use coach_core::gear_sync::NudgeWhy;
+    use coach_core::log::SeenName;
+    use coach_core::progress::{ActKey, Marks};
+    use coach_core::prompts::chat_request;
+    use coach_core::roster::{CharacterRecord, Roster};
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+
+    const A: &str = "번개몽크";
+    const B: &str = "얼음워리어";
+
+    /// An app with registered characters `c1`, `c2`… in a temporary data folder; `c1` is current and the progress
+    /// is at its level.
+    struct World {
+        _dir: tempfile::TempDir,
+        data: PathBuf,
+        state: AppState,
+        gear: Gear,
+        chat: ChatState,
+    }
+
+    impl World {
+        fn new(characters: &[(&str, u8)]) -> World {
+            World::build(characters, |_| {})
+        }
+
+        /// `files` writes into the data folder before the app reads it.
+        fn build(characters: &[(&str, u8)], files: impl FnOnce(&Path)) -> World {
+            let dir = tempfile::tempdir().unwrap();
+            let data = dir.path().to_path_buf();
+            let mut roster = Roster::default();
+            for (i, (name, level)) in characters.iter().enumerate() {
+                let id = format!("c{}", i + 1);
+                std::fs::create_dir_all(char_dir(&data, &id)).unwrap();
+                roster.characters.push(CharacterRecord { id, name: Some(name.to_string()), level: *level, ..CharacterRecord::default() });
+            }
+            roster.current = Some("c1".into());
+            characters::save_roster(&data, &roster).unwrap();
+            files(&data);
+            let state = AppState::new(data.clone(), None, Records::Characters { roster, read_only: false });
+            let restored = Restored { character: Some(characters[0].0.into()), level: Some(characters[0].1), ..Restored::default() };
+            state.tracking.lock().unwrap().progress = Progress::from_restored(&restored, None);
+            let gear = Gear::load(&state.current_id(), state.char_dir());
+            let chat = ChatState::load(&data, false);
+            World { _dir: dir, data, state, gear, chat }
+        }
+
+        fn parts(&self) -> Parts<'_> {
+            Parts { state: &self.state, gear: &self.gear }
+        }
+
+        fn line(&self, event: LogEvent, now: i64) -> Line {
+            on_line(&self.parts(), &event, now, &|| true)
+        }
+
+        fn progress(&self) -> Progress {
+            self.state.tracking.lock().unwrap().progress.clone()
+        }
+
+        fn record(&self, id: &str) -> CharacterRecord {
+            self.state.roster.lock().unwrap().characters.iter().find(|c| c.id == id).unwrap().clone()
+        }
+
+        fn disk(&self) -> Roster {
+            characters::load_roster(&self.data).expect("characters.json")
+        }
+
+        fn disk_record(&self, id: &str) -> CharacterRecord {
+            self.disk().characters.into_iter().find(|c| c.id == id).unwrap()
+        }
+
+        fn selected_build(&self) -> Option<String> {
+            self.state.slot.lock().unwrap().character.selected_build.clone()
+        }
+    }
+
+    fn level_up(name: &str, level: u8) -> LogEvent {
+        LogEvent::LevelUp { character: name.into(), class: "몽크".into(), level }
+    }
+
+    fn death(name: &str) -> LogEvent {
+        LogEvent::Death { character: name.into() }
+    }
+
+    fn area(id: &str) -> LogEvent {
+        LogEvent::AreaEntered { level: 1, area_id: id.into() }
+    }
+
+    fn done(marks: &Marks) -> Vec<String> {
+        let mut ids: Vec<String> = marks.targets_done.iter().cloned().collect();
+        ids.sort();
+        ids
+    }
+
+    fn saved_done(data: &Path, id: &str, build: &str) -> Vec<String> {
+        done(store::load_state(&char_dir(data, id)).marks.get(build).expect("the build's marks"))
+    }
+
+    /// `c1` picked `a.json` with node `n-a` checked and watches `a.xml`; `c2` the same with `b`.
+    fn two_builds(data: &Path) {
+        for (id, build, node, xml) in [("c1", "a.json", "n-a", "a.xml"), ("c2", "b.json", "n-b", "b.xml")] {
+            let dir = char_dir(data, id);
+            characters::save_character_file(&dir, &CharacterFile { selected_build: Some(build.into()), ..CharacterFile::default() }).unwrap();
+            let mut marks = Marks::default();
+            marks.targets_done.insert(node.into());
+            store::save_state(&dir, &store::State { marks: HashMap::from([(build.to_string(), marks)]), ..Default::default() }).unwrap();
+            let mut gear = GearStore::default();
+            gear.settings.watch_path = Some(xml.into());
+            gear.save(&dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn same_plan_switch_restores_only_that_characters_synced_gems_and_gear() {
+        let w = World::build(&[(A, 20), (B, 30)], |data| {
+            for id in ["c1", "c2"] {
+                let file = CharacterFile { selected_build: Some("shared.json".into()), ..Default::default() };
+                characters::save_character_file(&char_dir(data, id), &file).unwrap();
+            }
+        });
+        let plans = w.data.join("builds");
+        std::fs::create_dir(&plans).unwrap();
+        std::fs::write(plans.join("shared.json"), coach_core::agents::EXAMPLE_PLAN).unwrap();
+        w.state.builds.lock().unwrap().scan(&plans, coach_core::gamedata::GameData::bundled());
+        w.state.tracking.lock().unwrap().log_path = Some(w.data.join("Client.txt"));
+
+        let sync = |skill: &str, now| {
+            let xml = include_str!("../../crates/coach-core/tests/fixtures/pob/gear-monk.xml")
+                .replace("</PathOfBuilding2>", &format!(
+                    r#"<Skills><Skill><Gem nameSpec="{skill}"/><Gem nameSpec="Concentrated Area"/></Skill></Skills></PathOfBuilding2>"#
+                ));
+            let (outcome, _) = gear::sync_store(&w.state, &w.gear, SyncSource::Code, Ok(xml), now, false);
+            assert!(outcome.is_some());
+            let status = w.state.marks_view().gem_sync;
+            assert_eq!((status.skills, status.links, status.warning), (1, 1, None));
+        };
+        sync("Lightning Rod", 1000);
+        let a = w.state.selected_marks();
+        assert_eq!(a.gems_done.len(), 1);
+        assert!(w.gear.store_now().current.is_some());
+        switch(&w.parts(), "c2", SwitchWhy::Manual, 1001).unwrap();
+        assert!(w.gear.store_now().current.is_none());
+        assert_eq!(w.state.marks_view().gem_sync.skills, 0);
+        assert!(w.state.selected_marks().gems_done.is_empty());
+        sync("Freezing Salvo", 1002);
+        let b = w.state.selected_marks();
+        assert_ne!(a.gems_done, b.gems_done);
+        for (id, when, marks) in [("c1", 1000, a), ("c2", 1002, b)] {
+            switch(&w.parts(), id, SwitchWhy::Manual, 1003).unwrap();
+            assert_eq!(w.gear.store_now().current.unwrap().synced_at, when);
+            let restored = w.state.selected_marks();
+            assert_eq!(restored.gems_done, marks.gems_done);
+            assert_eq!(restored.supports_done, marks.supports_done);
+        }
+    }
+
+    #[test]
+    fn session_history_survives_migration_and_a_reply_arriving_after_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        ChatState::load(dir.path(), true).remember("c1", "옛 질문", &answer("옛 답"));
+        let records = characters::prepare(dir.path());
+        let state = AppState::new(dir.path().to_owned(), None, records);
+        let chat = ChatState::load(dir.path(), state.old_layout());
+        assert_eq!(texts(&chat, &state.current_id()), ["옛 질문", "옛 답"]);
+
+        let w = World::new(&[(A, 20), (B, 30)]);
+        let id = w.state.current_id();
+        switch(&w.parts(), "c2", SwitchWhy::Manual, 1100).unwrap();
+        w.chat.remember(&id, "질문 A", &answer("답 A"));
+        w.chat.remember(&w.state.current_id(), "질문 B", &answer("답 B"));
+        let reopened = ChatState::load(&w.data, false);
+        assert_eq!(texts(&reopened, "c1"), ["질문 A", "답 A"]);
+        assert_eq!(texts(&reopened, "c2"), ["질문 B", "답 B"]);
+    }
+
+    #[test]
+    fn log_switch_saves_the_old_character_then_loads_the_new_one() {
+        let w = World::build(&[(A, 20), (B, 30)], two_builds);
+        w.line(death(A), 1000);
+        let line = w.line(level_up(B, 31), 1010);
+        let switched = line.switched.expect("B's level-up switches to B");
+        assert_eq!(switched, Switched { id: "c2".into(), from: Some("c1".into()), why: SwitchWhy::Log { level: Some(31) } });
+        assert_eq!(w.state.char_dir(), char_dir(&w.data, "c2"));
+        assert_eq!(w.selected_build().as_deref(), Some("b.json"));
+        assert_eq!(done(&w.state.selected_marks()), ["n-b"]);
+        assert_eq!(w.gear.store_now().settings.watch_path.as_deref(), Some("b.xml"));
+        assert!(w.state.slot.lock().unwrap().character.deaths.is_empty(), "A's death is not B's");
+        // A's records were saved in A's folder and stay A's.
+        let a_file = characters::load_character_file(&char_dir(&w.data, "c1"));
+        assert_eq!(a_file.selected_build.as_deref(), Some("a.json"));
+        assert_eq!(a_file.deaths.len(), 1);
+        // A check made now is B's.
+        crate::commands::mark(&w.state, |m| {
+            m.targets_done.insert("n-b2".into());
+        })
+        .unwrap();
+        assert_eq!(saved_done(&w.data, "c2", "b.json"), ["n-b", "n-b2"]);
+        assert_eq!(saved_done(&w.data, "c1", "a.json"), ["n-a"]);
+        assert!(!store::load_state(&char_dir(&w.data, "c1")).marks.contains_key("b.json"));
+        // A's line brings A's build, checks and gear back.
+        let back = w.line(level_up(A, 21), 1020).switched.expect("A's level-up switches back");
+        assert_eq!(back.from.as_deref(), Some("c2"));
+        assert_eq!(w.selected_build().as_deref(), Some("a.json"));
+        assert_eq!(done(&w.state.selected_marks()), ["n-a"]);
+        assert_eq!(w.gear.store_now().settings.watch_path.as_deref(), Some("a.xml"));
+        assert_eq!(w.state.slot.lock().unwrap().character.deaths.len(), 1);
+    }
+
+    fn keys(state: &store::State) -> Vec<String> {
+        let mut keys: Vec<String> = state.marks.keys().cloned().collect();
+        keys.sort();
+        keys
+    }
+
+    /// A check made while a switch is part-way (another thread, a page) is saved with the records it was made on, into
+    /// their own folder: each folder keeps only its build's checks, and the new character's checks in memory are the
+    /// ones on disk.
+    #[test]
+    fn a_mark_during_a_switch_lands_in_the_folder_of_the_data_it_came_from() {
+        let w = World::build(&[(A, 20), (B, 30)], two_builds);
+        let between = |step: Step| {
+            crate::commands::mark(&w.state, |m| {
+                m.targets_done.insert(format!("n-{step:?}"));
+            })
+            .unwrap();
+        };
+        switch_with(&w.parts(), "c2", SwitchWhy::Log { level: Some(31) }, 1000, &between).unwrap();
+        let a = store::load_state(&char_dir(&w.data, "c1"));
+        let b = store::load_state(&char_dir(&w.data, "c2"));
+        assert_eq!((keys(&a), keys(&b)), (vec!["a.json".to_string()], vec!["b.json".to_string()]));
+        assert_eq!(done(&w.state.selected_marks()), done(&b.marks["b.json"]), "B's checks in memory are B's file");
+        let mut all = [done(&a.marks["a.json"]), done(&b.marks["b.json"])].concat();
+        all.sort();
+        assert_eq!(all, ["n-Gear", "n-Read", "n-Roster", "n-Slot", "n-a", "n-b"], "every check kept once");
+    }
+
+    /// A gear sync (the watched file, or the button) while a switch is part-way saves the gear it changed into that
+    /// gear's own folder: each `gear.json` keeps its own watched file.
+    #[test]
+    fn a_gear_sync_during_a_switch_never_writes_into_the_other_folder() {
+        let w = World::build(&[(A, 20), (B, 30)], two_builds);
+        let between = |_: Step| {
+            gear::sync_store(&w.state, &w.gear, SyncSource::File, Err(coach_core::gear::GearError::NoFile), 1000, false);
+        };
+        switch_with(&w.parts(), "c2", SwitchWhy::Log { level: Some(31) }, 1000, &between).unwrap();
+        let watched = |id: &str| GearStore::load(&char_dir(&w.data, id)).settings.watch_path;
+        assert_eq!((watched("c1").as_deref(), watched("c2").as_deref()), (Some("a.xml"), Some("b.xml")));
+        assert_eq!(w.gear.store_now().settings.watch_path.as_deref(), Some("b.xml"));
+    }
+
+    /// Two switches never interleave (the gate is held from a switch's start to its end), so back-to-back switches
+    /// leave each record and each folder its own.
+    #[test]
+    fn switches_are_serialized_and_back_to_back_switches_keep_both_records() {
+        let w = World::build(&[(A, 20), (B, 30)], two_builds);
+        w.line(area("G2_1"), 990);
+        let gate_held = std::cell::Cell::new(true);
+        let between = |_: Step| gate_held.set(gate_held.get() && w.state.switch_gate.try_lock().is_err());
+        switch_with(&w.parts(), "c2", SwitchWhy::Log { level: Some(31) }, 1000, &between).unwrap();
+        w.line(area("G3_1"), 1001);
+        switch_with(&w.parts(), "c1", SwitchWhy::Log { level: Some(21) }, 1002, &between).unwrap();
+        assert!(gate_held.get(), "a switch holds the gate from its start to its end");
+        let record = |r: &CharacterRecord| (r.level, r.act, r.last_played);
+        for roster in [w.state.roster.lock().unwrap().clone(), w.disk()] {
+            assert_eq!(roster.current.as_deref(), Some("c1"));
+            assert_eq!(record(&roster.characters[0]), (21, Some(ActKey::Act(2)), Some(1002)));
+            assert_eq!(record(&roster.characters[1]), (31, Some(ActKey::Act(3)), Some(1001)));
+        }
+        // Back and forth from two threads at once: the pairs in memory and the folders stay each character's own.
+        std::thread::scope(|s| {
+            for id in ["c2", "c1"] {
+                let (state, gear) = (&w.state, &w.gear);
+                s.spawn(move || {
+                    for t in 0..25 {
+                        let _ = switch(&Parts { state, gear }, id, SwitchWhy::Manual, 2000 + t);
+                    }
+                });
+            }
+        });
+        let current = w.state.current_id();
+        assert_eq!(w.state.roster.lock().unwrap().current.as_deref(), Some(current.as_str()));
+        assert_eq!(w.state.char_dir(), char_dir(&w.data, &current));
+        let (build, xml) = if current == "c1" { ("a.json", "a.xml") } else { ("b.json", "b.xml") };
+        assert_eq!(w.selected_build().as_deref(), Some(build));
+        assert_eq!(w.gear.store_now().settings.watch_path.as_deref(), Some(xml));
+        for (id, build, xml) in [("c1", "a.json", "a.xml"), ("c2", "b.json", "b.xml")] {
+            let dir = char_dir(&w.data, id);
+            assert_eq!(characters::load_character_file(&dir).selected_build.as_deref(), Some(build));
+            assert_eq!(keys(&store::load_state(&dir)), [build]);
+            assert_eq!(GearStore::load(&dir).settings.watch_path.as_deref(), Some(xml));
+        }
+    }
+
+    const BODY: &str = "Item Class: Body Armours
+Rarity: Rare
+Gale Shell
+Waxed Jacket
+--------
+Item Level: 20
+--------
+{ Prefix Modifier \"Healthy\" (Tier: 8) — Life }
++25(20-29) to maximum Life
+";
+
+    /// An F2 (or gear review) answer that comes after a switch is kept where the question was asked from: A's folder,
+    /// with A's build. B's records are untouched. The chat's context names the character it was read for.
+    #[test]
+    fn an_answer_after_a_switch_is_kept_in_the_folder_it_was_asked_from() {
+        let w = World::build(&[(A, 20), (B, 30)], two_builds);
+        let asked = w.state.origin();
+        let (chat_id, _, _) = crate::chat::context(&w.state);
+        assert_eq!((asked.id.as_str(), chat_id.as_str()), ("c1", "c1"));
+        switch(&w.parts(), "c2", SwitchWhy::Manual, 1000).unwrap();
+        let (plan, report) = coach_core::plan::check(coach_core::agents::EXAMPLE_PLAN, coach_core::gamedata::GameData::bundled());
+        let plan = plan.unwrap_or_else(|| panic!("{report}"));
+        let crate::hotkeys::Prepared::Ready(eval) = crate::hotkeys::prepare(BODY, Some(&plan), 10, true) else { panic!("a card") };
+        crate::hotkeys::keep_eval(&asked, &eval.card, "Claude", Some("k"), None).unwrap();
+        let items = |id: &str| store::list_item_evals(&char_dir(&w.data, id), 10);
+        let a = items("c1");
+        assert_eq!((a.len(), a[0]["key"].as_str(), a[0]["build"].as_str()), (1, Some("k"), Some("a.json")));
+        assert!(items("c2").is_empty(), "B's items.jsonl is untouched");
+    }
+
+    #[test]
+    fn log_switch_rolls_back_the_old_characters_area_to_its_last_named_line() {
+        let w = World::new(&[(A, 20), (B, 30)]);
+        w.line(area("G2_1"), 1000);
+        w.line(level_up(A, 21), 1001);
+        // B logged in: area lines carry no name, so the app still counts them for A.
+        w.line(area("G3_1"), 1002);
+        w.line(area("G3_2"), 1003);
+        assert_eq!(w.record("c1").area_id.as_deref(), Some("G3_2"));
+        w.line(level_up(B, 31), 1004);
+        for a in [w.record("c1"), w.disk_record("c1")] {
+            assert_eq!((a.act, a.area_id.as_deref(), a.level), (Some(ActKey::Act(2)), Some("G2_1"), 21));
+        }
+        // B goes on where the log is.
+        let p = w.progress();
+        assert_eq!((p.character.as_deref(), p.level, p.area_id.as_deref(), p.act), (Some(B), 31, Some("G3_2"), Some(ActKey::Act(3))));
+        let b = w.record("c2");
+        assert_eq!((b.named_act, b.named_area_id.as_deref()), (Some(ActKey::Act(3)), Some("G3_2")));
+    }
+
+    #[test]
+    fn rapid_switches_keep_both_levels_and_last_played() {
+        let w = World::new(&[(A, 10), (B, 5)]);
+        w.line(level_up(A, 11), 1000);
+        w.line(level_up(B, 6), 1010); // A → B
+        w.line(level_up(B, 7), 1015);
+        assert_eq!(w.disk_record("c2").level, 6, "B's own line waits for the minute");
+        w.line(level_up(A, 12), 1020); // B → A within the minute: B's waiting write happens now
+        let disk = w.disk();
+        let rec = |id: &str| disk.characters.iter().find(|c| c.id == id).unwrap().clone();
+        assert_eq!(disk.current.as_deref(), Some("c1"));
+        assert_eq!((rec("c2").level, rec("c2").last_played), (7, Some(1015)));
+        assert_eq!((rec("c1").level, rec("c1").last_played), (12, Some(1020)));
+        // A's next line waits again: written a minute after the last write, or when the app closes.
+        w.line(level_up(A, 13), 1030);
+        flush_due(&w.state, 1079);
+        assert_eq!(w.disk_record("c1").level, 12);
+        flush_due(&w.state, 1080);
+        assert_eq!((w.disk_record("c1").level, w.disk_record("c1").last_played), (13, Some(1030)));
+        w.line(level_up(A, 14), 1090);
+        flush_all(&w.state, 1091);
+        assert_eq!(w.disk_record("c1").level, 14);
+        assert_eq!(w.disk_record("c2").level, 7);
+    }
+
+    #[test]
+    fn party_member_level_up_does_not_nudge_gear() {
+        let w = World::new(&[(A, 12)]);
+        w.gear.set_store(synced_at_level(10));
+        let friend = w.line(level_up("TestChar", 40), 5000);
+        assert!(friend.nudge.is_none(), "{:?}", friend.nudge);
+        assert_eq!(w.progress().level, 12);
+        assert_eq!(w.progress().character.as_deref(), Some(A));
+        assert!(w.state.roster.lock().unwrap().seen.iter().any(|s| s.name == "TestChar" && s.level == 40));
+        // The character's own level-up still counts: 5 levels since the sync at 10.
+        let mine = w.line(level_up(A, 15), 5001);
+        assert!(matches!(mine.nudge, Some(Nudge { why: NudgeWhy::Level { gained: 5 }, .. })), "{:?}", mine.nudge);
+    }
+
+    /// Gear synced at t=1000 at `level`.
+    fn synced_at_level(level: u8) -> GearStore {
+        let snapshot = GearSnapshot {
+            source: SyncSource::Code,
+            synced_at: 1000,
+            level: Some(level),
+            items: Default::default(),
+            flasks: Vec::new(),
+            charms: Vec::new(),
+            pob: None,
+        };
+        GearStore { current: Some(snapshot), ..GearStore::default() }
+    }
+
+    /// Spec 6.4 #6: until a name is registered, the unnamed first character follows the log as the app did before
+    /// characters, and the names are listed for registering.
+    #[test]
+    fn unnamed_first_character_follows_the_log_and_notes_the_name() {
+        let w = World::new(&[(A, 1)]);
+        {
+            let mut roster = w.state.roster.lock().unwrap();
+            roster.characters[0].name = None;
+            roster.hidden.push("HiddenChar".into());
+        }
+        let start = on_restore(&w.state, &restored("TestChar", 12, "G1_4", &[("TestChar", 12)], "TestChar"), 1000);
+        assert_eq!(start, Start::default());
+        let p = w.progress();
+        assert_eq!((p.character.as_deref(), p.level), (Some("TestChar"), 12), "the log's character, as before");
+        w.gear.set_store(synced_at_level(5));
+        let line = w.line(level_up("TestChar", 13), 2000);
+        assert!(!line.cards.is_empty(), "the level-up card");
+        assert!(matches!(line.nudge, Some(Nudge { why: NudgeWhy::Level { gained: 8 }, .. })), "{:?}", line.nudge);
+        assert!(line.roster_changed);
+        assert_eq!(w.progress().level, 13);
+        let c1 = w.record("c1");
+        assert_eq!((c1.name, c1.level), (None, 13), "the records still go to c1, which keeps no name until registered");
+        let seen = |name: &str| w.state.roster.lock().unwrap().seen.iter().find(|s| s.name == name).map(|s| s.level);
+        assert_eq!(seen("TestChar"), Some(13), "listed in '로그에서 본 이름'");
+        w.line(death("TestChar"), 2001);
+        assert_eq!(w.state.slot.lock().unwrap().character.deaths.len(), 1);
+        // Hidden names stay ignored.
+        w.line(level_up("HiddenChar", 40), 2002);
+        assert_eq!((w.progress().level, seen("HiddenChar")), (13, None));
+        // Another name once the log's character is known: listed, but the progress keeps following TestChar, so it
+        // makes no reminder and no death mark.
+        let friend = w.line(level_up("Friend", 50), 2003);
+        assert!(friend.nudge.is_none(), "{:?}", friend.nudge);
+        w.line(death("Friend"), 2004);
+        assert_eq!((w.progress().level, seen("Friend")), (13, Some(50)));
+        assert_eq!(w.state.slot.lock().unwrap().character.deaths.len(), 1);
+    }
+
+    /// `characters-changed` is sent for what the character list shows; a last play only once it is written.
+    #[test]
+    fn characters_changed_only_when_the_list_shows_something_new() {
+        let w = World::new(&[(A, 10), (B, 20)]);
+        w.state.roster.lock().unwrap().auto_switch = false;
+        let shown = |event: LogEvent, now: i64| w.line(event, now).roster_changed;
+        assert!(shown(area("G1_1"), 1000), "an act, and the first write of the last play");
+        assert!(!shown(area("G1_2"), 1010), "a last play held back is not shown yet");
+        assert!(!shown(death(A), 1015));
+        assert!(shown(level_up(A, 11), 1020), "a level");
+        assert!(shown(area("G2_1"), 1025), "an act");
+        assert!(shown(level_up("TestChar", 5), 1030), "a newly seen name");
+        assert!(!shown(level_up("TestChar", 5), 1031), "the same name and level again");
+        assert!(shown(level_up(B, 21), 1035), "another character's level");
+        assert!(!shown(death(B), 1036), "another character's last play, held back");
+        assert!(!flush_due(&w.state, 1059));
+        assert!(flush_due(&w.state, 1060), "the held-back write shows the last plays");
+        assert!(!flush_due(&w.state, 1061), "nothing left to write");
+    }
+
+    fn answer(text: &str) -> ChatAnswer {
+        ChatAnswer { text: text.into(), sources: Vec::new(), model: "Claude", provider: Provider::Claude, skips: Vec::new() }
+    }
+
+    fn texts(chat: &ChatState, id: &str) -> Vec<String> {
+        chat.turns(id).into_iter().map(|t| t.text).collect()
+    }
+
+    #[test]
+    fn chat_history_is_kept_per_character() {
+        let w = World::new(&[(A, 20), (B, 30)]);
+        w.chat.remember(&w.state.current_id(), "A의 질문", &answer("A에게 한 답"));
+        w.line(level_up(B, 31), 1000);
+        assert!(w.chat.turns(&w.state.current_id()).is_empty(), "B starts with no conversation");
+        w.chat.remember(&w.state.current_id(), "B의 질문", &answer("B에게 한 답"));
+        w.line(level_up(A, 21), 1001);
+        assert_eq!(texts(&w.chat, &w.state.current_id()), ["A의 질문", "A에게 한 답"]);
+        assert_eq!(texts(&w.chat, "c2"), ["B의 질문", "B에게 한 답"]);
+    }
+
+    fn restored(character: &str, level: u8, area: &str, names: &[(&str, u8)], last_named: &str) -> Restored {
+        Restored {
+            character: Some(character.into()),
+            level: Some(level),
+            area_id: Some(area.into()),
+            names: names.iter().map(|(n, l)| SeenName { name: n.to_string(), class: Some("몽크".into()), level: Some(*l) }).collect(),
+            last_named: Some(last_named.into()),
+        }
+    }
+
+    #[test]
+    fn startup_switches_to_the_last_named_registered_character() {
+        let w = World::build(&[(A, 10), (B, 20)], two_builds);
+        // While the app was off, A reached 11 and then B was played up to 24.
+        let start = on_restore(&w.state, &restored(B, 24, "G3_2", &[(B, 24), (A, 11)], B), 2000);
+        assert_eq!(start, Start { switch_to: Some("c2".into()), notice: None });
+        assert_eq!(w.record("c1").level, 11, "the log's higher level is taken");
+        let switched = switch(&w.parts(), "c2", SwitchWhy::Startup, 2000).unwrap().expect("a switch");
+        assert_eq!(switched, Switched { id: "c2".into(), from: Some("c1".into()), why: SwitchWhy::Startup });
+        let p = w.progress();
+        assert_eq!((p.character.as_deref(), p.level, p.area_id.as_deref(), p.act), (Some(B), 24, Some("G3_2"), Some(ActKey::Act(3))));
+        assert_eq!(w.selected_build().as_deref(), Some("b.json"));
+        let disk = w.disk();
+        assert_eq!(disk.current.as_deref(), Some("c2"));
+        assert_eq!(disk.characters.iter().map(|c| c.level).collect::<Vec<_>>(), [11, 24]);
+        // A's saved place is not taken from the log, which was B's.
+        assert_eq!((w.record("c1").act, w.record("c1").area_id), (None, None));
+    }
+
+    #[test]
+    fn startup_keeps_current_when_last_named_is_unregistered() {
+        let w = World::new(&[(A, 10), (B, 20)]);
+        let start = on_restore(&w.state, &restored(A, 12, "G2_4", &[("TestChar", 5), (A, 12)], "TestChar"), 2000);
+        assert_eq!(start, Start { switch_to: None, notice: Some(StartupNotice { current: "c1".into(), count: 2 }) });
+        assert_eq!(w.state.current_id(), "c1");
+        let p = w.progress();
+        assert_eq!((p.character.as_deref(), p.level, p.area_id.as_deref()), (Some(A), 12, Some("G2_4")));
+        for roster in [w.state.roster.lock().unwrap().clone(), w.disk()] {
+            assert_eq!(roster.characters[0].level, 12);
+            assert_eq!(roster.seen.iter().map(|s| (s.name.as_str(), s.level)).collect::<Vec<_>>(), [("TestChar", 5)]);
+        }
+    }
+
+    #[test]
+    fn startup_does_not_switch_to_an_archived_character_or_with_auto_switch_off() {
+        let w = World::new(&[(A, 10), (B, 20), ("TestChar", 5)]);
+        w.state.roster.lock().unwrap().characters[1].archived = true;
+        let start = on_restore(&w.state, &restored(B, 24, "G3_2", &[(B, 24)], B), 2000);
+        assert_eq!(start, Start { switch_to: None, notice: Some(StartupNotice { current: "c1".into(), count: 2 }) });
+        assert_eq!(w.record("c2").level, 24, "an archived character's level is still kept up");
+        w.state.roster.lock().unwrap().auto_switch = false;
+        let start = on_restore(&w.state, &restored("TestChar", 6, "G1_2", &[("TestChar", 6)], "TestChar"), 2001);
+        assert_eq!(start.switch_to, None);
+        let one = World::new(&[(A, 10)]);
+        assert_eq!(on_restore(&one.state, &restored(A, 10, "G1_2", &[(A, 10)], A), 2000), Start::default(), "one character: no notice");
+    }
+
+    #[test]
+    fn manual_switch_takes_the_characters_saved_act() {
+        let w = World::new(&[(A, 20), (B, 30)]);
+        {
+            let mut roster = w.state.roster.lock().unwrap();
+            roster.characters[1].act = Some(ActKey::Act(3));
+            roster.characters[1].area_id = Some("G3_5".into());
+        }
+        w.line(area("G2_1"), 1000);
+        let switched = switch(&w.parts(), "c2", SwitchWhy::Manual, 1001).unwrap().expect("a switch");
+        assert_eq!(switched.why, SwitchWhy::Manual);
+        let p = w.progress();
+        assert_eq!((p.character.as_deref(), p.level, p.act, p.area_id.as_deref()), (Some(B), 30, Some(ActKey::Act(3)), Some("G3_5")));
+        let a = w.disk_record("c1");
+        assert_eq!((a.act, a.area_id.as_deref()), (Some(ActKey::Act(2)), Some("G2_1")), "A keeps where it was");
+        assert!(w.line(area("G1_1"), 1002).cards.is_empty(), "the next area line makes no act card");
+        assert_eq!(switch(&w.parts(), "c2", SwitchWhy::Manual, 1003), Ok(None), "already current");
+        w.state.roster.lock().unwrap().characters[0].archived = true;
+        assert!(switch(&w.parts(), "c1", SwitchWhy::Manual, 1004).is_err(), "an archived character is not switched to");
+        assert!(switch(&w.parts(), "c9", SwitchWhy::Manual, 1005).is_err());
+    }
+
+    #[test]
+    fn switch_notice_never_enters_cards_or_chat_context() {
+        let w = World::new(&[(A, 22), (B, 22)]);
+        w.chat.remember("c2", "질문", &answer("답"));
+        let line = w.line(level_up(B, 23), 3000);
+        let switched = line.switched.as_ref().expect("B's level-up switches to B");
+        assert!(!line.cards.is_empty());
+        for card in &line.cards {
+            crate::watch::record_card(&line.dir, card).unwrap();
+        }
+        let mut texts = vec![serde_json::to_string(switched).unwrap()];
+        for id in ["c1", "c2"] {
+            texts.push(serde_json::to_string(&store::list_events(&char_dir(&w.data, id), &store::today())).unwrap());
+        }
+        let (_, plan, ctx) = crate::chat::context(&w.state);
+        assert!(ctx.recent_events.iter().any(|e| e.contains("23")), "today's cards are in the context: {:?}", ctx.recent_events);
+        let request = chat_request(plan.as_deref(), &ctx, &w.chat.turns(&w.state.current_id()), "지금 뭘 하면 돼요?");
+        texts.extend([request.system, request.build_context, request.history, request.question]);
+        for text in &texts {
+            for name in [A, B] {
+                assert!(!text.contains(name), "{name} in {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn old_layout_never_switches_registers_or_makes_character_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_path_buf();
+        std::fs::write(data.join("settings.json"), format!(r#"{{"character":"{A}"}}"#)).unwrap();
+        let state = AppState::new(data.clone(), None, Records::OldLayout);
+        let gear = Gear::load(&state.current_id(), state.char_dir());
+        let parts = Parts { state: &state, gear: &gear };
+        let start = on_restore(&state, &restored(A, 10, "G1_2", &[(B, 30), (A, 10)], B), 1000);
+        assert_eq!(start, Start::default());
+        assert_eq!(switch(&parts, "c2", SwitchWhy::Manual, 1001), Err(OLD_LAYOUT_SWITCH.to_string()));
+        let line = on_line(&parts, &level_up(B, 31), 1002, &|| true);
+        assert!(line.switched.is_none());
+        on_line(&parts, &level_up(A, 11), 1003, &|| true);
+        on_line(&parts, &death(A), 1004, &|| true);
+        let p = state.tracking.lock().unwrap().progress.clone();
+        assert_eq!((p.character.as_deref(), p.level), (Some(A), 11), "the old run follows the settings' character");
+        assert!(state.roster.lock().unwrap().seen.iter().any(|s| s.name == B), "seen in memory only");
+        flush_all(&state, 1005);
+        assert!(!data.join("characters").exists());
+        assert!(!data.join("characters.json").exists());
+        assert_eq!(characters::load_character_file(&data).deaths.len(), 1, "the old layout's own character.json");
+    }
+}

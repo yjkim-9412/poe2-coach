@@ -259,9 +259,10 @@ pub fn tick(app: &AppHandle, in_front: bool) {
         // one nearby milestone on first focus, never on each Alt+Tab or timeout.
         if in_front && !app.state::<crate::OverlayState>().user_hidden.load(Ordering::Relaxed) {
             let app_state = app.state::<AppState>();
-            let (file, enabled) = {
+            let file = app_state.origin().build;
+            let enabled = {
                 let s = app_state.settings.lock().unwrap();
-                (s.selected_build.clone(), s.gem_alerts && s.card_mode == CardMode::Overlay)
+                s.gem_alerts && s.card_mode == CardMode::Overlay
             };
             if !enabled || file.is_none() { return; }
             let (character, level) = {
@@ -302,6 +303,7 @@ pub fn interact(app: &AppHandle, confirm: bool) {
     let state = app.state::<GuideState>();
     let mut session = state.0.lock().unwrap();
     let app_state = app.state::<AppState>();
+    let _gate = app_state.switch_gate.lock().unwrap();
     let now = Instant::now();
     let character = app_state.tracking.lock().unwrap().progress.character.clone();
     if session.expired(now, true, &character) || !session.same_build(&app_state.selected_plan()) {

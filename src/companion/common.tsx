@@ -24,10 +24,10 @@ export function useSelectedBuild(level: number) {
 
   const refresh = useCallback(async () => {
     const [b, s, p, m, r] = await Promise.all([
-      api.listBuilds(), api.getSettings(), api.getPlan(), api.getMarks(), api.getRoadmap(),
+      api.listBuilds(), api.getSelectedBuild(), api.getPlan(), api.getMarks(), api.getRoadmap(),
     ]);
     setBuilds(b);
-    setSelected(s.selected_build);
+    setSelected(s);
     setPlan(p);
     setMarks(m);
     setRoadmap(r);

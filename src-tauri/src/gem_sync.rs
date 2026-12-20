@@ -10,14 +10,14 @@ use std::{collections::BTreeMap, path::Path};
 
 const FILE: &str = "history/character-gems.json";
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Entry {
     at: i64,
     level: Option<u8>,
     gems: EquippedGems,
 }
 
-#[derive(Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Cache {
     entries: BTreeMap<String, Entry>,
     warnings: BTreeMap<String, &'static str>,
@@ -93,7 +93,9 @@ pub fn sync(state: &AppState, key: Option<&str>, gems: Option<CharacterGems>) {
     let Some((_, plan)) = state.selected_plan() else { return };
     if gear::owner(state).as_deref() != Some(key) { return; }
     let class = GameData::bundled().ascendancy(&plan.ascendancy_id).map_or("", |a| &a.class);
-    state.gem_cache.lock().unwrap().update(&state.data_dir, key, class, gems);
+    let mut slot = state.slot.lock().unwrap();
+    let crate::commands::Slot { dir, gem_cache, .. } = &mut *slot;
+    gem_cache.update(dir, key, class, gems);
 }
 
 #[cfg(test)]

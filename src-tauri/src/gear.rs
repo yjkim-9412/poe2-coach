@@ -5,7 +5,7 @@
 
 use crate::account_check;
 use crate::ai;
-use crate::commands::AppState;
+use crate::commands::{AppState, Origin};
 use crate::gamewin;
 use crate::store::{self, CardMode};
 use coach_core::comparison::{compare, compare_to, reference_slot, slot_for, Comparison};
@@ -32,15 +32,36 @@ use tauri_plugin_notification::NotificationExt;
 const WATCH_EVERY: Duration = Duration::from_secs(2);
 /// Item evaluations searched for a saved review of the same item.
 const SAVED_SCAN: usize = 2000;
+/// Said when what is changed and the gear in place are no longer the same character's: a switch came in between.
+const SWITCHING: &str = "캐릭터가 바뀌는 중이었어요. 다시 해 주세요.";
+
 /// Sent with a [`GearPayload`] whenever the gear or its reminder changes.
 pub const GEAR_CHANGED: &str = "gear-changed";
 
-/// The app's gear: `gear.json` and the reminder state.
+/// The app's gear: the current character's `gear.json`, and each character's reminder state by id (spec 6.3: the
+/// reminders are kept per character and count only that character's level-ups).
 pub struct Gear {
-    store: Mutex<GearStore>,
-    nudger: Mutex<Nudger>,
-    // Gear snapshots have no character ID. Compare only the slots bound to this exact snapshot.
-    confirmed: Mutex<Confirmed>,
+    held: Mutex<Held>,
+    nudgers: Mutex<HashMap<String, Nudger>>,
+}
+
+/// The current character's `gear.json` with its id and folder, under one lock: a writer saves the gear it changed into
+/// that gear's own folder, even while a switch is going on.
+#[derive(Debug, Clone)]
+pub(crate) struct Held {
+    pub id: String,
+    pub dir: PathBuf,
+    pub store: GearStore,
+    confirmed: Confirmed,
+}
+
+impl Held {
+    /// Character `id`'s gear in `dir`. Reads the file only: no lock is taken.
+    pub fn read(id: &str, dir: PathBuf) -> Held {
+        let store = GearStore::load(&dir);
+        let confirmed = Confirmed::load(&dir, &store);
+        Held { id: id.to_string(), store, confirmed, dir }
+    }
 }
 
 // A plan's Arc changes on every restart. Bind only to the tracked log, character
@@ -68,7 +89,7 @@ pub(crate) fn owner(state: &AppState) -> Option<Owner> {
 
 const COMPARISON_FILE: &str = "history/gear-comparison.json";
 
-#[derive(Default, Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, serde::Deserialize)]
 struct Confirmed {
     owner: Option<Owner>,
     slots: BTreeMap<GearSlot, i64>,
@@ -121,17 +142,41 @@ impl Confirmed {
 }
 
 impl Gear {
-    pub fn load(data_dir: &Path) -> Gear {
-        let store = GearStore::load(data_dir);
-        let confirmed = Confirmed::load(data_dir, &store);
-        Gear { store: Mutex::new(store), nudger: Mutex::default(), confirmed: Mutex::new(confirmed) }
+    /// The current character's gear.
+    pub fn load(id: &str, dir: PathBuf) -> Gear {
+        Gear { held: Mutex::new(Held::read(id, dir)), nudgers: Mutex::new(HashMap::new()) }
+    }
+
+    /// Puts another character's gear in place, read before.
+    pub(crate) fn take(&self, held: Held) {
+        *self.held.lock().unwrap() = held;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn store_now(&self) -> GearStore {
+        self.held.lock().unwrap().store.clone()
+    }
+
+    fn settings(&self) -> GearSettings {
+        self.held.lock().unwrap().store.settings.clone()
+    }
+
+    /// Character `id`'s reminder state.
+    fn nudger(&self, id: &str) -> Nudger {
+        self.nudgers.lock().unwrap().get(id).cloned().unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_store(&self, store: GearStore) {
+        self.held.lock().unwrap().store = store;
     }
 
     fn baseline(&self, current: Option<Owner>, slot: GearSlot) -> Result<(GearItem, i64), &'static str> {
         let current = current.ok_or("추적 캐릭터와 빌드 확인 필요")?;
-        let store = self.store.lock().unwrap();
+        let held = self.held.lock().unwrap();
+        let store = &held.store;
         let item = store.current.as_ref().and_then(|s| s.items.get(&slot)).ok_or("내 장비에 같은 부위를 저장해 주세요")?;
-        let confirmed = self.confirmed.lock().unwrap();
+        let confirmed = &held.confirmed;
         let at = confirmed.slots.get(&slot).filter(|_| confirmed.owner.as_ref() == Some(&current))
             .ok_or("이 캐릭터로 내 장비를 동기화해 주세요")?;
         Ok((item.clone(), *at))
@@ -148,9 +193,12 @@ pub fn copied_comparison(card: &ItemCard, wanted: &[WantedRank], parsed: &Parsed
     compare_to(&card.item, &card.mods, &saved, now(), wanted, true)
 }
 
-pub fn comparison(app: &AppHandle, card: &ItemCard, wanted: &[WantedRank]) -> Comparison {
+pub fn comparison(app: &AppHandle, origin: &Origin, card: &ItemCard, wanted: &[WantedRank]) -> Comparison {
     let gear = app.state::<Gear>();
-    let current = owner(&app.state::<AppState>());
+    let state = app.state::<AppState>();
+    let _gate = state.switch_gate.lock().unwrap();
+    if state.origin() != *origin { return Comparison::Deferred { reason: SWITCHING }; }
+    let current = owner(&state);
     let result = if reference_slot(&card.item) == Ok("반지") {
         let rings = [GearSlot::RingLeft, GearSlot::RingRight].into_iter()
             .filter_map(|slot| gear.baseline(current.clone(), slot).ok().map(|(item, at)| (slot, item, at)))
@@ -274,25 +322,31 @@ fn cache_key(ask: &GearAsk) -> String {
     hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Saved AI answers, newest first: by question key and by item key.
-fn saved_answers(dir: &Path) -> (HashMap<String, Answer>, HashMap<String, Answer>) {
+/// Saved AI answers, newest first: by question key from every folder in `dirs` (the current character's first, spec
+/// 6.2), and by item key from the current character's own records only.
+fn saved_answers(dirs: &[PathBuf]) -> (HashMap<String, Answer>, HashMap<String, Answer>) {
     let mut by_key = HashMap::new();
     let mut by_item = HashMap::new();
-    for record in store::list_item_evals(dir, SAVED_SCAN) {
-        let Some(answer) = Answer::of(&record) else { continue };
-        if let Some(key) = record["key"].as_str() {
-            by_key.entry(key.to_string()).or_insert_with(|| answer.clone());
-        }
-        let item_key = record["itemKey"].as_str().map(str::to_string).or_else(|| GearItem::from_evaluated(&record["item"]).map(|i| i.key()));
-        if let Some(item_key) = item_key {
-            by_item.entry(item_key).or_insert(answer);
+    for (i, dir) in dirs.iter().enumerate() {
+        for record in store::list_item_evals(dir, SAVED_SCAN) {
+            let Some(answer) = Answer::of(&record) else { continue };
+            if let Some(key) = record["key"].as_str() {
+                by_key.entry(key.to_string()).or_insert_with(|| answer.clone());
+            }
+            if i > 0 {
+                continue;
+            }
+            let item_key = record["itemKey"].as_str().map(str::to_string).or_else(|| GearItem::from_evaluated(&record["item"]).map(|i| i.key()));
+            if let Some(item_key) = item_key {
+                by_item.entry(item_key).or_insert(answer);
+            }
         }
     }
     (by_key, by_item)
 }
 
-fn reviews(dir: &Path, store: &GearStore, plan: &coach_core::plan::ResolvedPlan) -> BTreeMap<GearSlot, Review> {
-    let (by_key, by_item) = saved_answers(dir);
+fn reviews(dirs: &[PathBuf], store: &GearStore, plan: &coach_core::plan::ResolvedPlan) -> BTreeMap<GearSlot, Review> {
+    let (by_key, by_item) = saved_answers(dirs);
     GearSlot::ALL
         .into_iter()
         .filter_map(|slot| {
@@ -310,13 +364,13 @@ fn reviews(dir: &Path, store: &GearStore, plan: &coach_core::plan::ResolvedPlan)
 fn payload(app: &AppHandle) -> GearPayload {
     let state = app.state::<AppState>();
     let plan = state.selected_plan().map(|(_, p)| p);
-    let store = app.state::<Gear>().store.lock().unwrap().clone();
+    let Held { id, store, .. } = app.state::<Gear>().held.lock().unwrap().clone();
     let view = gear_view(&store, plan.as_deref());
     let reviews = match (&plan, &view) {
-        (Some(plan), Some(_)) => reviews(&state.data_dir, &store, plan),
+        (Some(plan), Some(_)) => reviews(&state.review_dirs(), &store, plan),
         _ => BTreeMap::new(),
     };
-    let nudger = app.state::<Gear>().nudger.lock().unwrap().clone();
+    let nudger = app.state::<Gear>().nudger(&id);
     GearPayload {
         gem_sync: state.marks_view().gem_sync,
         view,
@@ -328,7 +382,7 @@ fn payload(app: &AppHandle) -> GearPayload {
     }
 }
 
-fn emit_changed(app: &AppHandle) -> GearPayload {
+pub(crate) fn emit_changed(app: &AppHandle) -> GearPayload {
     let p = payload(app);
     let _ = app.emit(GEAR_CHANGED, &p);
     p
@@ -366,62 +420,18 @@ fn synced_toast(view: &GearView, slots: &[GearSlot]) -> GearToast {
 
 /// Takes what a sync read, saves it, and tells the screens. A failure keeps the gear and is said on the bar.
 fn sync(app: &AppHandle, source: SyncSource, text: Result<String, GearError>, auto: bool) -> GearPayload {
-    let current = owner(&app.state::<AppState>());
-    let level = {
-        let l = app.state::<AppState>().tracking.lock().unwrap().progress.level;
-        (l > 0).then_some(l)
-    };
-    let gear = app.state::<Gear>();
-    let mut gems = None;
-    let (outcome, after, owner) = {
-        let mut store = gear.store.lock().unwrap();
-        let mut next = store.clone();
-        let mut outcome = match text.and_then(|t| read_gear(&t)) {
-            Ok(mut read) => {
-                gems = read.gems.take();
-                Some(next.apply(read, source, now(), level))
-            }
-            Err(e) => {
-                next.fail(&e, source, now());
-                None
-            }
-        };
-        let saved = next.save(&app.state::<AppState>().data_dir);
-        let mut confirmed = gear.confirmed.lock().unwrap();
-        if let Err(e) = saved {
-            store.last = Some(SyncResult {
-                source, at: now(),
-                outcome: SyncOutcome::Failed {
-                    reason_ko: "내 장비를 저장하지 못했어요".into(), hint_ko: e.to_string(),
-                },
-            });
-            outcome = None;
-            confirmed.slots.clear();
-        } else {
-            *store = next;
-            if outcome.is_some() {
-                confirmed.synced(current, &store, auto);
-            } else {
-                confirmed.slots.clear();
-            }
-        }
-        confirmed.save(&app.state::<AppState>().data_dir, &store);
-        (outcome, store.settings.after, confirmed.owner.clone())
-    };
+    let (outcome, after) = sync_store(&app.state::<AppState>(), &app.state::<Gear>(), source, text, now(), auto);
     crate::hotkeys::close_card(app);
-    if outcome.is_some() {
-        gear.nudger.lock().unwrap().synced();
-        crate::gem_sync::sync(&app.state::<AppState>(), owner.as_deref(), gems);
-        crate::commands::emit_progress(app);
-    }
+    if outcome.is_some() { crate::commands::emit_progress(app); }
     let p = emit_changed(app);
     if let (Some(SyncOutcome::Changed { slots }), Some(view)) = (&outcome, &p.view) {
         show_toast(app, &synced_toast(view, slots));
         if after == AfterSync::Ai {
             for &slot in slots {
+                let expected = app.state::<AppState>().origin();
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move {
-                    if let Err(e) = review_slot(&app, slot, false).await {
+                    if let Err(e) = review_slot(&app, slot, false, Some(&expected)).await {
                         eprintln!("{} AI 리뷰를 받지 못했어요: {e}", slot.label_ko());
                     }
                     emit_changed(&app);
@@ -432,20 +442,81 @@ fn sync(app: &AppHandle, source: SyncSource, text: Result<String, GearError>, au
     p
 }
 
+/// What a sync read goes into the gear in place and is saved into that gear's own folder; the reminder of the
+/// character it belongs to starts over when it was read.
+pub(crate) fn sync_store(state: &AppState, gear: &Gear, source: SyncSource, text: Result<String, GearError>, now: i64, auto: bool) -> (Option<SyncOutcome>, AfterSync) {
+    let current = owner(state);
+    let level = {
+        let l = state.tracking.lock().unwrap().progress.level;
+        (l > 0).then_some(l)
+    };
+    let mut gems = None;
+    let (outcome, after, owner, id) = {
+        let mut held = gear.held.lock().unwrap();
+        let Held { id, dir, store, confirmed } = &mut *held;
+        let mut next = store.clone();
+        let mut outcome = match text.and_then(|t| read_gear(&t)) {
+            Ok(mut read) => {
+                gems = read.gems.take();
+                Some(next.apply(read, source, now, level))
+            }
+            Err(e) => {
+                next.fail(&e, source, now);
+                None
+            }
+        };
+        let saved = next.save(dir);
+        if let Err(e) = saved {
+            store.last = Some(SyncResult {
+                source, at: now,
+                outcome: SyncOutcome::Failed {
+                    reason_ko: "내 장비를 저장하지 못했어요".into(), hint_ko: e.to_string(),
+                },
+            });
+            outcome = None;
+            confirmed.slots.clear();
+        } else {
+            *store = next;
+            if outcome.is_some() {
+                confirmed.synced(current, store, auto);
+            } else {
+                confirmed.slots.clear();
+            }
+        }
+        confirmed.save(dir, store);
+        (outcome, store.settings.after, confirmed.owner.clone(), id.clone())
+    };
+    if outcome.is_some() {
+        gear.nudgers.lock().unwrap().entry(id).or_default().synced();
+        crate::gem_sync::sync(state, owner.as_deref(), gems);
+    }
+    (outcome, after)
+}
+
 fn read_file(path: Option<&str>) -> Result<String, GearError> {
     let path = path.ok_or(GearError::NoFile)?;
     std::fs::read_to_string(path).map_err(|e| GearError::File(e.to_string()))
 }
 
 /// Asks the AI about one slot, or gives back the saved answer to the same question.
-async fn review_slot(app: &AppHandle, slot: GearSlot, again: bool) -> Result<Review, String> {
+async fn review_slot(app: &AppHandle, slot: GearSlot, again: bool, expected: Option<&Origin>) -> Result<Review, String> {
     let state = app.state::<AppState>();
-    let (build, plan) = state.selected_plan().ok_or("빌드를 먼저 골라 주세요. 코치 창의 빌드 가이드에서 고를 수 있어요.")?;
-    let store = app.state::<Gear>().store.lock().unwrap().clone();
+    // Where the answer is kept, read when asking: a switch while the AI answers does not move it (spec 6.3).
+    let origin = state.origin();
+    if expected.is_some_and(|o| *o != origin) { return Err(SWITCHING.into()); }
+    let (build, plan) = origin
+        .build
+        .clone()
+        .and_then(|b| state.plan_of(b))
+        .ok_or("빌드를 먼저 골라 주세요. 코치 창의 빌드 가이드에서 고를 수 있어요.")?;
+    let Held { dir, store, .. } = app.state::<Gear>().held.lock().unwrap().clone();
+    if dir != origin.dir {
+        return Err(SWITCHING.into());
+    }
     let ask = review_request(&store, &plan, slot).ok_or("이 부위에는 리뷰할 장비가 없거나, 지금 레벨의 빌드 단계가 없어요.")?;
     let key = cache_key(&ask);
     if !again {
-        if let Some(answer) = store::find_item_eval(&state.data_dir, &key).as_ref().and_then(Answer::of) {
+        if let Some(answer) = state.saved_review(&key).as_ref().and_then(Answer::of) {
             return Ok(Review::Saved(answer));
         }
     }
@@ -463,7 +534,7 @@ async fn review_slot(app: &AppHandle, slot: GearSlot, again: bool) -> Result<Rev
         "app": app_eval, "mods": mods, "verdict": verdict, "model": by.label(), "key": key,
         "itemKey": item_key, "source": "gear", "slot": slot,
     });
-    if let Err(e) = store::append_item_eval(&state.data_dir, &record) {
+    if let Err(e) = store::append_item_eval(&origin.dir, &record) {
         eprintln!("평가 기록을 저장하지 못했어요: {e}");
     }
     let _ = app.emit("items-changed", ());
@@ -478,7 +549,9 @@ pub fn get_gear(app: AppHandle) -> GearPayload {
 /// "지금 동기화": the chosen file with ②, else the clipboard, read once.
 #[tauri::command]
 pub fn gear_sync_now(app: AppHandle) -> GearPayload {
-    let settings = app.state::<Gear>().store.lock().unwrap().settings.clone();
+    let state = app.state::<AppState>();
+    let _gate = state.switch_gate.lock().unwrap();
+    let settings = app.state::<Gear>().settings();
     match settings.method {
         SyncSource::File => sync(&app, SyncSource::File, read_file(settings.watch_path.as_deref()), false),
         SyncSource::Code | SyncSource::Item => {
@@ -490,16 +563,19 @@ pub fn gear_sync_now(app: AppHandle) -> GearPayload {
 
 #[tauri::command]
 pub async fn gear_review(app: AppHandle, slot: GearSlot, again: bool) -> Result<Review, String> {
-    review_slot(&app, slot, again).await
+    review_slot(&app, slot, again, None).await
 }
 
 #[tauri::command]
 pub fn gear_save_settings(app: AppHandle, settings: GearSettings) -> Result<GearPayload, String> {
     {
+        let state = app.state::<AppState>();
+        let _gate = state.switch_gate.lock().unwrap();
         let gear = app.state::<Gear>();
-        let mut store = gear.store.lock().unwrap();
+        let mut held = gear.held.lock().unwrap();
+        let Held { dir, store, .. } = &mut *held;
         store.settings = settings;
-        store.save(&app.state::<AppState>().data_dir).map_err(|e| format!("설정을 저장하지 못했어요: {e}"))?;
+        store.save(dir).map_err(|e| format!("설정을 저장하지 못했어요: {e}"))?;
     }
     Ok(emit_changed(&app))
 }
@@ -520,7 +596,10 @@ pub async fn gear_pick_file(app: AppHandle) -> Result<Option<String>, String> {
 #[tauri::command]
 pub fn gear_save_evaluated(app: AppHandle, at: String) -> Result<String, String> {
     let state = app.state::<AppState>();
-    let record = store::list_item_evals(&state.data_dir, SAVED_SCAN)
+    let gear = app.state::<Gear>();
+    let _gate = state.switch_gate.lock().unwrap();
+    let dir = gear.held.lock().unwrap().dir.clone();
+    let record = store::list_item_evals(&dir, SAVED_SCAN)
         .into_iter()
         .find(|r| r["at"].as_str() == Some(at.as_str()))
         .ok_or("저장할 평가를 찾지 못했어요.")?;
@@ -528,19 +607,22 @@ pub fn gear_save_evaluated(app: AppHandle, at: String) -> Result<String, String>
     let current = owner(&state);
     let plan = state.selected_plan().map(|(_, p)| p);
     let slot = {
-        let gear = app.state::<Gear>();
-        let mut store = gear.store.lock().unwrap();
-        let slot = place(&store, plan.as_deref(), &item).ok_or("어느 부위에 끼는 아이템인지 알 수 없어요.")?;
+        let mut held = gear.held.lock().unwrap();
+        let Held { dir: held_dir, store, confirmed, id } = &mut *held;
+        // The item is from the folder read above: it goes into that character's gear only.
+        if *held_dir != dir {
+            return Err(SWITCHING.into());
+        }
+        let slot = place(store, plan.as_deref(), &item).ok_or("어느 부위에 끼는 아이템인지 알 수 없어요.")?;
         let at = now();
         let mut next = store.clone();
         next.put_item(slot, item, at);
-        next.save(&state.data_dir).map_err(|e| format!("장비를 저장하지 못했어요. {e}"))?;
+        next.save(held_dir).map_err(|e| format!("장비를 저장하지 못했어요. {e}"))?;
         *store = next;
-        let mut confirmed = gear.confirmed.lock().unwrap();
         // Updating one slot doesn't change the timestamps of other synced slots.
-        gear.nudger.lock().unwrap().synced();
+        gear.nudgers.lock().unwrap().entry(id.clone()).or_default().synced();
         confirmed.single(current, slot, at);
-        confirmed.save(&state.data_dir, &store);
+        confirmed.save(held_dir, store);
         slot
     };
     crate::hotkeys::close_card(&app);
@@ -548,35 +630,34 @@ pub fn gear_save_evaluated(app: AppHandle, at: String) -> Result<String, String>
     Ok(slot.label_ko().to_string())
 }
 
-pub fn reset_reminders(app: &AppHandle) {
-    clear_comparison(app);
-    crate::guide::close(app);
-    *app.state::<Gear>().nudger.lock().unwrap() = Nudger::default();
-    emit_changed(app);
-}
-
-/// Only area changes and events for the tracked character reach the nudger.
-pub fn on_log_event(app: &AppHandle, event: &LogEvent) {
-    let gear = app.state::<Gear>();
+/// "다시 동기화할 때예요" for a log line of character `id`, the current one, when it is due. Only lines the progress
+/// applied come here (a party member's level-up never does). `level` is the progress's level after the line;
+/// `game_running` is asked only when a reminder could be due.
+pub(crate) fn nudge_for(gear: &Gear, id: &str, event: &LogEvent, level: u8, now: i64, game_running: &dyn Fn() -> bool) -> Option<Nudge> {
     let (settings, last) = {
-        let store = gear.store.lock().unwrap();
-        (store.settings.clone(), last_sync(&store))
+        let held = gear.held.lock().unwrap();
+        (held.store.settings.clone(), last_sync(&held.store))
     };
-    let level = app.state::<AppState>().tracking.lock().unwrap().progress.level;
     if level > 0 {
-        gear.nudger.lock().unwrap().set_level(level);
+        gear.nudgers.lock().unwrap().entry(id.to_string()).or_default().set_level(level);
     }
     // No reminder before a first sync or with both turned off: no need to look for the game window.
     if last.is_none() || !(settings.nudge_level || settings.nudge_town) {
-        return;
+        return None;
     }
-    let game_running = gamewin::find_game_window().is_some();
-    let nudge = gear.nudger.lock().unwrap().on_event(event, now(), game_running, &settings, last);
-    if let Some(nudge) = nudge {
-        // Reminders do not change the last synced snapshot or a visible comparison.
-        show_toast(app, &GearToast::Nudge { nudge });
-        emit_changed(app);
-    }
+    let running = game_running();
+    gear.nudgers.lock().unwrap().entry(id.to_string()).or_default().on_event(event, now, running, &settings, last)
+}
+
+/// Shows a reminder over the game and on the sync bar.
+pub(crate) fn show_nudge(app: &AppHandle, nudge: Nudge) {
+    show_toast(app, &GearToast::Nudge { nudge });
+    emit_changed(app);
+}
+
+/// Whether the game is running, for the reminders.
+pub(crate) fn game_running() -> bool {
+    gamewin::find_game_window().is_some()
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {
@@ -588,7 +669,9 @@ pub fn run_watch(app: AppHandle) {
     let mut seen: Option<(PathBuf, Option<SystemTime>)> = None;
     loop {
         std::thread::sleep(WATCH_EVERY);
-        let settings = app.state::<Gear>().store.lock().unwrap().settings.clone();
+        let state = app.state::<AppState>();
+        let _gate = state.switch_gate.lock().unwrap();
+        let settings = app.state::<Gear>().settings();
         let path = match (&settings.method, settings.watch_auto, &settings.watch_path) {
             (SyncSource::File, true, Some(p)) => PathBuf::from(p),
             _ => {
@@ -632,7 +715,7 @@ mod comparison_tests {
         let mut store = GearStore::default();
         store.put_item(slot, bow(), 100);
         store.save(dir).unwrap();
-        let lookup = |key| Gear::load(dir).baseline(key, slot);
+        let lookup = |key| Gear::load("c1", dir.to_path_buf()).baseline(key, slot);
         assert!(lookup(Some(active.clone())).is_err(), "unbound legacy gear");
         let mut confirmed = Confirmed::default();
         confirmed.single(Some(active.clone()), GearSlot::Body, 101);
@@ -666,15 +749,15 @@ mod comparison_tests {
         let mut confirmed = Confirmed::default();
         confirmed.synced(Some(owner()), &store, false);
         confirmed.save(dir, &store);
-        let gear = Gear::load(dir);
+        let gear = Gear::load("c1", dir.to_path_buf());
         let settings = GearSettings { nudge_town: true, ..Default::default() };
         let event = LogEvent::AreaEntered { level: 12, area_id: "G1_town".into() };
-        let nudge = gear.nudger.lock().unwrap().on_event(&event, 1000, true, &settings, last_sync(&store));
+        let nudge = gear.nudgers.lock().unwrap().entry("c1".into()).or_default().on_event(&event, 1000, true, &settings, last_sync(&store));
         assert!(nudge.is_some());
         assert_eq!(gear.baseline(Some(owner()), GearSlot::Weapon).unwrap().1, 100);
         store.fail(&GearError::NoItems, SyncSource::Code, 110);
         store.save(dir).unwrap();
-        assert!(Gear::load(dir).baseline(Some(owner()), GearSlot::Weapon).is_err());
+        assert!(Gear::load("c1", dir.to_path_buf()).baseline(Some(owner()), GearSlot::Weapon).is_err());
     }
 
     #[test]

@@ -1,5 +1,6 @@
 pub mod agents;
 pub mod buildfile;
+pub mod classes;
 pub mod comparison;
 pub mod gamedata;
 pub mod gear;
@@ -17,8 +18,11 @@ pub mod plan;
 pub mod progress;
 pub mod prompts;
 pub mod reading;
+pub mod roster;
 pub mod pob;
+pub mod pob_pick;
 pub mod roadmap;
+pub mod text;
 
 /// Files written by Windows editors may start with a UTF-8 byte order mark.
 pub(crate) fn strip_bom(text: &str) -> &str {

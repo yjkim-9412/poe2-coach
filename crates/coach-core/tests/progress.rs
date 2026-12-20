@@ -1,7 +1,7 @@
 mod common;
 
 use coach_core::gamedata::GameData;
-use coach_core::log::{LogEvent, Restored};
+use coach_core::log::{LogEvent, Restored, SeenName};
 use coach_core::plan::{validate, ResolvedPlan};
 use coach_core::progress::{act_of, current_stage, next_target, ActKey, Card, Marks, Progress};
 
@@ -16,7 +16,8 @@ fn playing(character: &str, level: u8, area: &str) -> Progress {
         character: Some(character.into()),
         level: Some(level),
         area_id: Some(area.into()),
-        characters_seen: vec![character.into()],
+        names: vec![SeenName { name: character.into(), class: None, level: None }],
+        last_named: None,
     };
     Progress::from_restored(&restored, None)
 }
@@ -115,7 +116,11 @@ fn chosen_character_other_than_the_last_one_has_no_level_yet() {
         character: Some("TestChar".into()),
         level: Some(23),
         area_id: Some("G2_1".into()),
-        characters_seen: vec!["TestChar".into(), "Alt".into()],
+        names: vec![
+            SeenName { name: "TestChar".into(), class: None, level: None },
+            SeenName { name: "Alt".into(), class: None, level: None },
+        ],
+        last_named: None,
     };
     let p = Progress::from_restored(&restored, Some("Alt"));
     assert_eq!(p.character.as_deref(), Some("Alt"));
@@ -217,4 +222,41 @@ fn a_gem_carried_into_the_next_stage_is_not_announced_again() {
     let cards = p.apply(&level_up("TestChar", 31), Some(&plan), &Marks::default());
     let [Card::LevelUp { gems, .. }] = cards.as_slice() else { panic!("{cards:?}") };
     assert!(gems.is_empty(), "{gems:?}");
+}
+
+#[test]
+fn log_switch_keeps_the_live_area_and_act() {
+    let marks = Marks::default();
+    let mut p = playing("TestChar", 12, "G2_3");
+    let death = LogEvent::Death { character: "TestChar".into() };
+    p.apply(&death, None, &marks);
+    p.apply(&death, None, &marks);
+    p.switch_character(Some("Alt".into()), 30, None);
+    assert_eq!(p.character.as_deref(), Some("Alt"));
+    assert_eq!(p.level, 30);
+    assert_eq!(p.area_id.as_deref(), Some("G2_3"), "the same game session goes on");
+    assert_eq!(p.act, Some(ActKey::Act(2)));
+    // The deaths counted for the old character start over.
+    let alt_death = LogEvent::Death { character: "Alt".into() };
+    assert!(p.apply(&alt_death, None, &marks).is_empty(), "one death of the new character raises nothing");
+    // The live act goes on: the next act still raises its card.
+    let cards = p.apply(&area("G3_1"), None, &marks);
+    assert!(matches!(cards.as_slice(), [Card::ActChanged { act: ActKey::Act(3), .. }]), "{cards:?}");
+}
+
+#[test]
+fn first_area_after_manual_switch_makes_no_act_card() {
+    let plan = example();
+    let marks = Marks::default();
+    let mut p = playing("TestChar", 12, "G1_4");
+    p.switch_character(Some("Alt".into()), 40, Some(ActKey::Act(3)));
+    assert_eq!(p.act, Some(ActKey::Act(3)), "the saved act until the next area line");
+    assert_eq!(p.level, 40);
+    // A hideout has no act: the saved act stays and the next act area is still the first one.
+    assert!(p.apply(&area("HideoutFelled"), Some(&plan), &marks).is_empty());
+    assert_eq!(p.act, Some(ActKey::Act(3)));
+    assert!(p.apply(&area("G1_5"), Some(&plan), &marks).is_empty(), "the saved act is not a real act change");
+    assert_eq!(p.act, Some(ActKey::Act(1)));
+    let cards = p.apply(&area("G2_1"), Some(&plan), &marks);
+    assert!(matches!(cards.as_slice(), [Card::ActChanged { act: ActKey::Act(2), .. }]), "{cards:?}");
 }
