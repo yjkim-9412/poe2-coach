@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, errorText } from "../shared/api";
-import { newestOnly, shouldShowStartLine, startLine, switchLine, SWITCH_LINE_SECONDS, undoLabel } from "../shared/characters";
+import { classLevel, newestOnly, shouldShowStartLine, startLine, switchLine, SWITCH_LINE_SECONDS, undoLabel } from "../shared/characters";
 import { CompassIcon } from "../shared/CompassIcon";
 import { useEvent } from "../shared/useEvent";
 import { actLabel } from "../shared/format";
@@ -119,7 +119,7 @@ function CharacterButton({ roster, onOpen }: { roster: RosterView; onOpen: () =>
       {cur?.name ? (
         <>
           <span className="name">{cur.name}</span>
-          <span className="muted">{[cur.class, cur.level > 0 && `Lv.${cur.level}`].filter(Boolean).join(" ")}</span>
+          <span className="muted">{classLevel(cur.class, cur.level)}</span>
           {seen > 0 && <span className="new-names">새 이름 {seen}</span>}
           <span className="muted action">캐릭터 선택</span>
         </>

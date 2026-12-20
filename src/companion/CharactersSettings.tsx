@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, errorText } from "../shared/api";
 import { useEvent } from "../shared/useEvent";
-import { activeCharacters, autoNote, lastPlayedText, nameOf, newestOnly } from "../shared/characters";
+import { activeCharacters, autoNote, classLevel, lastPlayedText, nameOf, newestOnly, withReul } from "../shared/characters";
 import type { BuildEntry, CharacterCard, FoundPaths, RosterView } from "../shared/types";
 import { PobFileLine } from "./PobQuestion";
 import { StatusLine, type Status } from "./common";
@@ -94,9 +94,9 @@ export function CharactersSettings() {
           {archived.map((c) => (
             <div className="chars-item" key={c.id}>
               <span className="grow">
-                {nameOf(c)} <span className="muted small">{[c.class, c.level > 0 && `Lv.${c.level}`].filter(Boolean).join(" ")}</span>
+                {nameOf(c)} <span className="muted small">{classLevel(c.class, c.level)}</span>
               </span>
-              <button type="button" disabled={busy} onClick={() => void run(() => api.unarchiveCharacter(c.id), `${nameOf(c)}을(를) 되살렸어요.`)}>
+              <button type="button" disabled={busy} onClick={() => void run(() => api.unarchiveCharacter(c.id), `${withReul(nameOf(c))} 되살렸어요.`)}>
                 되살리기
               </button>
               <button type="button" className="danger" disabled={busy}
@@ -128,7 +128,7 @@ function CharacterRow({ c, roster, builds, now, busy, run }: {
     <tr aria-current={current ? "true" : undefined}>
       <th scope="row">
         {current && <span className="dot" aria-label="지금 캐릭터" />} {nameOf(c)}
-        <div className="muted small">{[c.class, c.level > 0 && `Lv.${c.level}`].filter(Boolean).join(" ")}</div>
+        <div className="muted small">{classLevel(c.class, c.level)}</div>
       </th>
       <td>
         <select aria-label={`${nameOf(c)}의 빌드`} value={c.buildFile ?? ""} disabled={busy}
@@ -140,14 +140,14 @@ function CharacterRow({ c, roster, builds, now, busy, run }: {
         </select>
       </td>
       <td>
-        <PobFileLine key={c.id} id={c.id} pob={c.pob} stamp={c} />
+        <PobFileLine key={c.id} id={c.id} pob={c.pob} stamp={`${c.pob.state}:${c.pob.fileName ?? ""}`} />
       </td>
       <td className="small">{lastPlayedText(c, current, now)}</td>
       <td className="chars-actions">
         {!current && (
           <>
             <button type="button" disabled={busy} onClick={() => void run(() => api.switchCharacter(c.id), null)}>이 캐릭터로</button>
-            <button type="button" disabled={busy} onClick={() => void run(() => api.archiveCharacter(c.id), `${nameOf(c)}을(를) 보관했어요.`)}>보관</button>
+            <button type="button" disabled={busy} onClick={() => void run(() => api.archiveCharacter(c.id), `${withReul(nameOf(c))} 보관했어요.`)}>보관</button>
           </>
         )}
       </td>
@@ -164,9 +164,9 @@ function SeenNames({ roster, busy, run }: { roster: RosterView; busy: boolean; r
       {roster.seen.map((s) => (
         <div className="chars-item" key={s.name}>
           <span className="grow">
-            {s.name} <span className="muted small">{[s.class, s.level > 0 && `Lv.${s.level}`].filter(Boolean).join(" ")}</span>
+            {s.name} <span className="muted small">{classLevel(s.class, s.level)}</span>
           </span>
-          <button type="button" disabled={busy} onClick={() => void run(() => api.registerCharacter(s.name), `${s.name}을(를) 내 캐릭터로 등록했어요.`)}>
+          <button type="button" disabled={busy} onClick={() => void run(() => api.registerCharacter(s.name), `${withReul(s.name)} 내 캐릭터로 등록했어요.`)}>
             + 내 캐릭터로 등록
           </button>
           <button type="button" className="link" disabled={busy} onClick={() => void run(() => api.hideName(s.name), null)}>숨기기</button>
@@ -183,7 +183,7 @@ function SeenNames({ roster, busy, run }: { roster: RosterView; busy: boolean; r
         <form className="chars-manual" onSubmit={(e) => {
           e.preventDefault();
           const name = manual.name.trim();
-          if (name) void run(() => api.registerManual(name, manual.cls.trim(), Number(manual.level) || 1), `${name}을(를) 등록했어요.`);
+          if (name) void run(() => api.registerManual(name, manual.cls.trim(), Number(manual.level) || 1), `${withReul(name)} 등록했어요.`);
         }}>
           <label>이름 <input value={manual.name} onChange={(e) => setManual({ ...manual, name: e.target.value })} /></label>
           <label>직업 <input value={manual.cls} onChange={(e) => setManual({ ...manual, cls: e.target.value })} /></label>

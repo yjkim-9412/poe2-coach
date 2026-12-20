@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
-  compareRows, josaReul, josaRo, newestOnly, pobCell, selectView, shouldShowStartLine, startLine, switchLine, undoLabel,
+  classLevel, compareRows, josaReul, withReul, josaRo, newestOnly, pobCell, selectView, shouldShowStartLine, startLine, switchLine, undoLabel,
 } from "./characters";
 import type { CharacterCard, RosterView } from "./types";
 
@@ -208,5 +208,26 @@ describe("pobCell (settings › 캐릭터 PoB 칸)", () => {
     expect(pobCell({ state: "asking", fileName: "a.xml", textKo: "이 파일이 맞나요?", treeKo: null }).kind).toBe("asking");
     const gone = pobCell({ state: "notFound", fileName: "a.xml", textKo: "파일을 못 찾았어요", treeKo: "패시브 트리는 가져오지 못했어요 · x" });
     expect(gone).toEqual({ kind: "notFound", head: "파일을 못 찾았어요", fileName: "a.xml", action: "다른 파일", note: "패시브 트리는 가져오지 못했어요 · x" });
+  });
+});
+
+describe("short texts shared by the character screens", () => {
+  test("class and level, leaving out what is unknown", () => {
+    expect(classLevel("몽크", 45)).toBe("몽크 Lv.45");
+    expect(classLevel(null, 12)).toBe("Lv.12");
+    expect(classLevel("워리어", 0)).toBe("워리어");
+    expect(classLevel(null, 0)).toBe("");
+  });
+
+  test("a name with its object particle", () => {
+    expect(withReul("번개몽크")).toBe("번개몽크를");
+    expect(withReul("얼음워리어")).toBe("얼음워리어를");
+    expect(withReul("검")).toBe("검을");
+    expect(withReul("TestChar")).toBe("TestChar(을)를");
+  });
+
+  test("the build row is the one shown strong", () => {
+    const roster: RosterView = { current: "c1", autoSwitch: true, toastOnSwitch: false, characters: [card("c1")], seen: [], hiddenCount: 0 };
+    expect(compareRows(roster, NOW).filter((r) => r.strong).map((r) => r.label)).toEqual(["고른 빌드"]);
   });
 });

@@ -34,6 +34,15 @@ pub struct Tracking {
 /// Said when what is changed is no longer the current character's: a switch came in between.
 pub(crate) const SWITCHING: &str = "캐릭터가 바뀌는 중이었어요. 다시 해 주세요.";
 
+/// Refuses with [`SWITCHING`] when the character a page asked for (`asked`) is not the one in place (`held`).
+pub(crate) fn same_character(held: &str, asked: &str) -> Result<(), String> {
+    if held == asked {
+        Ok(())
+    } else {
+        Err(SWITCHING.into())
+    }
+}
+
 /// The current character's records and gear in memory, with its id and the folder they belong to. They are kept
 /// under one lock, so a writer always saves data into the folder it came from, even while a switch is going on
 /// (spec 6.3).
@@ -194,9 +203,7 @@ impl AppState {
     /// Character `id`'s gear sync settings while it is the current character; refused once another is in place.
     pub(crate) fn gear_settings_of(&self, id: &str) -> Result<GearSettings, String> {
         let (held, settings) = self.gear_settings();
-        if held != id {
-            return Err(SWITCHING.into());
-        }
+        same_character(&held, id)?;
         Ok(settings)
     }
 
@@ -211,9 +218,7 @@ impl AppState {
     pub(crate) fn change_gear_of<R>(&self, id: &str, change: impl FnOnce(&Path, &mut GearStore) -> Result<R, String>) -> Result<R, String> {
         let mut slot = self.slot.lock().unwrap();
         let Slot { id: held, dir, gear, .. } = &mut *slot;
-        if held != id {
-            return Err(SWITCHING.into());
-        }
+        same_character(held, id)?;
         change(dir, gear)
     }
 
@@ -290,9 +295,7 @@ impl AppState {
     /// character; refused otherwise. Nothing changes when `change` refuses or the file cannot be saved.
     pub(crate) fn change_character_of<R>(&self, id: &str, change: impl FnOnce(&mut CharacterFile) -> Result<R, String>) -> Result<R, String> {
         let mut slot = self.slot.lock().unwrap();
-        if slot.id != id {
-            return Err(SWITCHING.into());
-        }
+        same_character(&slot.id, id)?;
         let mut next = slot.character.clone();
         let out = change(&mut next)?;
         if next != slot.character {
@@ -538,9 +541,7 @@ pub(crate) fn set_level_of(state: &AppState, id: &str, level: u8) -> Result<(), 
         return Err("레벨은 1부터 100까지예요.".into());
     }
     let mut t = state.tracking.lock().unwrap();
-    if t.id != id {
-        return Err(SWITCHING.into());
-    }
+    same_character(&t.id, id)?;
     t.progress.level = level;
     Ok(())
 }
@@ -649,9 +650,7 @@ pub fn import_character_tree(state: State<'_, AppState>, id: String, code: Strin
 /// [`import_tree`] for a paste on character `id`'s page: refused when another character is current by then.
 pub(crate) fn import_tree_for(state: &AppState, id: &str, code: &str, at: i64) -> Result<(), String> {
     let asked = state.origin();
-    if asked.id != id {
-        return Err(SWITCHING.into());
-    }
+    same_character(&asked.id, id)?;
     import_tree(state, &asked, code, at)
 }
 

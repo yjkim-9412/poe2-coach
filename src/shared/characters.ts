@@ -122,6 +122,8 @@ export interface CompareRow {
   cells: string[];
   /** For the three progress rows: each cell's bar, 0–100, or null when the cell has no numbers. */
   pct?: (number | null)[];
+  /** Shown strong: the build row. */
+  strong?: boolean;
 }
 
 /**
@@ -142,7 +144,7 @@ export function compareRows(roster: RosterView, nowMs = Date.now()): CompareRow[
   return [
     row("직업·레벨", (c) => `${classText(c)} · ${levelText(c)}`),
     row("진행 중인 막", (c) => (c.act ? actLabel(c.act) : NONE)),
-    row("고른 빌드", (c) => c.buildTitle ?? "고른 빌드 없음"),
+    { ...row("고른 빌드", (c) => c.buildTitle ?? "고른 빌드 없음"), strong: true },
     bar(0),
     bar(1),
     bar(2),
@@ -201,7 +203,7 @@ export function josaReul(name: string): "을" | "를" | "(을)를" {
  */
 export function switchLine(name: string, why: "log" | "startup", level: number | null): string {
   const to = `${name}${josaRo(name)} 바꿨어요.`;
-  if (why === "startup") return `로그를 보니 마지막으로 ${name}${josaReul(name)} 했어요. ${to}`;
+  if (why === "startup") return `로그를 보니 마지막으로 ${withReul(name)} 했어요. ${to}`;
   const seen = level === null ? "죽음" : `레벨업(${level})`;
   return `${to} 로그에 이 캐릭터의 ${seen}이 보였어요.`;
 }
@@ -214,6 +216,16 @@ export function startLine(name: string): string {
 /** The start-up line is for two or more characters not archived: with one there is nothing to switch to. */
 export function shouldShowStartLine(roster: RosterView): boolean {
   return activeCharacters(roster).length >= 2;
+}
+
+/** "몽크 Lv.45" after a name, leaving out an unknown class or level. */
+export function classLevel(cls: string | null, level: number): string {
+  return [cls, level > 0 && `Lv.${level}`].filter(Boolean).join(" ");
+}
+
+/** `name` with its object particle: "번개몽크를", "검을". */
+export function withReul(name: string): string {
+  return `${name}${josaReul(name)}`;
 }
 
 /** [{떠난 이름}(으)로 되돌리기] on the switch line. */

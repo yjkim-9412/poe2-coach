@@ -118,7 +118,7 @@ export function CharacterSelect({
           {select.preview && (
             <Preview
               card={select.preview}
-              rosterStamp={roster}
+              pobStamp={pobStamp(roster, select.preview.id)}
               startLabel={select.startLabel}
               canStart={select.canStart && !busy}
               onStart={() => select.preview && void start(select.preview.id)}
@@ -176,14 +176,14 @@ function SeenNames({ roster, busy, onRegister }: { roster: RosterView; busy: boo
 
 function Preview({
   card,
-  rosterStamp,
+  pobStamp,
   startLabel,
   canStart,
   onStart,
 }: {
   card: CardView;
-  /** A new roster reads the PoB question again. */
-  rosterStamp: RosterView;
+  /** The character's PoB line: when it changes, the question is read again. */
+  pobStamp: string;
   startLabel: string;
   canStart: boolean;
   onStart: () => void;
@@ -221,7 +221,7 @@ function Preview({
         ))}
       </div>
 
-      <PobQuestion key={card.id} id={card.id} stamp={rosterStamp} />
+      <PobQuestion key={card.id} id={card.id} stamp={pobStamp} />
 
       <div className="preview-start">
         <button type="button" className="primary start" disabled={!canStart} onClick={onStart}>
@@ -273,7 +273,7 @@ function CompareTable({
               {r.cells.map((cell, i) => {
                 const pct = r.pct?.[i];
                 return (
-                  <td key={cards[i].id} className={r.label === "고른 빌드" ? "strong" : undefined}>
+                  <td key={cards[i].id} className={r.strong ? "strong" : undefined}>
                     {pct === undefined || pct === null ? (
                       cell
                     ) : (
@@ -311,4 +311,10 @@ function CompareTable({
       </table>
     </div>
   );
+}
+
+/** What makes the preview ask about the PoB file again: its line in the roster, not every roster read. */
+function pobStamp(roster: RosterView, id: string): string {
+  const pob = roster.characters.find((c) => c.id === id)?.pob;
+  return pob ? `${pob.state}:${pob.fileName ?? ""}` : "";
 }

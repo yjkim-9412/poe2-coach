@@ -6,7 +6,7 @@
 use crate::account_check;
 use crate::characters::{self, PobLine};
 use crate::ai;
-use crate::commands::{AppState, SWITCHING};
+use crate::commands::{same_character, AppState};
 use crate::gamewin;
 use crate::store::{self, now, CardMode};
 use coach_core::gear::{read_gear, GearError, GearItem, GearSettings, GearSlot, GearStore, SyncOutcome, SyncResult, SyncSource, AfterSync};
@@ -346,9 +346,7 @@ async fn review_slot(app: &AppHandle, slot: GearSlot, again: bool, id: &str) -> 
         (slot.origin(), slot.gear.clone())
     };
     let (build, plan) = origin.plan(&state).ok_or("빌드를 먼저 골라 주세요. 코치 창의 빌드 가이드에서 고를 수 있어요.")?;
-    if id != origin.id {
-        return Err(SWITCHING.into());
-    }
+    same_character(&origin.id, id)?;
     let ask = review_request(&store, &plan, slot).ok_or("이 부위에는 리뷰할 장비가 없거나, 지금 레벨의 빌드 단계가 없어요.")?;
     let key = cache_key(&ask);
     if !again {
