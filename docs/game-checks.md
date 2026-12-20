@@ -7,18 +7,18 @@
 | 줄 | 현재 상태 | 확인 방법 |
 |---|---|---|
 | 지역 이동 `Generating level N area "…"` | 언어와 상관없이 같은 형식이라 인식해요 | 지역을 한 번 이동 |
-| 레벨업 `: 이름 (직업)의 레벨이 N이(가) 되었습니다` | 게임의 한국어 문구(exiled-exchange-2 `ko/client_strings.js`의 `LOG_LEVEL_UP`)로 인식해요. 실제 줄로는 아직 확인 못 했어요 | 레벨업 한 번 |
-| 사망 | 한국어 문구를 몰라서 인식하지 못해요(영어 `has been slain.`만 인식) | 한 번 사망 |
+| 레벨업 `: 이름(직업) 님이 N레벨이 되었습니다.` | **확인됨(2026-12-20, `KakaoClient.txt`).** 인식해요. 남은 것: 전직 뒤 직업 이름이 어떻게 나오는지, 파티원의 레벨업 줄도 로그에 나오는지 | 전직 한 번, 파티 플레이 |
+| 사망 | 한국어 문구를 몰라서 인식하지 못해요(영어 `has been slain.`만 인식). 아직 확인할 것 | 한 번 사망 |
 
-확인한 줄은 `crates/coach-core/tests/fixtures/kakao/client-sample.txt`에 넣고(캐릭터 이름은 `TestChar`로 바꾸기), `tests/log.rs`의 `parses_korean_sample` 테스트의 `#[ignore]`를 지워요. 한국어 사망 줄은 `src/log.rs`의 `PATTERNS` 표에 `("ko", Kind::Death, …)` 한 줄로 더해요.
+확인한 줄은 `crates/coach-core/tests/fixtures/kakao/client-sample.txt`에 넣어요(캐릭터 이름은 `TestChar`로 바꾸기). 한국어 사망 줄은 `src/log.rs`의 `PATTERNS` 표에 `("ko", Kind::Death, …)` 한 줄로 더하고, `tests/log.rs`의 `parses_korean_sample`에 죽음 확인을 더해요.
 
 **실제 로그에서 본 것(2026-12-19, 83,634줄):**
 - 지역 이동 `Generating level 4 area "G1_4"` 바로 뒤에 `[LOADING SCREEN] (그렐우드) Duration = …`가 와요. 한국어 지역 이름은 이 줄에서 얻을 수 있어요(앱은 아직 쓰지 않아요).
 - 그 밖에 게임에 관한 줄은 빌드 가이드 다시 읽기 `[BuildPlanner] Successfully loaded build '…'`, 자리 비움 `: 자리 비움 모드를 설정했습니다`·`해제했습니다`, 게임 시작 `***** KAKAO LOG FILE OPENING *****`, 종료 `Closing game gracefully`, 채팅(`#`, `$` 등으로 시작하는 줄)이에요. 채팅 줄은 앱이 읽지 않아요.
 - 줄의 84%는 파일 내려받기(`Queue`·`Got`·`Requesting`)예요. "passive"가 들어간 197줄도 모두 패시브 트리 그림 파일 내려받기라, **찍은 패시브는 로그에 나오지 않아요.** 장비·젬·오브·퀘스트 보상도 나오지 않아요.
-- 이 시간 동안 레벨업과 사망 줄은 한 번도 나오지 않았어요.
+- 이 시간 동안에는 레벨업과 사망 줄이 한 번도 나오지 않았어요. 레벨업 줄은 2026-12-20에 따로 확인했고(위 표), 사망 줄은 아직 못 봤어요.
 
-**한국어 레벨업 줄이 끝내 안 나오면(설계 4.3 #2의 대안):** 레벨은 앱에서 직접 입력하고, 레벨에 따라 바뀌는 카드는 입력한 레벨로 계산해요. **사망 줄이 안 나오면:** 사망 카드를 빼요.
+**사망 줄이 안 나오면:** 사망 카드를 빼요.
 
 ## 관리자 권한 (2026-12-19 확인)
 

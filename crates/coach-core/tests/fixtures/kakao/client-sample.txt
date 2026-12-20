@@ -1,0 +1,2 @@
+2026/12/19 17:24:35 335316234 2caa05ff [DEBUG Client 20196] Generating level 4 area "G1_4" with seed 1851905332
+2026/12/20 14:18:51 410570437 3ef23181 [INFO Client 37420] : TestChar(몽크) 님이 6레벨이 되었습니다.

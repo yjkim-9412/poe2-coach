@@ -26,12 +26,12 @@ enum Kind {
 }
 
 /// Every recognised line: (language, kind, pattern). System messages follow "] : "; chat lines never do.
-/// The Korean level-up text comes from the game's Korean client strings (exiled-exchange-2 `ko/client_strings.js`).
+/// The Korean level-up line `이름(직업) 님이 N레벨이 되었습니다.` was confirmed in KakaoClient.txt on 2026-12-20.
 /// The Korean death line is not known yet: it is added from the game check (Task G, spec 4.3 #2).
 const PATTERNS: &[(&str, Kind, &str)] = &[
     ("any", Kind::Area, r#"\] Generating level (?<level>\d+) area "(?<area>[^"]+)""#),
     ("en", Kind::LevelUp, r"\] : (?<char>\S+) \((?<class>[^)]+)\) is now level (?<level>\d+)$"),
-    ("ko", Kind::LevelUp, r"\] : (?<char>\S+) \((?<class>[^)]+)\)의 레벨이 (?<level>\d+)이\(가\) 되었습니다$"),
+    ("ko", Kind::LevelUp, r"\] : (?<char>[^\s(]+)\((?<class>[^)]+)\) 님이 (?<level>\d+)레벨이 되었습니다\.?$"),
     ("en", Kind::Death, r"\] : (?<char>\S+) has been slain\.$"),
 ];
 
