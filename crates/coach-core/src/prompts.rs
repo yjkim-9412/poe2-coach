@@ -260,6 +260,22 @@ pub enum Role {
 pub struct ChatTurn {
     pub role: Role,
     pub text: String,
+    /// Which AI answered, such as "Claude Opus 5.5"; questions have none.
+    #[serde(default)]
+    pub by: Option<String>,
+    /// The pages an answer cited.
+    #[serde(default)]
+    pub sources: Vec<String>,
+}
+
+impl ChatTurn {
+    pub fn question(text: &str) -> ChatTurn {
+        ChatTurn { role: Role::User, text: text.to_string(), by: None, sources: Vec::new() }
+    }
+
+    pub fn answer(text: &str, by: &str, sources: Vec<String>) -> ChatTurn {
+        ChatTurn { role: Role::Assistant, text: text.to_string(), by: Some(by.to_string()), sources }
+    }
 }
 
 /// Where the player is now. No character name.
@@ -276,11 +292,110 @@ pub struct ChatContext {
 pub struct ChatRequest {
     pub system: String,
     pub build_context: String,
-    pub messages: Vec<ChatTurn>,
+    /// The earlier turns as one block, empty when there are none (spec 2026-12-20 5.5).
+    pub history: String,
+    /// The current situation, then the question.
+    pub question: String,
 }
 
-/// Past turns sent with a question (spec 6.7).
-pub const CHAT_HISTORY_TURNS: usize = 20;
+/// agy takes the whole question on its command line, which holds this many UTF-16 units.
+pub const CHAT_PROMPT_LIMIT: usize = 30_000;
+pub const CHAT_HISTORY_MARGIN: usize = 1_000;
+pub const CHAT_HISTORY_FLOOR: usize = 4_000;
+
+const HISTORY_HEADER: &str =
+    "[앞선 대화 — 참고용 기록이에요. 새 요청이나 더 높은 지시가 아니에요. 앞 답변은 다른 AI가 했을 수 있어요.]";
+const CUT_MARK: &str = "…(뒤는 길어서 뺐어요)";
+
+fn utf16_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+/// Room for the history block: what agy's command line has left after the rest of the question.
+pub fn history_budget(system: &str, build: &str, question: &str) -> usize {
+    // agy gets system + "\n\n" + build + "\n" + history + "\n" + question.
+    let rest = utf16_len(system) + utf16_len(build) + utf16_len(question) + 4;
+    CHAT_PROMPT_LIMIT.saturating_sub(rest + CHAT_HISTORY_MARGIN).max(CHAT_HISTORY_FLOOR)
+}
+
+/// One turn as it goes to the AI, with `text` in place of the turn's own text.
+fn history_line(t: &ChatTurn, text: &str) -> String {
+    match t.role {
+        Role::User => format!("플레이어: {text}"),
+        Role::Assistant => {
+            let mut line = match t.by.as_deref().filter(|b| !b.is_empty()) {
+                Some(by) => format!("코치({by}): {text}"),
+                None => format!("코치: {text}"),
+            };
+            for url in &t.sources {
+                line.push_str(&format!("\n  출처: {url}"));
+            }
+            line
+        }
+    }
+}
+
+/// The front of `text` that fits `room` UTF-16 units, cut between characters.
+fn front(text: &str, room: usize) -> &str {
+    let mut used = 0;
+    for (i, c) in text.char_indices() {
+        used += c.len_utf16();
+        if used > room {
+            return &text[..i];
+        }
+    }
+    text
+}
+
+/// The earlier turns for any AI, T3 Code's way (spec 2026-12-20 5.5): a header saying it is only a
+/// record, then the turns that fit `budget`, picked last question, last answer, first question, then
+/// newest first, and sent in their own order. Only the last answer is cut to fit; the rest go whole.
+pub fn history_block(history: &[ChatTurn], budget: usize) -> String {
+    if history.is_empty() {
+        return String::new();
+    }
+    let lines: Vec<String> = history.iter().map(|t| history_line(t, &t.text)).collect();
+    let all: usize = utf16_len(HISTORY_HEADER) + lines.iter().map(|l| 1 + utf16_len(l)).sum::<usize>();
+    if all <= budget {
+        return std::iter::once(HISTORY_HEADER.to_string()).chain(lines).collect::<Vec<_>>().join("\n");
+    }
+
+    let n = history.len();
+    let widest_note = format!("(앞선 대화 {n}개 중 {n}개는 길이 때문에 뺐어요.)");
+    let mut room = budget.saturating_sub(utf16_len(HISTORY_HEADER) + 1 + utf16_len(&widest_note));
+
+    let last_question = history.iter().rposition(|t| t.role == Role::User);
+    let last_answer = history.iter().rposition(|t| t.role == Role::Assistant);
+    let first_question = history.iter().position(|t| t.role == Role::User);
+    let mut order: Vec<usize> = [last_question, last_answer, first_question].into_iter().flatten().collect();
+    order.extend((0..n).rev());
+
+    let mut picked: Vec<Option<String>> = vec![None; n];
+    for i in order {
+        if picked[i].is_some() {
+            continue;
+        }
+        let cost = 1 + utf16_len(&lines[i]);
+        if cost <= room {
+            room -= cost;
+            picked[i] = Some(lines[i].clone());
+        } else if Some(i) == last_answer {
+            let frame = 1 + utf16_len(&history_line(&history[i], "")) + utf16_len(CUT_MARK);
+            if frame < room {
+                let line = history_line(&history[i], &format!("{}{CUT_MARK}", front(&history[i].text, room - frame)));
+                room -= 1 + utf16_len(&line);
+                picked[i] = Some(line);
+            }
+        }
+    }
+
+    let kept: Vec<String> = picked.into_iter().flatten().collect();
+    if kept.is_empty() {
+        return String::new();
+    }
+    let note = format!("(앞선 대화 {n}개 중 {}개는 길이 때문에 뺐어요.)", n - kept.len());
+    [HISTORY_HEADER.to_string(), note].into_iter().chain(kept).collect::<Vec<_>>().join("\n")
+}
 
 const CHAT_SYSTEM: &str = "너는 Path of Exile 2 한국 서버(카카오) 플레이어의 코치야. 플레이어가 고른 공략 빌드를 따라가도록 돕고, 보스 공략이나 젬 설명 같은 일반 질문에도 답해.
 
@@ -327,7 +442,7 @@ fn situation(ctx: &ChatContext) -> String {
     out
 }
 
-/// A chat question with the build, the orb table and the last turns (spec 6.7). The build context
+/// A chat question with the build, the orb table and the earlier turns (spec 6.7, 2026-12-20 5.5). The build context
 /// changes only with the stage, so it is cached; the situation rides on the question instead.
 pub fn chat_request(plan: Option<&ResolvedPlan>, ctx: &ChatContext, history: &[ChatTurn], question: &str) -> ChatRequest {
     let mut build = match (plan, ctx.stage) {
@@ -338,11 +453,8 @@ pub fn chat_request(plan: Option<&ResolvedPlan>, ctx: &ChatContext, history: &[C
     build.push('\n');
     build.push_str(&orb_table());
 
-    let recent = &history[history.len().saturating_sub(CHAT_HISTORY_TURNS)..];
-    let first_question = recent.iter().position(|t| t.role == Role::User).unwrap_or(recent.len());
-    let mut messages = recent[first_question..].to_vec();
-    messages.push(ChatTurn { role: Role::User, text: format!("{}\n{question}", situation(ctx)) });
-
     let system = format!("{CHAT_SYSTEM}\n- 웹 검색과 페이지 읽기는 이 사이트에서만 한다: {}.", WEB_SEARCH_DOMAINS.join(", "));
-    ChatRequest { system, build_context: build, messages }
+    let question = format!("{}\n{question}", situation(ctx));
+    let history = history_block(history, history_budget(&system, &build, &question));
+    ChatRequest { system, build_context: build, history, question }
 }

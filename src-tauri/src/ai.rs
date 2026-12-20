@@ -4,7 +4,7 @@
 //! answers. Each runs in an empty folder without file tools and reads its question from stdin.
 
 use coach_core::prompts::{
-    parse_verdict, sanitize_verdict, ChatRequest, ItemEvalRequest, ItemVerdict, Role, TextRequest, WEB_SEARCH_DOMAINS,
+    parse_verdict, sanitize_verdict, ChatRequest, ItemEvalRequest, ItemVerdict, TextRequest, WEB_SEARCH_DOMAINS,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -99,17 +99,12 @@ impl Ask {
     /// The tools are asked once per question, so the earlier turns go into the prompt.
     fn chat(r: &ChatRequest) -> Ask {
         let mut prompt = r.build_context.clone();
-        if let Some((last, earlier)) = r.messages.split_last() {
-            if !earlier.is_empty() {
-                prompt.push_str("\n[앞선 대화]\n");
-                for t in earlier {
-                    let who = if t.role == Role::User { "플레이어" } else { "코치" };
-                    prompt.push_str(&format!("{who}: {}\n", t.text));
-                }
-            }
+        prompt.push('\n');
+        if !r.history.is_empty() {
+            prompt.push_str(&r.history);
             prompt.push('\n');
-            prompt.push_str(&last.text);
         }
+        prompt.push_str(&r.question);
         Ask { system: r.system.clone(), prompt, web_search: true }
     }
 }
@@ -523,7 +518,6 @@ pub fn status() -> Vec<ToolStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use coach_core::prompts::ChatTurn;
     use std::collections::HashMap;
     use std::sync::Mutex;
 
@@ -615,15 +609,14 @@ mod tests {
         let r = ChatRequest {
             system: "규칙".into(),
             build_context: "빌드".into(),
-            messages: vec![
-                ChatTurn { role: Role::User, text: "첫 질문".into() },
-                ChatTurn { role: Role::Assistant, text: "첫 답".into() },
-                ChatTurn { role: Role::User, text: "[지금 상황]\n새 질문".into() },
-            ],
+            history: "[앞선 대화]\n플레이어: 첫 질문\n코치(Claude Opus 5.5): 첫 답".into(),
+            question: "[지금 상황]\n새 질문".into(),
         };
         let a = Ask::chat(&r);
         assert!(a.web_search);
-        assert_eq!(a.prompt, "빌드\n[앞선 대화]\n플레이어: 첫 질문\n코치: 첫 답\n\n[지금 상황]\n새 질문");
+        assert_eq!(a.prompt, "빌드\n[앞선 대화]\n플레이어: 첫 질문\n코치(Claude Opus 5.5): 첫 답\n[지금 상황]\n새 질문");
+        let alone = Ask::chat(&ChatRequest { history: String::new(), ..r });
+        assert_eq!(alone.prompt, "빌드\n[지금 상황]\n새 질문");
     }
 
     #[test]
@@ -696,7 +689,8 @@ mod tests {
         ChatRequest {
             system: "규칙".into(),
             build_context: "빌드".into(),
-            messages: vec![ChatTurn { role: Role::User, text: "질문".into() }],
+            history: String::new(),
+            question: "질문".into(),
         }
     }
 

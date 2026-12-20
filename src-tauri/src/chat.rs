@@ -5,7 +5,7 @@ use crate::commands::AppState;
 use crate::store;
 use crate::watch::{act_label, fit_label};
 use coach_core::progress::{nearest_stage, ActKey};
-use coach_core::prompts::{chat_request, ChatContext, ChatTurn, Fit, Role};
+use coach_core::prompts::{chat_request, ChatContext, ChatTurn, Fit};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager};
@@ -112,8 +112,9 @@ pub fn open_link(app: AppHandle, url: String) -> Result<(), String> {
 
 /// Keeps a question with its answer; a question without an answer is not kept.
 fn remember(history: &mut Vec<ChatTurn>, question: &str, answer: &str) {
-    history.push(ChatTurn { role: Role::User, text: question.to_string() });
-    history.push(ChatTurn { role: Role::Assistant, text: answer.to_string() });
+    history.push(ChatTurn::question(question));
+    // Who answered and the sources are filled in when the chat picks its AI.
+    history.push(ChatTurn::answer(answer, "", Vec::new()));
 }
 
 #[cfg(test)]
