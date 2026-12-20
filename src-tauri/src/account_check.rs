@@ -4,7 +4,7 @@
 
 use crate::accounts::{self, AccountStatus, Reason, SignIn, UsageWindow};
 use crate::ai::{self, Provider, Skip, CHAIN};
-use crate::switch::now;
+use crate::store::now;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;

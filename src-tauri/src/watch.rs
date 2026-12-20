@@ -205,7 +205,7 @@ pub fn run_log(app: AppHandle) {
         };
         let restored = restore(&path, RESTORE_BYTES).unwrap_or_default();
         let tail = LogTail::open_at_end(&path);
-        let start = switch::on_restore(&state, &restored, switch::now());
+        let start = switch::on_restore(&state, &restored, store::now());
         state.tracking.lock().unwrap().log_path = Some(path.clone());
         let _ = app.emit("characters-changed", ());
         emit_progress(&app);
@@ -228,7 +228,7 @@ pub fn run_log(app: AppHandle) {
         };
         loop {
             std::thread::sleep(LOG_POLL_EVERY);
-            if switch::flush_due(&state, switch::now()) {
+            if switch::flush_due(&state, store::now()) {
                 let _ = app.emit("characters-changed", ());
             }
             let other = {
@@ -247,7 +247,7 @@ pub fn run_log(app: AppHandle) {
 }
 
 fn handle_event(app: &AppHandle, event: &LogEvent) {
-    let line = switch::on_line(&switch::Parts::of(app), event, switch::now(), &crate::gear::game_running);
+    let line = switch::on_line(&switch::Parts::of(app), event, store::now(), &crate::gear::game_running);
     if let Some(switched) = &line.switched {
         switch::announce(app, switched);
     }

@@ -784,7 +784,7 @@ pub async fn pob_proposal(app: AppHandle, id: String) -> Result<Option<PobPropos
 /// [맞아요]: the file asked about becomes character `id`'s, read at once when it is the current character.
 #[tauri::command]
 pub fn confirm_pob_file(app: AppHandle, id: String, path: String) -> Result<(), String> {
-    let imported = confirm(&app.state::<AppState>(), &app.state::<Gear>(), &id, &path, switch::now())?;
+    let imported = confirm(&app.state::<AppState>(), &app.state::<Gear>(), &id, &path, store::now())?;
     linked(&app, &id, imported);
     Ok(())
 }
@@ -809,7 +809,7 @@ pub async fn choose_pob_file(app: AppHandle, id: String) -> Result<Option<String
     .map_err(|e| e.to_string())?;
     let Some(path) = picked else { return Ok(None) };
     let name = file_name(&path);
-    let imported = choose(&app.state::<AppState>(), &app.state::<Gear>(), &id, path, switch::now())?;
+    let imported = choose(&app.state::<AppState>(), &app.state::<Gear>(), &id, path, store::now())?;
     linked(&app, &id, imported);
     Ok(Some(name))
 }
@@ -968,7 +968,7 @@ fn confirmed_ascendancy(file: &CharacterFile, settings: &GearSettings) -> Option
 #[tauri::command]
 pub async fn register_character(app: AppHandle, name: String) -> Result<String, String> {
     blocking(app, move |app| {
-        let id = register_seen(&app.state::<AppState>(), &name, switch::now(), &pob_files());
+        let id = register_seen(&app.state::<AppState>(), &name, store::now(), &pob_files());
         registered(app);
         id
     })
@@ -979,7 +979,7 @@ pub async fn register_character(app: AppHandle, name: String) -> Result<String, 
 #[tauri::command]
 pub async fn register_manual(app: AppHandle, name: String, class: String, level: u8) -> Result<String, String> {
     blocking(app, move |app| {
-        let id = register_manual_in(&app.state::<AppState>(), &name, &class, level, switch::now(), &pob_files());
+        let id = register_manual_in(&app.state::<AppState>(), &name, &class, level, store::now(), &pob_files());
         registered(app);
         id
     })
@@ -1002,25 +1002,25 @@ pub async fn switch_character(app: AppHandle, id: String) -> Result<(), String> 
 /// [숨기기] on a name in '로그에서 본 이름'.
 #[tauri::command]
 pub async fn hide_name(app: AppHandle, name: String) -> Result<(), String> {
-    roster_change(app, move |state| hide_name_in(state, &name, switch::now())).await
+    roster_change(app, move |state| hide_name_in(state, &name, store::now())).await
 }
 
 /// "숨긴 이름 N개 · 다시 보기": hidden names are listed again when the log next shows them.
 #[tauri::command]
 pub async fn show_hidden_names(app: AppHandle) -> Result<(), String> {
-    roster_change(app, |state| show_hidden_in(state, switch::now())).await
+    roster_change(app, |state| show_hidden_in(state, store::now())).await
 }
 
 /// [보관]: off the list and never switched to; the records stay. Not the current character.
 #[tauri::command]
 pub async fn archive_character(app: AppHandle, id: String) -> Result<(), String> {
-    roster_change(app, move |state| archive_in(state, &id, switch::now())).await
+    roster_change(app, move |state| archive_in(state, &id, store::now())).await
 }
 
 /// [되살리기].
 #[tauri::command]
 pub async fn unarchive_character(app: AppHandle, id: String) -> Result<(), String> {
-    roster_change(app, move |state| unarchive_in(state, &id, switch::now())).await
+    roster_change(app, move |state| unarchive_in(state, &id, store::now())).await
 }
 
 /// [기록 지우기] on an archived character, after the screen's "되돌릴 수 없어요" confirmation. See [`delete_in`].
@@ -1031,7 +1031,7 @@ pub async fn delete_character(app: AppHandle, id: String) -> Result<(), String> 
             app.state::<ChatState>().forget(&id);
             app.state::<Gear>().forget(&id);
         };
-        let deleted = delete_in(&app.state::<AppState>(), &id, switch::now(), &to_recycle_bin, &|dir| std::fs::remove_dir_all(dir), &forget);
+        let deleted = delete_in(&app.state::<AppState>(), &id, store::now(), &to_recycle_bin, &|dir| std::fs::remove_dir_all(dir), &forget);
         if deleted.is_ok() || !app.state::<AppState>().has_character(&id) {
             changed(app);
         }
@@ -1043,17 +1043,17 @@ pub async fn delete_character(app: AppHandle, id: String) -> Result<(), String> 
 /// 자동 전환 (spec 6.3).
 #[tauri::command]
 pub async fn set_auto_switch(app: AppHandle, on: bool) -> Result<(), String> {
-    roster_change(app, move |state| set_roster_flag(state, switch::now(), |r| r.auto_switch = on)).await
+    roster_change(app, move |state| set_roster_flag(state, store::now(), |r| r.auto_switch = on)).await
 }
 
 /// 자동으로 바뀔 때 게임 위에 알리기 (spec 6.3).
 #[tauri::command]
 pub async fn set_toast_on_switch(app: AppHandle, on: bool) -> Result<(), String> {
-    roster_change(app, move |state| set_roster_flag(state, switch::now(), |r| r.toast_on_switch = on)).await
+    roster_change(app, move |state| set_roster_flag(state, store::now(), |r| r.toast_on_switch = on)).await
 }
 
 /// Runs `work` off the main thread: these read and write files.
-async fn blocking<T: Send + 'static>(app: AppHandle, work: impl FnOnce(&AppHandle) -> Result<T, String> + Send + 'static) -> Result<T, String> {
+pub(crate) async fn blocking<T: Send + 'static>(app: AppHandle, work: impl FnOnce(&AppHandle) -> Result<T, String> + Send + 'static) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(move || work(&app)).await.map_err(|e| e.to_string())?
 }
 

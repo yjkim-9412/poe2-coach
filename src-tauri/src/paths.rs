@@ -98,14 +98,15 @@ pub fn log_in_installs_now() -> Option<PathBuf> {
     newest(&log_candidates(&kept(&ROOTS, Instant::now(), Duration::ZERO, roots)))
 }
 
-/// The value in `cache` while it is younger than `ttl` at `now`; else one from `read`, kept with `now`.
+/// The value in `cache` while it is younger than `ttl` at `now`; else one from `read`, kept with `now`. `read` runs
+/// with the cache unlocked: a slow or failing read holds up no other caller.
 fn kept<T: Clone>(cache: &Mutex<Option<(Instant, T)>>, now: Instant, ttl: Duration, read: impl FnOnce() -> T) -> T {
-    let mut cache = cache.lock().unwrap();
-    if let Some((_, value)) = cache.as_ref().filter(|(at, _)| now.saturating_duration_since(*at) < ttl) {
-        return value.clone();
+    let held = cache.lock().unwrap().as_ref().filter(|(at, _)| now.saturating_duration_since(*at) < ttl).map(|(_, v)| v.clone());
+    if let Some(value) = held {
+        return value;
     }
     let value = read();
-    *cache = Some((now, value.clone()));
+    *cache.lock().unwrap() = Some((now, value.clone()));
     value
 }
 
@@ -308,6 +309,8 @@ mod tests {
         assert_eq!(kept(&cache, t0 + Duration::from_secs(59), ROOTS_FOR, read), 1, "kept");
         assert_eq!(kept(&cache, t0 + ROOTS_FOR, ROOTS_FOR, read), 2, "a minute on: read again");
         assert_eq!(kept(&cache, t0 + ROOTS_FOR, Duration::ZERO, read), 3, "read now when asked");
+        let other = Mutex::new(None);
+        assert!(kept(&other, t0, ROOTS_FOR, || other.try_lock().is_ok()), "read with the cache unlocked");
     }
 
     fn log_at(dir: &Path, rel: &str) -> PathBuf {

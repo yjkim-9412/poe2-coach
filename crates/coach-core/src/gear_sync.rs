@@ -93,39 +93,50 @@ impl Nudger {
         Some(self.nudged_level.map_or(since, |n| n.max(since)).saturating_add(NUDGE_LEVELS))
     }
 
-    /// A reminder for this log line, if one is due: only while the game is running. `last` is `None` before the first
-    /// sync. `game_running` is asked only when a reminder would come.
-    pub fn on_event(
-        &mut self,
-        event: &LogEvent,
-        now: i64,
-        game_running: impl FnOnce() -> bool,
-        settings: &GearSettings,
-        last: Option<LastSync>,
-    ) -> Option<Nudge> {
+    /// Whether this log line brings a reminder while the game runs: the game window needs looking for only then.
+    /// `last` is `None` before the first sync.
+    pub fn is_due(&self, event: &LogEvent, now: i64, settings: &GearSettings, last: Option<LastSync>) -> bool {
+        self.due(event, now, settings, last).is_some()
+    }
+
+    /// A reminder for this log line, if one is due and the game is running. `last` is `None` before the first sync.
+    pub fn on_event(&mut self, event: &LogEvent, now: i64, game_running: bool, settings: &GearSettings, last: Option<LastSync>) -> Option<Nudge> {
         if let LogEvent::LevelUp { level, .. } = event {
             self.level = Some(*level);
         }
+        let nudge = self.due(event, now, settings, last).filter(|_| game_running)?;
+        if let LogEvent::LevelUp { level, .. } = event {
+            self.nudged_level = Some(*level);
+        }
+        self.last_nudge_at = Some(now);
+        // A level reminder stays the sync bar's reason over a later town one.
+        if !matches!((&self.pending, nudge.why), (Some(p), NudgeWhy::Town) if matches!(p.why, NudgeWhy::Level { .. })) {
+            self.pending = Some(nudge.clone());
+        }
+        Some(nudge)
+    }
+
+    /// The reminder this log line brings while the game runs; nothing is kept.
+    fn due(&self, event: &LogEvent, now: i64, settings: &GearSettings, last: Option<LastSync>) -> Option<Nudge> {
         let last = last?;
-        let nudge = match event {
+        match event {
             LogEvent::LevelUp { level, .. } if settings.nudge_level => {
                 let since = last.level?;
-                if *level < self.next_level(Some(last))? || !game_running() {
+                if *level < self.next_level(Some(last))? {
                     return None;
                 }
-                self.nudged_level = Some(*level);
                 let gained = level - since;
-                Nudge {
+                Some(Nudge {
                     why: NudgeWhy::Level { gained },
                     title_ko: TITLE.into(),
                     line_ko: format!("레벨 {level} · 동기화한 뒤 {gained} 올랐어요"),
                     hint_ko: hint(settings),
-                }
+                })
             }
             LogEvent::AreaEntered { area_id, .. } if settings.nudge_town && is_town(area_id) => {
                 let old_sync = now - last.at >= NUDGE_GAP_SECS;
                 let quiet = self.last_nudge_at.is_none_or(|t| now - t >= NUDGE_GAP_SECS);
-                if !(old_sync && quiet && game_running()) {
+                if !(old_sync && quiet) {
                     return None;
                 }
                 let place = if is_hideout(area_id) { "은신처에 들어왔어요" } else { "마을에 들어왔어요" };
@@ -133,15 +144,9 @@ impl Nudger {
                     Some(l) => format!("레벨 {l} · {place}"),
                     None => place.to_string(),
                 };
-                Nudge { why: NudgeWhy::Town, title_ko: TITLE.into(), line_ko, hint_ko: hint(settings) }
+                Some(Nudge { why: NudgeWhy::Town, title_ko: TITLE.into(), line_ko, hint_ko: hint(settings) })
             }
-            _ => return None,
-        };
-        self.last_nudge_at = Some(now);
-        // A level reminder stays the sync bar's reason over a later town one.
-        if !matches!((&self.pending, nudge.why), (Some(p), NudgeWhy::Town) if matches!(p.why, NudgeWhy::Level { .. })) {
-            self.pending = Some(nudge.clone());
+            _ => None,
         }
-        Some(nudge)
     }
 }

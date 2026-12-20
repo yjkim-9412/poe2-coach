@@ -227,6 +227,11 @@ pub fn save_state(dir: &Path, s: &State) -> io::Result<()> {
 /// How history files name a day.
 const DAY: &str = "%Y-%m-%d";
 
+/// Now, Unix seconds.
+pub fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
 /// Today's date in local time (`YYYY-MM-DD`).
 pub fn today() -> String {
     chrono::Local::now().format(DAY).to_string()

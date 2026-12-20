@@ -5,7 +5,7 @@
 use crate::characters::{self, FIRST};
 use crate::commands::{emit_progress, from_record, AppState, Slot, SWITCHING};
 use crate::gear::{self, Gear};
-use crate::store::DeathMark;
+use crate::store::{now, DeathMark};
 use coach_core::gear_sync::Nudge;
 use coach_core::log::{LogEvent, Restored};
 use coach_core::progress::{ActKey, Card, Progress};
@@ -93,11 +93,6 @@ pub(crate) struct Start {
     /// The character to switch to: the log's last named line was another registered one's.
     pub switch_to: Option<String>,
     pub notice: Option<StartupNotice>,
-}
-
-/// Now, Unix seconds.
-pub fn now() -> i64 {
-    chrono::Utc::now().timestamp()
 }
 
 /// Makes `id` the current character and tells every window.
@@ -1041,19 +1036,42 @@ Item Level: 20
     #[test]
     fn an_evaluated_item_is_saved_into_its_own_characters_gear_only() {
         let w = World::build(&[(A, 20), (B, 30)], two_builds);
-        with_plans(&w);
-        let (_, plan) = w.state.plan_of("a.json".into()).expect("a.json in the catalog");
-        let crate::hotkeys::Prepared::Ready(eval) = crate::hotkeys::prepare(BODY, Some(&plan), 10, true) else { panic!("a card") };
-        crate::hotkeys::keep_eval(&w.state.origin(), &eval.card, "app", None).unwrap();
-        let at = store::list_item_evals(&char_dir(&w.data, "c1"), 1)[0]["at"].as_str().unwrap().to_string();
+        let at = an_evaluation_of_a(&w);
         switch(&w.parts(), "c2", SwitchWhy::Manual, 1000).unwrap();
-        assert!(gear::save_evaluated(&w.state, &at, 1000).is_err(), "A's evaluation is not B's");
-        let worn = |id: &str| GearStore::load(&char_dir(&w.data, id)).current.is_some_and(|s| !s.items.is_empty());
-        assert_eq!((worn("c1"), worn("c2")), (false, false));
+        assert_eq!(gear::save_evaluated(&w.state, &at, 1000), Err("저장할 평가를 찾지 못했어요.".to_string()), "A's evaluation is not B's");
+        assert_eq!((worn(&w, "c1"), worn(&w, "c2")), (false, false));
         assert!(w.state.gear_now().current.is_none(), "nor B's gear in place");
         switch(&w.parts(), "c1", SwitchWhy::Manual, 1001).unwrap();
         gear::save_evaluated(&w.state, &at, 1002).unwrap();
-        assert_eq!((worn("c1"), worn("c2")), (true, false), "into A's gear only");
+        assert_eq!((worn(&w, "c1"), worn(&w, "c2")), (true, false), "into A's gear only");
+    }
+
+    /// A's evaluation is found while A is current, then a switch puts B in place before it is saved: refused, and
+    /// neither gear changes.
+    #[test]
+    fn an_evaluated_item_found_before_a_switch_is_not_saved_after_it() {
+        let w = World::build(&[(A, 20), (B, 30)], two_builds);
+        let at = an_evaluation_of_a(&w);
+        let between = || {
+            switch(&w.parts(), "c2", SwitchWhy::Manual, 1000).unwrap();
+        };
+        assert_eq!(gear::save_evaluated_with(&w.state, &at, 1000, &between), Err(SWITCHING.to_string()));
+        assert_eq!((worn(&w, "c1"), worn(&w, "c2")), (false, false));
+        assert!(w.state.gear_now().current.is_none(), "nor B's gear in place");
+    }
+
+    /// An F2 evaluation kept in A's records, with plans read; its `at`.
+    fn an_evaluation_of_a(w: &World) -> String {
+        with_plans(w);
+        let (_, plan) = w.state.plan_of("a.json".into()).expect("a.json in the catalog");
+        let crate::hotkeys::Prepared::Ready(eval) = crate::hotkeys::prepare(BODY, Some(&plan), 10, true) else { panic!("a card") };
+        crate::hotkeys::keep_eval(&w.state.origin(), &eval.card, "app", None).unwrap();
+        store::list_item_evals(&char_dir(&w.data, "c1"), 1)[0]["at"].as_str().unwrap().to_string()
+    }
+
+    /// Whether character `id`'s saved gear has items.
+    fn worn(w: &World, id: &str) -> bool {
+        GearStore::load(&char_dir(&w.data, id)).current.is_some_and(|s| !s.items.is_empty())
     }
 
     /// A pasted tree is kept with the build of the character it was read for: refused once a switch put another

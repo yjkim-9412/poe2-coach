@@ -8,8 +8,7 @@ use crate::characters::{self, PobLine};
 use crate::ai;
 use crate::commands::{AppState, SWITCHING};
 use crate::gamewin;
-use crate::store::{self, CardMode};
-use crate::switch::now;
+use crate::store::{self, now, CardMode};
 use coach_core::gear::{read_gear, GearError, GearItem, GearSettings, GearSlot, GearStore, SyncOutcome, SyncResult, SyncSource, AfterSync};
 use coach_core::gear_sync::{LastSync, Nudge, Nudger};
 use coach_core::gear_view::{gear_view, place, review_request, GearAsk, GearView, Verdict};
@@ -308,8 +307,10 @@ pub(crate) fn announce_sync(app: &AppHandle, id: &str, outcome: Option<SyncOutco
 /// progress is that character's; otherwise the snapshot takes PoB's.
 pub(crate) fn sync_store(state: &AppState, gear: &Gear, id: &str, source: SyncSource, text: Result<&str, GearError>, now: i64) -> (Option<SyncOutcome>, AfterSync) {
     let level = state.progress_if(id).map(|p| p.level).filter(|l| *l > 0);
+    // Read before the slot lock is taken: a big file takes a while, and the log and every screen wait on that lock.
+    let read = text.and_then(read_gear);
     let synced = state.change_gear_of(id, |dir, store| {
-        let outcome = match text.and_then(read_gear) {
+        let outcome = match read {
             Ok(read) => Some(store.apply(read, source, now, level)),
             Err(e) => {
                 store.fail(&e, source, now);
@@ -376,7 +377,8 @@ async fn review_slot(app: &AppHandle, slot: GearSlot, again: bool, for_id: Optio
     Ok(Review::Answered(Answer { verdict, model: by.label().to_string(), at: chrono::Local::now().to_rfc3339() }))
 }
 
-#[tauri::command(async)]
+/// On the main thread, as the events that ask for it: the answer never lands after a newer gear-changed.
+#[tauri::command]
 pub fn get_gear(app: AppHandle) -> GearPayload {
     payload(&app)
 }
@@ -447,6 +449,11 @@ pub fn gear_save_evaluated(app: AppHandle, at: String) -> Result<String, String>
 /// The current character's item evaluation saved at `at`, in its folder, goes into its gear, placed by its build.
 /// Refused when another character is current by then.
 pub(crate) fn save_evaluated(state: &AppState, at: &str, now: i64) -> Result<GearSlot, String> {
+    save_evaluated_with(state, at, now, &|| {})
+}
+
+/// [`save_evaluated`], calling `between` once the evaluation is found, with no lock held: where tests switch.
+pub(crate) fn save_evaluated_with(state: &AppState, at: &str, now: i64, between: &dyn Fn()) -> Result<GearSlot, String> {
     let origin = state.origin();
     let record = store::list_item_evals(&origin.dir, SAVED_SCAN)
         .into_iter()
@@ -454,6 +461,7 @@ pub(crate) fn save_evaluated(state: &AppState, at: &str, now: i64) -> Result<Gea
         .ok_or("저장할 평가를 찾지 못했어요.")?;
     let item = GearItem::from_evaluated(&record["item"]).ok_or("이 아이템은 장비로 저장할 수 없어요.")?;
     let plan = origin.plan(state).map(|(_, p)| p);
+    between();
     // The item and the plan are that character's: they go into its gear only.
     state.change_gear_of(&origin.id, |dir, store| {
         let slot = place(store, plan.as_deref(), &item).ok_or("어느 부위에 끼는 아이템인지 알 수 없어요.")?;
@@ -473,7 +481,9 @@ pub(crate) fn nudge_for(state: &AppState, gear: &Gear, id: &str, event: &LogEven
         gear.with_nudger(id, |n| n.set_level(level));
     }
     let (settings, last) = held?;
-    gear.with_nudger(id, |n| n.on_event(event, now, game_running, &settings, last))
+    // The game window is looked for with no lock held, and only when a reminder is due.
+    let running = gear.with_nudger(id, |n| n.is_due(event, now, &settings, last)) && game_running();
+    gear.with_nudger(id, |n| n.on_event(event, now, running, &settings, last))
 }
 
 /// Shows a reminder over the game and on the sync bar.
