@@ -11,7 +11,7 @@ import { OFF_UNCOUNTED, POINTS_NOTE, costText, noNextText } from "./shared";
 type Dot = "done" | "live" | "todo";
 
 /** On success `path` is the written file. */
-export type SendResult = Status & { path?: string };
+export type SendResult = Status & { path?: string; copy?: boolean };
 
 function hosts(urls: string[]): string {
   const names = urls.flatMap((u) => {
@@ -66,7 +66,7 @@ export function Pipeline({
     { title: "추적할 노드 선정", status: `목표 ${model.targets.length}개 · ${model.planPoints}포인트`, dot: "done" },
     {
       title: "내 캐릭터 비교하기",
-      status: model.hasTree ? `PoB 코드 · ${model.points}포인트` : hand > 0 ? `직접 체크 ${hand}개` : "미연동",
+      status: model.hasTree ? `내 트리 · ${model.points}포인트` : hand > 0 ? `직접 체크 ${hand}개` : "미연동",
       dot: model.hasTree || hand > 0 ? "done" : "todo",
     },
     {
@@ -184,7 +184,7 @@ export function Pipeline({
               {marks.character ? (
                 <div className="rm-pob-result">
                   <p className="small muted">
-                    붙여 넣은 트리{marks.character.level ? ` · 코드 기준 레벨 ${marks.character.level}` : ""}
+                    내 트리{marks.character.level ? ` · 코드 기준 레벨 ${marks.character.level}` : ""}
                   </p>
                   <div className="rm-figures">
                     <div>
@@ -213,7 +213,7 @@ export function Pipeline({
                     {next && ` → 다음 목표 #${next.order} ${nameOf(next.target)}`}
                   </p>
                   <button type="button" className="link" onClick={() => void paste.clearTree()}>
-                    붙여 넣은 트리 지우기
+                    비교 트리 초기화
                   </button>
                 </div>
               ) : (
@@ -224,7 +224,7 @@ export function Pipeline({
             </div>
           ) : (
             <div className="rm-checks">
-              <p className="small muted">코드가 없으면 목표 노드만 체크해도 진행이 계산돼요 · 붙여 넣은 트리에 있는 노드는 체크를 풀 수 없어요</p>
+              <p className="small muted">목표 노드를 직접 체크할 수 있어요. 로그나 PoB에서 확인한 노드는 체크를 풀 수 없어요.</p>
               {model.stages.map((s) => (
                 <div key={s.index}>
                   <p className="rm-strong">
@@ -297,7 +297,7 @@ export function Pipeline({
                 {sent.text}
               </span>
             )}
-            {sent?.ok && <span className="small muted">보냈어요</span>}
+            {sent?.ok && <span className="small muted">{sent.copy ? "기존 파일을 보존하고 별도 가이드로 보냈어요." : "보냈어요"}</span>}
           </div>
         </section>
       )}

@@ -49,6 +49,9 @@ pub struct Gem {
     pub pob_key: String,
     pub name: String,
     pub support: bool,
+    /// Minimum uncut gem level. Tier-zero and unlisted entries have no value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncut_level: Option<u8>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

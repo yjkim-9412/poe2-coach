@@ -1,6 +1,19 @@
 import { expect, test } from "vitest";
 import type { Card } from "../shared/types";
-import { placeCard, type Shown } from "./stack";
+import { cardZoom, placeCard, type Shown } from "./stack";
+
+test("a stack that fits keeps its font size", () => {
+  expect(cardZoom(520, 520, 10)).toBe(1);
+  expect(cardZoom(960, 703, 20)).toBe(1);
+});
+
+test("the item and progress cards fit a short window including unscaled gaps", () => {
+  for (const [content, gaps] of [[703, 12], [850, 18], [525, 0], [524.859375, 18], [520.28125, 12]]) {
+    const zoom = cardZoom(520, content, gaps);
+    expect((content - gaps) * zoom + gaps).toBeLessThanOrEqual(517.01);
+    expect(zoom).toBeGreaterThan(0);
+  }
+});
 
 const level = (n: number): Card => ({ kind: "levelUp", level: n, nextTarget: null, gems: [] });
 const death = (count: number, advice?: string): Card => ({ kind: "repeatedDeath", areaId: "G2_3", count, advice });

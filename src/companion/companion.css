@@ -455,6 +455,18 @@ details.panel summary .line {
   white-space: nowrap;
 }
 
+.passive-status {
+  padding: 10px 14px;
+  line-height: 1.7;
+  background: var(--panel);
+  border-left: 3px solid var(--accent);
+  color: var(--text-soft);
+}
+
+.passive-status strong {
+  color: var(--accent-text);
+}
+
 .chat {
   display: flex;
   flex-direction: column;
@@ -469,12 +481,38 @@ details.panel summary .line {
   gap: 8px;
 }
 
+.chat-sessions,
+.chat-confirm {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chat-sessions select,
+.chat-confirm span {
+  flex: 1 1 240px;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+.chat-confirm {
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--error-bg);
+}
+
+.chat-confirm button:last-child {
+  border-color: var(--error-line);
+  color: var(--error-text);
+}
+
 .chat-log {
   display: flex;
   flex-direction: column;
   gap: 10px;
   min-height: 240px;
-  max-height: 60vh;
+  max-height: min(60vh, max(240px, 100vh - 370px));
   overflow-y: auto;
   padding: 12px;
   background: var(--panel);
@@ -1523,3 +1561,18 @@ button.danger {
   border-color: #a04a3c;
   color: #f09a8a;
 }
+.gem-sync-status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border: 1px solid var(--line, #4a3f2c);
+  border-radius: 7px;
+  background: #79af940b;
+}
+.gem-sync-status strong { color: #a5d6b2; }
+.gem-sync-status p { margin: 3px 0 0; }
+.gem-sync-status > div { flex: 1 1 250px; }
+.gem-sync-status button { white-space: nowrap; }

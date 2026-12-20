@@ -46,12 +46,31 @@ pub struct Marks {
     pub targets_done: HashSet<String>,
     /// Gem game ids.
     pub gems_done: HashSet<String>,
+    /// A support linked to one skill says nothing about that same support on another skill.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub supports_done: std::collections::HashMap<String, HashSet<String>>,
     /// The tree of the player's character from a pasted PoB code (spec 6.7.1).
     #[serde(default)]
     pub character: Option<CharacterTree>,
+    /// Log-only observations may omit all earlier levels. Never persist this derived flag.
+    #[serde(skip)]
+    pub partial_tree: bool,
 }
 
 impl Marks {
+    pub fn support_done(&self, skill: &str, support: &str) -> bool {
+        self.supports_done.get(skill).is_some_and(|ids| ids.contains(support))
+    }
+
+    pub fn set_support(&mut self, skill: &str, support: &str, done: bool) {
+        if done {
+            self.supports_done.entry(skill.into()).or_default().insert(support.into());
+        } else if let Some(ids) = self.supports_done.get_mut(skill) {
+            ids.remove(support);
+            if ids.is_empty() { self.supports_done.remove(skill); }
+        }
+    }
+
     /// Taken: checked by hand, or in the pasted tree.
     pub fn target_done(&self, node_id: &str) -> bool {
         self.targets_done.contains(node_id) || self.in_pasted_tree(node_id)
@@ -123,12 +142,13 @@ pub fn nearest_stage(plan: &ResolvedPlan, level: u8) -> Option<usize> {
     Some(plan.stages.iter().rposition(|s| s.levels[0] <= level).unwrap_or(0))
 }
 
-/// The next key node to aim for. Progress through a stage's targets is assumed to follow the level
-/// (targets before the level's share count as passed); targets marked done are skipped.
+/// A known character tree takes precedence over the level-based estimate.
 pub fn next_target<'a>(plan: &'a ResolvedPlan, level: u8, marks: &Marks) -> Option<&'a ResolvedTarget> {
     let stage = &plan.stages[current_stage(plan, level)?];
     let [start, end] = stage.levels.map(usize::from);
-    let passed = (usize::from(level) - start) * stage.targets.len() / (end - start + 1);
+    let passed = if marks.character.is_some() && !marks.partial_tree { 0 } else {
+        (usize::from(level) - start) * stage.targets.len() / (end - start + 1)
+    };
     stage.targets[passed..].iter().find(|t| !marks.target_done(&t.node_id))
 }
 
@@ -190,6 +210,7 @@ impl Progress {
 
     pub fn apply(&mut self, ev: &LogEvent, plan: Option<&ResolvedPlan>, marks: &Marks) -> Vec<Card> {
         match ev {
+            LogEvent::Passive { .. } => Vec::new(),
             LogEvent::AreaEntered { area_id, .. } => {
                 self.area_id = Some(area_id.clone());
                 let Some(act) = act_of(area_id) else { return Vec::new() };

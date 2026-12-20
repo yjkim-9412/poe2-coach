@@ -116,7 +116,7 @@ export function Achievements({
         <section className="rm-points" aria-label="포인트">
           {model.hasTree ? (
             <>
-              <p className="small muted">찍은 포인트 · PoB 코드 기준{model.level ? ` · 현재 레벨 ${model.level}` : ""}</p>
+              <p className="small muted">확인된 포인트{model.level ? ` · 현재 레벨 ${model.level}` : ""}</p>
               <p className="rm-points-big">
                 {Math.round(model.points * cu)}{" "}
                 <span>
@@ -147,7 +147,7 @@ export function Achievements({
               </div>
               <p className="small dim">
                 {POINTS_NOTE}
-                {!model.offCounted && ` · ${OFF_UNCOUNTED}`} · 새로 찍은 노드는 PoB 코드를 다시 붙여 넣으면 반영돼요
+                {!model.offCounted && ` · ${OFF_UNCOUNTED}`} · 빠진 노드가 있으면 최신 PoB 코드로 맞춰 주세요.
               </p>
             </>
           ) : (

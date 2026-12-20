@@ -166,6 +166,9 @@ pub fn switch_to(app: &AppHandle, id: &str, why: SwitchWhy) -> Result<(), String
 /// notice over the game when the player wants it. Then, outside the switch, the new character's confirmed PoB file is
 /// read once when it was saved since its last import (spec 6.6), as while another character was current.
 pub fn announce(app: &AppHandle, switched: &Switched) {
+    // Another character's comparison card and gem guide do not stay open.
+    gear::clear_comparison(app);
+    crate::guide::close(app);
     emit_progress(app);
     let _ = app.emit("character-switched", switched);
     if let Some(notice) = notice_for(&app.state::<AppState>(), switched) {
@@ -705,7 +708,7 @@ mod tests {
             characters::save_character_file(&dir, &CharacterFile { selected_build: Some(build.into()), ..CharacterFile::default() }).unwrap();
             let mut marks = Marks::default();
             marks.targets_done.insert(node.into());
-            store::save_state(&dir, &store::State { marks: HashMap::from([(build.to_string(), marks)]) }).unwrap();
+            store::save_state(&dir, &store::State { marks: HashMap::from([(build.to_string(), marks)]), ..store::State::default() }).unwrap();
             let mut gear = GearStore::default();
             gear.settings.watch_path = Some(xml.into());
             gear.save(&dir).unwrap();
@@ -780,7 +783,7 @@ mod tests {
         let w = World::build(&[(A, 20), (B, 30)], two_builds);
         let between = |_: Step| {
             let (id, _) = w.state.gear_settings();
-            gear::sync_store(&w.state, &w.gear, &id, SyncSource::File, Err(coach_core::gear::GearError::NoFile), 1000);
+            gear::sync_store(&w.state, &w.gear, &id, SyncSource::File, Err(coach_core::gear::GearError::NoFile), 1000, false);
         };
         switch_with(&w.parts(), "c2", SwitchWhy::Log { level: Some(31) }, 1000, &between).unwrap();
         let watched = |id: &str| GearStore::load(&char_dir(&w.data, id)).settings.watch_path;
@@ -849,12 +852,12 @@ Item Level: 20
         let w = World::build(&[(A, 20), (B, 30)], two_builds);
         let asked = w.state.origin();
         let (chat_id, _, _) = crate::chat::context(&w.state);
-        assert_eq!((asked.id.as_str(), chat_id.as_str()), ("c1", "c1"));
+        assert_eq!((asked.id.as_str(), chat_id.id.as_str()), ("c1", "c1"));
         switch(&w.parts(), "c2", SwitchWhy::Manual, 1000).unwrap();
         let (plan, report) = coach_core::plan::check(coach_core::agents::EXAMPLE_PLAN, coach_core::gamedata::GameData::bundled());
         let plan = plan.unwrap_or_else(|| panic!("{report}"));
         let crate::hotkeys::Prepared::Ready(eval) = crate::hotkeys::prepare(BODY, Some(&plan), 10, true) else { panic!("a card") };
-        crate::hotkeys::keep_eval(&asked, &eval.card, "Claude", Some("k")).unwrap();
+        crate::hotkeys::append_record(&asked.dir, asked.build.as_deref().unwrap_or_default(), &eval.card, "Claude", Some("k"), None).unwrap();
         let items = |id: &str| store::list_item_evals(&char_dir(&w.data, id), 10);
         let a = items("c1");
         assert_eq!((a.len(), a[0]["key"].as_str(), a[0]["build"].as_str()), (1, Some("k"), Some("a.json")));
@@ -899,7 +902,7 @@ Item Level: 20
             }
             Step::Slot => {
                 let (id, text) = read.borrow_mut().take().expect("read at Step::Read");
-                *synced.borrow_mut() = Some(gear::sync_store(&w.state, &w.gear, &id, SyncSource::File, Ok(&text), 1000));
+                *synced.borrow_mut() = Some(gear::sync_store(&w.state, &w.gear, &id, SyncSource::File, Ok(&text), 1000, false));
             }
             _ => {}
         };
@@ -922,14 +925,14 @@ Item Level: 20
             if step == Step::Roster {
                 let (id, _) = w.state.gear_settings();
                 assert_eq!(id, "c2");
-                gear::sync_store(&w.state, &w.gear, &id, SyncSource::File, Ok(POB_XML), 1000);
+                gear::sync_store(&w.state, &w.gear, &id, SyncSource::File, Ok(POB_XML), 1000, false);
             }
         };
         switch_with(&w.parts(), "c2", SwitchWhy::Manual, 1000, &between).unwrap();
         let level = |store: GearStore| store.current.expect("synced").level;
         assert_eq!(level(GearStore::load(&char_dir(&w.data, "c2"))), Some(45), "PoB's, not A's 20 from the progress");
         let (id, _) = w.state.gear_settings();
-        gear::sync_store(&w.state, &w.gear, &id, SyncSource::File, Ok(POB_XML), 1001);
+        gear::sync_store(&w.state, &w.gear, &id, SyncSource::File, Ok(POB_XML), 1001, false);
         assert_eq!(level(w.state.gear_now()), Some(30), "the log's, once the progress is B's");
     }
 
@@ -1127,7 +1130,8 @@ Item Level: 20
         with_plans(w);
         let (_, plan) = w.state.plan_of("a.json".into()).expect("a.json in the catalog");
         let crate::hotkeys::Prepared::Ready(eval) = crate::hotkeys::prepare(BODY, Some(&plan), 10, true) else { panic!("a card") };
-        crate::hotkeys::keep_eval(&w.state.origin(), &eval.card, "app", None).unwrap();
+        let origin = w.state.origin();
+        crate::hotkeys::append_record(&origin.dir, origin.build.as_deref().unwrap_or_default(), &eval.card, "app", None, None).unwrap();
         store::list_item_evals(&char_dir(&w.data, "c1"), 1)[0]["at"].as_str().unwrap().to_string()
     }
 
@@ -1288,20 +1292,28 @@ Item Level: 20
         ChatAnswer { text: text.into(), sources: Vec::new(), model: "Claude", provider: Provider::Claude, skips: Vec::new() }
     }
 
-    fn texts(chat: &ChatState, id: &str) -> Vec<String> {
-        chat.turns(id).into_iter().map(|t| t.text).collect()
+    fn texts(w: &World, id: &str) -> Vec<String> {
+        turns(w, id).into_iter().map(|t| t.text).collect()
+    }
+
+    fn turns(w: &World, id: &str) -> Vec<coach_core::prompts::ChatTurn> {
+        w.chat.turns(id, &char_dir(&w.data, id))
+    }
+
+    fn remember(w: &World, id: &str, question: &str, answer: &ChatAnswer) {
+        w.chat.remember(id, &char_dir(&w.data, id), question, answer);
     }
 
     #[test]
     fn chat_history_is_kept_per_character() {
         let w = World::new(&[(A, 20), (B, 30)]);
-        w.chat.remember(&w.state.current_id(), "A의 질문", &answer("A에게 한 답"));
+        remember(&w, &w.state.current_id(), "A의 질문", &answer("A에게 한 답"));
         w.line(level_up(B, 31), 1000);
-        assert!(w.chat.turns(&w.state.current_id()).is_empty(), "B starts with no conversation");
-        w.chat.remember(&w.state.current_id(), "B의 질문", &answer("B에게 한 답"));
+        assert!(turns(&w, &w.state.current_id()).is_empty(), "B starts with no conversation");
+        remember(&w, &w.state.current_id(), "B의 질문", &answer("B에게 한 답"));
         w.line(level_up(A, 21), 1001);
-        assert_eq!(texts(&w.chat, &w.state.current_id()), ["A의 질문", "A에게 한 답"]);
-        assert_eq!(texts(&w.chat, "c2"), ["B의 질문", "B에게 한 답"]);
+        assert_eq!(texts(&w, &w.state.current_id()), ["A의 질문", "A에게 한 답"]);
+        assert_eq!(texts(&w, "c2"), ["B의 질문", "B에게 한 답"]);
     }
 
     fn restored(character: &str, level: u8, area: &str, names: &[(&str, u8)], last_named: &str) -> Restored {
@@ -1386,7 +1398,7 @@ Item Level: 20
     #[test]
     fn switch_notice_never_enters_cards_or_chat_context() {
         let w = World::new(&[(A, 22), (B, 22)]);
-        w.chat.remember("c2", "질문", &answer("답"));
+        remember(&w, "c2", "질문", &answer("답"));
         let line = w.line(level_up(B, 23), 3000);
         let switched = line.switched.as_ref().expect("B's level-up switches to B");
         assert!(!line.cards.is_empty());
@@ -1399,7 +1411,7 @@ Item Level: 20
         }
         let (_, plan, ctx) = crate::chat::context(&w.state);
         assert!(ctx.recent_events.iter().any(|e| e.contains("23")), "today's cards are in the context: {:?}", ctx.recent_events);
-        let request = chat_request(plan.as_deref(), &ctx, &w.chat.turns(&w.state.current_id()), "지금 뭘 하면 돼요?");
+        let request = chat_request(plan.as_deref(), &ctx, &turns(&w, &w.state.current_id()), "지금 뭘 하면 돼요?");
         texts.extend([request.system, request.build_context, request.history, request.question]);
         for text in &texts {
             for name in [A, B] {

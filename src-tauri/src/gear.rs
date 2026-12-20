@@ -9,6 +9,10 @@ use crate::ai;
 use crate::commands::{same_character, AppState};
 use crate::gamewin;
 use crate::store::{self, now, CardMode};
+use coach_core::comparison::{compare, compare_to, reference_slot, slot_for, Comparison};
+use coach_core::item::ParsedItem;
+use coach_core::odds::WantedRank;
+use coach_core::progress::ItemCard;
 use coach_core::gear::{read_gear, GearError, GearItem, GearSettings, GearSlot, GearStore, SyncOutcome, SyncResult, SyncSource, AfterSync};
 use coach_core::gear_sync::{LastSync, Nudge, Nudger};
 use coach_core::gear_view::{gear_view, place, review_request, GearAsk, GearView, Verdict};
@@ -38,9 +42,94 @@ pub const GEAR_CHANGED: &str = "gear-changed";
 #[derive(Default)]
 pub struct Gear {
     nudgers: Mutex<HashMap<String, Nudger>>,
+    // Gear snapshots have no character ID. Compare only the slots bound to this exact snapshot.
+    confirmed: Mutex<Confirmed>,
+}
+
+// A plan's Arc changes on every restart. Bind only to the tracked log, character
+// and selected build file. Persist neither names nor paths in the comparison cache.
+type Owner = String;
+
+fn digest(data: impl AsRef<[u8]>) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(64);
+    for byte in Sha256::digest(data) {
+        write!(out, "{byte:02x}").unwrap();
+    }
+    out
+}
+
+pub(crate) fn owner_key(path: &Path, character: &str, build: &str) -> Owner {
+    digest(format!("{}\0{character}\0{build}", path.display()))
+}
+
+pub(crate) fn owner(state: &AppState) -> Option<Owner> {
+    let (build, _) = state.selected_plan()?;
+    let t = state.tracking.lock().unwrap();
+    Some(owner_key(t.log_path.as_ref()?, t.progress.character.as_deref()?, &build))
+}
+
+const COMPARISON_FILE: &str = "shared/gear-comparison.json";
+
+#[derive(Default, Serialize, serde::Deserialize)]
+struct Confirmed {
+    owner: Option<Owner>,
+    slots: BTreeMap<GearSlot, i64>,
+    watched: Option<String>,
+    snapshot: String,
+}
+
+impl Confirmed {
+    fn fingerprint(store: &GearStore) -> String {
+        let bytes = serde_json::to_vec(&(&store.current, &store.last)).expect("serializable gear");
+        digest(bytes)
+    }
+
+    fn load(dir: &Path, store: &GearStore) -> Self {
+        std::fs::read(dir.join(COMPARISON_FILE)).ok()
+            .and_then(|data| serde_json::from_slice::<Self>(&data).ok())
+            .filter(|saved| saved.snapshot == Self::fingerprint(store))
+            .unwrap_or_default()
+    }
+
+    fn save(&mut self, dir: &Path, store: &GearStore) {
+        self.snapshot = Self::fingerprint(store);
+        if let Err(e) = store::save_json(&dir.join(COMPARISON_FILE), self) {
+            eprintln!("장비 비교 기준을 저장하지 못했어요. {e}");
+        }
+    }
+
+    fn single(&mut self, current: Option<Owner>, slot: GearSlot, at: i64) {
+        if current.is_none() || self.owner != current {
+            *self = Self::default();
+        }
+        if current.is_some() {
+            self.owner = current;
+            self.slots.insert(slot, at);
+        }
+    }
+
+    fn synced(&mut self, current: Option<Owner>, store: &GearStore, auto: bool) {
+        let watched = store.settings.watch_path.as_ref().map(digest);
+        let same_file = watched.is_some() && watched == self.watched && self.owner == current;
+        *self = Self::default();
+        // An unattended update to a previous character's file cannot confirm a new owner.
+        if auto && !same_file { return; }
+        if let (Some(current), Some(snapshot)) = (current, store.current.as_ref()) {
+            self.owner = Some(current);
+            self.slots = snapshot.items.keys().map(|s| (*s, snapshot.synced_at)).collect();
+            if snapshot.source == SyncSource::File { self.watched = watched; }
+        }
+    }
 }
 
 impl Gear {
+    /// The comparison baseline kept in the app folder (`data_dir`), for `store`, the current character's gear. Each
+    /// character's reminders start empty.
+    pub fn load(data_dir: &Path, store: &GearStore) -> Gear {
+        Gear { nudgers: Mutex::default(), confirmed: Mutex::new(Confirmed::load(data_dir, store)) }
+    }
+
     /// Character `id`'s reminder state.
     fn nudger(&self, id: &str) -> Nudger {
         self.nudgers.lock().unwrap().get(id).cloned().unwrap_or_default()
@@ -55,6 +144,89 @@ impl Gear {
     pub(crate) fn forget(&self, id: &str) {
         self.nudgers.lock().unwrap().remove(id);
     }
+
+    /// The item in `slot` of `store` (the current character's gear) with the time it was confirmed for `current`.
+    fn baseline(&self, current: Option<Owner>, slot: GearSlot, store: &GearStore) -> Result<(GearItem, i64), &'static str> {
+        let current = current.ok_or("추적 캐릭터와 빌드 확인 필요")?;
+        let item = store.current.as_ref().and_then(|s| s.items.get(&slot)).ok_or("내 장비에 같은 부위를 저장해 주세요")?;
+        let confirmed = self.confirmed.lock().unwrap();
+        let at = confirmed.slots.get(&slot).filter(|_| confirmed.owner.as_ref() == Some(&current))
+            .ok_or("이 캐릭터로 내 장비를 동기화해 주세요")?;
+        Ok((item.clone(), *at))
+    }
+
+    /// After a sync of `store` (saved) that read something (`read`) or failed: the baseline follows it and is saved
+    /// in `data_dir`. The owner it is now confirmed for.
+    fn after_sync(&self, data_dir: &Path, current: Option<Owner>, store: &GearStore, read: bool, auto: bool) -> Option<Owner> {
+        let mut confirmed = self.confirmed.lock().unwrap();
+        if read {
+            confirmed.synced(current, store, auto);
+        } else {
+            confirmed.slots.clear();
+        }
+        confirmed.save(data_dir, store);
+        confirmed.owner.clone()
+    }
+
+}
+
+/// Alternate comparison is owned exclusively by the current evaluation card.
+pub fn copied_comparison(card: &ItemCard, wanted: &[WantedRank], parsed: &ParsedItem) -> Result<Comparison, &'static str> {
+    if reference_slot(&card.item)? != reference_slot(parsed)? {
+        return Err("후보와 같은 부위의 장비를 복사해 주세요");
+    }
+    if parsed.has_headers && !parsed.advanced { return Err("비교할 장비의 옵션을 다시 복사해 주세요"); }
+    let saved = GearItem::from_evaluated(&serde_json::json!(parsed)).ok_or("비교할 장비를 읽지 못했어요")?;
+    compare_to(&card.item, &card.mods, &saved, now(), wanted, true)
+}
+
+pub fn comparison(app: &AppHandle, card: &ItemCard, wanted: &[WantedRank]) -> Comparison {
+    let gear = app.state::<Gear>();
+    let state = app.state::<AppState>();
+    let current = owner(&state);
+    let store = state.slot.lock().unwrap().gear.clone();
+    let result = if reference_slot(&card.item) == Ok("반지") {
+        let rings = [GearSlot::RingLeft, GearSlot::RingRight].into_iter()
+            .filter_map(|slot| gear.baseline(current.clone(), slot, &store).ok().map(|(item, at)| (slot, item, at)))
+            .collect::<Vec<_>>();
+        ring_for(&card.item, &rings).and_then(|(slot, saved, at)| {
+            let mut result = compare(&card.item, &card.mods, saved, *at, wanted)?;
+            if let Comparison::Ready { slot: label, .. } = &mut result { *label = slot.label_ko(); }
+            Ok(result)
+        })
+    } else {
+        slot_for(&card.item).and_then(|slot| {
+            let (saved, at) = gear.baseline(current, slot, &store)?;
+            compare(&card.item, &card.mods, &saved, at, wanted)
+        })
+    };
+    result.unwrap_or_else(|reason| Comparison::Deferred { reason })
+}
+
+// Never guess a side when both rings fit. Prefer a unique base, then exact implicit rolls.
+fn ring_for<'a>(candidate: &ParsedItem, rings: &'a [(GearSlot, GearItem, i64)]) -> Result<&'a (GearSlot, GearItem, i64), &'static str> {
+    match rings {
+        [] => Err("내 장비에 반지를 동기화해 주세요"),
+        [one] => Ok(one),
+        _ => {
+            let data = coach_core::mods::ModData::bundled();
+            let base = data.base_of(candidate).ok_or("반지 종류 확인 필요")?;
+            let same_base = |item: &GearItem| data.base_of(&item.to_parsed()).is_some_and(|b| b.ko == base.ko);
+            let mut bases = rings.iter().filter(|(_, item, _)| same_base(item));
+            if let (Some(one), None) = (bases.next(), bases.next()) { return Ok(one); }
+            let mut same = rings.iter().filter(|(_, item, _)| same_base(item) && item.implicits == candidate.implicits);
+            match (same.next(), same.next()) {
+                (Some(one), None) => Ok(one),
+                _ => Err("비교할 반지를 직접 복사해 주세요"),
+            }
+        }
+    }
+}
+
+pub fn clear_comparison(app: &AppHandle) {
+    // Closing invalidates in-flight work and drops the per-card copy. The next
+    // candidate always checks the current owner against the last saved sync.
+    crate::hotkeys::close_card(app);
 }
 
 /// One AI answer about an item.
@@ -94,6 +266,7 @@ pub enum Review {
 pub struct GearPayload {
     /// The character this gear is: a settings form saves with it, refused once another character's is in place.
     id: String,
+    gem_sync: crate::gem_sync::Status,
     view: Option<GearView>,
     last: Option<SyncResult>,
     settings: GearSettings,
@@ -203,6 +376,7 @@ fn payload(app: &AppHandle) -> GearPayload {
     let nudger = app.state::<Gear>().nudger(&id);
     GearPayload {
         id: id.clone(),
+        gem_sync: state.marks_view().gem_sync,
         view,
         last: store.last.clone(),
         next_nudge_level: if store.settings.nudge_level { nudger.next_level(last_sync(&store)) } else { None },
@@ -258,7 +432,7 @@ fn synced_toast(view: &GearView, slots: &[GearSlot]) -> GearToast {
 
 /// Takes what a sync read, saves it, and tells the screens. A failure keeps the gear and is said on the bar.
 fn sync(app: &AppHandle, id: &str, source: SyncSource, text: Result<&str, GearError>) -> GearPayload {
-    let (outcome, after) = sync_store(&app.state::<AppState>(), &app.state::<Gear>(), id, source, text, now());
+    let (outcome, after) = sync_store(&app.state::<AppState>(), &app.state::<Gear>(), id, source, text, now(), false);
     announce_sync(app, id, outcome, after)
 }
 
@@ -283,6 +457,12 @@ pub(crate) fn announce_import(app: &AppHandle, id: &str, imported: characters::I
 /// Tells the screens what a sync of character `id` led to: the new gear, a toast for changed items, and the AI
 /// reviews the settings ask for.
 pub(crate) fn announce_sync(app: &AppHandle, id: &str, outcome: Option<SyncOutcome>, after: AfterSync) -> GearPayload {
+    // The comparison baseline changed: no card compares against the old gear.
+    crate::hotkeys::close_card(app);
+    if outcome.is_some() {
+        // Gems read from the PoB code may have checked some off.
+        crate::commands::emit_progress(app);
+    }
     let p = emit_changed(app);
     if let (Some(SyncOutcome::Changed { slots }), Some(view)) = (&outcome, &p.view) {
         show_toast(app, &synced_toast(view, slots));
@@ -304,11 +484,13 @@ pub(crate) fn announce_sync(app: &AppHandle, id: &str, outcome: Option<SyncOutco
 /// What a sync read for character `id` (chosen by the settings read with that id) goes into that character's gear and
 /// is saved into its own folder, and its reminder starts over when it was read. Nothing changes when another
 /// character is current by then: `None`, so no review starts either. The log's level goes with it only while the
-/// progress is that character's; otherwise the snapshot takes PoB's.
-pub(crate) fn sync_store(state: &AppState, gear: &Gear, id: &str, source: SyncSource, text: Result<&str, GearError>, now: i64) -> (Option<SyncOutcome>, AfterSync) {
+/// progress is that character's; otherwise the snapshot takes PoB's. `auto`: an unattended read of the watched file,
+/// which confirms the comparison baseline only for the owner that last synced that file by hand.
+pub(crate) fn sync_store(state: &AppState, gear: &Gear, id: &str, source: SyncSource, text: Result<&str, GearError>, now: i64, auto: bool) -> (Option<SyncOutcome>, AfterSync) {
     let level = state.progress_if(id).map(|p| p.level).filter(|l| *l > 0);
     // Read before the slot lock is taken: a big file takes a while, and the log and every screen wait on that lock.
-    let read = text.and_then(read_gear);
+    let mut read = text.and_then(read_gear);
+    let gems = read.as_mut().ok().and_then(|r| r.gems.take());
     let synced = state.change_gear_of(id, |dir, store| {
         let outcome = match read {
             Ok(read) => Some(store.apply(read, source, now, level)),
@@ -318,11 +500,13 @@ pub(crate) fn sync_store(state: &AppState, gear: &Gear, id: &str, source: SyncSo
             }
         };
         save(dir, store);
-        Ok((outcome, store.settings.after))
+        Ok((outcome, store.settings.after, store.clone()))
     });
-    let Ok((outcome, after)) = synced else { return (None, AfterSync::default()) };
+    let Ok((outcome, after, store)) = synced else { return (None, AfterSync::default()) };
+    let owner = gear.after_sync(&state.data_dir, owner(state), &store, outcome.is_some(), auto);
     if outcome.is_some() {
         gear.with_nudger(id, Nudger::synced);
+        crate::gem_sync::sync(state, owner.as_deref(), gems);
     }
     (outcome, after)
 }
@@ -441,7 +625,21 @@ pub async fn gear_pick_file(app: AppHandle) -> Result<Option<String>, String> {
 /// where the worse ring is.
 #[tauri::command]
 pub fn gear_save_evaluated(app: AppHandle, at: String) -> Result<String, String> {
-    let slot = save_evaluated(&app.state::<AppState>(), &at, now())?;
+    let state = app.state::<AppState>();
+    let slot = save_evaluated(&state, &at, now())?;
+    // The one slot saved is confirmed for the comparison; the other synced slots keep their times.
+    let (id, store) = {
+        let held = state.slot.lock().unwrap();
+        (held.id.clone(), held.gear.clone())
+    };
+    let gear = app.state::<Gear>();
+    gear.with_nudger(&id, Nudger::synced);
+    {
+        let mut confirmed = gear.confirmed.lock().unwrap();
+        confirmed.single(owner(&state), slot, now());
+        confirmed.save(&state.data_dir, &store);
+    }
+    crate::hotkeys::close_card(&app);
     emit_changed(&app);
     Ok(slot.label_ko().to_string())
 }
@@ -566,5 +764,109 @@ mod tests {
             true
         });
         assert_eq!(seen, [4, 3, 2], "at most the limit");
+    }
+}
+
+#[cfg(test)]
+mod comparison_tests {
+    use super::*;
+    use coach_core::{gear::GearRead, item::parse_item};
+
+    fn owner() -> Owner {
+        owner_key(Path::new("Client.txt"), "one", "build.json")
+    }
+
+    fn bow() -> GearItem {
+        let text = include_str!("../../crates/coach-core/tests/fixtures/items/ko-magic-bow-advanced.txt");
+        GearItem::from_evaluated(&serde_json::json!(parse_item(text).unwrap())).unwrap()
+    }
+
+    #[test]
+    fn a_saved_slot_survives_restart_only_for_its_owner_and_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let active = owner();
+        let slot = GearSlot::Weapon;
+        let mut store = GearStore::default();
+        store.put_item(slot, bow(), 100);
+        store.save(dir).unwrap();
+        let lookup = |key| { let store = GearStore::load(dir); Gear::load(dir, &store).baseline(key, slot, &store) };
+        assert!(lookup(Some(active.clone())).is_err(), "unbound legacy gear");
+        let mut confirmed = Confirmed::default();
+        confirmed.single(Some(active.clone()), GearSlot::Body, 101);
+        confirmed.save(dir, &store);
+        assert!(lookup(Some(active.clone())).is_err(), "one saved slot cannot confirm the others");
+        confirmed.single(Some(active.clone()), slot, 102);
+        confirmed.save(dir, &store);
+        assert_eq!(lookup(Some(owner())).unwrap().1, 102);
+        assert!(lookup(None).is_err());
+        for (log, name, build) in [
+            ("other.txt", "one", "build.json"), ("Client.txt", "two", "build.json"), ("Client.txt", "one", "other.json"),
+        ] {
+            assert!(lookup(Some(owner_key(Path::new(log), name, build))).is_err());
+        }
+        store.current.as_mut().unwrap().items.get_mut(&slot).unwrap().quality = Some(17);
+        store.save(dir).unwrap();
+        assert!(lookup(Some(owner())).is_err(), "unrelated edit, even at the same second");
+        std::fs::write(dir.join(COMPARISON_FILE), b"broken").unwrap();
+        assert!(lookup(Some(owner())).is_err());
+    }
+
+    #[test]
+    fn a_reminder_leaves_the_last_sync_intact_but_a_failed_sync_does_not_confirm_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut read = GearRead::default();
+        read.items.insert(GearSlot::Weapon, bow());
+        let mut store = GearStore::default();
+        store.apply(read, SyncSource::Code, 100, Some(6));
+        store.save(dir).unwrap();
+        let mut confirmed = Confirmed::default();
+        confirmed.synced(Some(owner()), &store, false);
+        confirmed.save(dir, &store);
+        let gear = Gear::load(dir, &store);
+        let settings = GearSettings { nudge_town: true, ..Default::default() };
+        let event = LogEvent::AreaEntered { level: 12, area_id: "G1_town".into() };
+        let nudge = gear.with_nudger("c1", |n| n.on_event(&event, 1000, true, &settings, last_sync(&store)));
+        assert!(nudge.is_some());
+        assert_eq!(gear.baseline(Some(owner()), GearSlot::Weapon, &store).unwrap().1, 100);
+        store.fail(&GearError::NoItems, SyncSource::Code, 110);
+        store.save(dir).unwrap();
+        let reloaded = GearStore::load(dir);
+        assert!(Gear::load(dir, &reloaded).baseline(Some(owner()), GearSlot::Weapon, &reloaded).is_err());
+    }
+
+    #[test]
+    fn ring_side_requires_a_unique_match() {
+        let ring = |base| {
+            let text = format!("아이템 종류: 반지\n아이템 희귀도: 일반\n{base}\n--------\n아이템 레벨: 7\n");
+            GearItem::from_evaluated(&serde_json::json!(parse_item(&text).unwrap())).unwrap()
+        };
+        let mut rings = [(GearSlot::RingLeft, ring("루비 반지"), 7), (GearSlot::RingRight, ring("청금석 반지"), 7)];
+        let candidate = rings[1].1.to_parsed();
+        assert_eq!(ring_for(&candidate, &rings).unwrap().0, GearSlot::RingRight);
+        rings[0].1 = rings[1].1.clone();
+        assert!(ring_for(&candidate, &rings).is_err());
+        assert!(ring_for(&candidate, &[]).is_err());
+    }
+
+    #[test]
+    fn auto_sync_must_follow_an_explicit_sync_of_that_file_for_this_character() {
+        let active = owner();
+        let mut scope = Confirmed::default();
+        let mut store = GearStore::default();
+        store.settings.watch_path = Some("sample.xml".into());
+        let mut read = GearRead::default();
+        read.items.insert(GearSlot::Weapon, bow());
+        store.apply(read.clone(), SyncSource::File, 100, None);
+        scope.synced(Some(active.clone()), &store, true);
+        assert!(scope.slots.is_empty());
+        scope.synced(Some(active.clone()), &store, false);
+        assert_eq!(scope.slots[&GearSlot::Weapon], 100);
+        store.apply(read, SyncSource::File, 110, None);
+        scope.synced(Some(active.clone()), &store, true);
+        assert_eq!(scope.slots[&GearSlot::Weapon], 110);
+        scope.synced(Some("two".into()), &store, true);
+        assert!(scope.slots.is_empty());
     }
 }

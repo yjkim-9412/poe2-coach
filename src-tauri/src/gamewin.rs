@@ -1,13 +1,13 @@
-//! Finding the game's window. Only window positions and process file names are read, never the
-//! game's memory (spec 4.2).
+//! Game window geometry, executable path and elevation status. No game memory access.
 
 use crate::overlay::Rect;
 use std::path::{Path, PathBuf};
 use windows::core::{BOOL, PWSTR};
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows::Win32::System::Threading::{
-    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcess, OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -45,13 +45,44 @@ fn hwnd(h: isize) -> HWND {
     HWND(h as *mut _)
 }
 
-fn exe_of(window: HWND) -> Option<PathBuf> {
+/// Compare the two processes directly. A log path or an executable name says nothing
+/// about elevation. Lack of permission to query a token leaves the result unknown.
+fn elevated(process: HANDLE) -> Option<bool> {
+    let mut token = HANDLE::default();
+    unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }.ok()?;
+    let mut info = TOKEN_ELEVATION::default();
+    let mut size = 0;
+    let result = unsafe {
+        GetTokenInformation(
+            token, TokenElevation, Some((&raw mut info).cast()), size_of::<TOKEN_ELEVATION>() as u32, &mut size,
+        )
+    };
+    let _ = unsafe { CloseHandle(token) };
+    result.ok().map(|()| info.TokenIsElevated != 0)
+}
+
+pub fn coach_elevated() -> Option<bool> {
+    elevated(unsafe { GetCurrentProcess() })
+}
+
+pub fn game_elevated(window: &GameWindow) -> Option<bool> {
+    let process = window_process(hwnd(window.hwnd))?;
+    let result = elevated(process);
+    let _ = unsafe { CloseHandle(process) };
+    result
+}
+
+fn window_process(window: HWND) -> Option<HANDLE> {
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
     if pid == 0 {
         return None;
     }
-    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()
+}
+
+fn exe_of(window: HWND) -> Option<PathBuf> {
+    let process = window_process(window)?;
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
     let read = unsafe { QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len) };

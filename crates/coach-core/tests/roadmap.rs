@@ -116,10 +116,12 @@ fn each_stage_counts_its_taken_targets_from_checks_and_the_pasted_tree() {
 #[test]
 fn a_stage_path_is_counted_and_nodes_outside_every_stage_are_off_plan() {
     let plan = example_with_path();
-    let code = character_code("Monk", "Acolyte of Chayula", 20, &[hash("Mystic Stance"), SMALL_A, SMALL_B]);
+    // The Monk start is free. The unrelated skill-speed node still counts.
+    let outside = 14725;
+    let code = character_code("Monk", "Acolyte of Chayula", 20, &[hash("Mystic Stance"), SMALL_A, SMALL_B, outside]);
     let r = roadmap(&plan, &marks_with(&code, &plan), 20);
     assert_eq!(r.stages[0], StageProgress { targets_done: 1, targets_total: 3, path_taken: 2, path_total: 4 });
-    assert_eq!(r.off_plan, Some(vec![id_of_hash(SMALL_B)]));
+    assert_eq!(r.off_plan, Some(vec![id_of_hash(outside)]));
     assert_eq!(roadmap(&plan, &Marks::default(), 20).off_plan, None, "nothing pasted, nothing off-plan");
 }
 

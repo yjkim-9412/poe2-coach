@@ -34,3 +34,10 @@ describe("gem pictures", () => {
     expect(gemIcon(null, "Fireball")).toBeNull();
   });
 });
+
+it("uses only verified fallback addresses for gems missing from the primary index", () => {
+  expect(gemIcon(table, "Shroud")).toBe("https://cdn.poe2db.tw/image/Art/2DItems/Gems/New/ShadowSmokeBombSkillGem.webp");
+  expect(gemIcon({ ...table, gem: { Shroud: 3 } }, "Shroud")).toBe(ICON_HOST + "d/Fireball.png");
+  expect(gemIcon(table, "https://invalid.example/skill")).toBeNull();
+  expect(gemIcon(table, "constructor")).toBeNull();
+});

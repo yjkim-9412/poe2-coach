@@ -3,7 +3,7 @@
 use crate::plan::{ResolvedPlan, SlotPlan};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 pub const AUTHOR: &str = "AI 코치";
@@ -235,7 +235,7 @@ pub fn build_planner_dir() -> Option<PathBuf> {
 
 #[derive(Debug)]
 pub enum WriteError {
-    /// A file with the same name exists and was not written by this app.
+    /// A different file already occupies this name.
     NotOurs(PathBuf),
     Io(io::Error),
 }
@@ -243,7 +243,7 @@ pub enum WriteError {
 impl std::fmt::Display for WriteError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            WriteError::NotOurs(p) => write!(f, "'{}' 파일은 앱이 만든 파일이 아니라서 덮어쓰지 않았어요.", p.display()),
+            WriteError::NotOurs(p) => write!(f, "'{}' 파일이 이미 있어 덮어쓰지 않았어요.", p.display()),
             WriteError::Io(e) => write!(f, "가이드 파일을 저장하지 못했어요: {e}"),
         }
     }
@@ -256,33 +256,47 @@ impl From<io::Error> for WriteError {
         WriteError::Io(e)
     }
 }
-/// Only the author decides whether an existing file was written by this app.
-#[derive(Deserialize)]
-struct Head {
-    author: Option<String>,
-}
 
-fn is_ours(existing: &str) -> bool {
-    serde_json::from_str::<Head>(crate::strip_bom(existing)).is_ok_and(|h| h.author.as_deref() == Some(AUTHOR))
-}
-
-/// Writes the guide, replacing only a file this app wrote. Writes a temporary file first and renames it,
-/// so the game's folder watcher never reads a half-written guide.
+/// Publish a complete guide without ever replacing a file. A matching author alone cannot
+/// distinguish our output from a user's edits. Sending identical content again is a no-op.
 pub fn write_build(dir: &Path, f: &BuildFile) -> Result<PathBuf, WriteError> {
     std::fs::create_dir_all(dir)?;
-    let name = file_name(&f.name);
-    let target = dir.join(&name);
-    match std::fs::read_to_string(&target) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Ok(existing) if is_ours(&existing) => {}
-        // Someone else's file, or one we cannot read as text: leave it alone.
-        _ => return Err(WriteError::NotOurs(target)),
+    let target = dir.join(file_name(&f.name));
+    let json = to_json(f);
+    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    tmp.write_all(json.as_bytes())?;
+    match tmp.persist_noclobber(&target) {
+        Ok(_) => Ok(target),
+        Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
+            let same_size = target.symlink_metadata()
+                .is_ok_and(|m| m.is_file() && m.len() == json.len() as u64);
+            if same_size && std::fs::read(&target).is_ok_and(|bytes| bytes == json.as_bytes()) {
+                Ok(target)
+            } else {
+                Err(WriteError::NotOurs(target))
+            }
+        }
+        Err(e) => Err(e.error.into()),
     }
-    let tmp = dir.join(format!(".{name}.tmp"));
-    std::fs::write(&tmp, to_json(f))?;
-    if let Err(e) = std::fs::rename(&tmp, &target) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e.into());
+}
+
+#[derive(Debug, Serialize)]
+pub struct GuideExport {
+    pub path: PathBuf,
+    pub copy: bool,
+}
+
+/// Keep the game menu name distinct too. Reuse the first identical copy on repeat sends.
+pub fn export_guide(dir: &Path, mut guide: BuildFile) -> Result<GuideExport, WriteError> {
+    let original = guide.name.clone();
+    let mut copy = 0;
+    loop {
+        match write_build(dir, &guide) {
+            Err(WriteError::NotOurs(_)) if copy < 100 => {
+                copy += 1;
+                guide.name = format!("{original} (코치 사본 {copy})");
+            }
+            other => return other.map(|path| GuideExport { path, copy: copy != 0 }),
+        }
     }
-    Ok(target)
 }

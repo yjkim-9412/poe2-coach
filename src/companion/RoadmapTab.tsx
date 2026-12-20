@@ -6,6 +6,7 @@ import { api, errorText } from "../shared/api";
 import { buildModel, loadTree, type TreeData } from "../shared/tree";
 import type { ProgressView } from "../shared/types";
 import { sentText, StatusLine, useSelectedBuild } from "./common";
+import { PassiveStatus } from "./PassiveStatus";
 import { Achievements } from "./roadmap/Achievements";
 import { GemsView } from "./roadmap/GemsView";
 import { Pipeline, type SendResult } from "./roadmap/Pipeline";
@@ -45,8 +46,8 @@ export function RoadmapTab({ progress, onOpenBuilds }: { progress: ProgressView 
   };
   const send = async () => {
     try {
-      const path = await api.sendToGame();
-      setSent({ ok: true, text: sentText(path), path });
+      const guide = await api.sendToGame();
+      setSent({ ok: true, text: sentText(guide), path: guide.path, copy: guide.copy });
     } catch (e) {
       setSent({ ok: false, text: errorText(e) });
     }
@@ -82,7 +83,7 @@ export function RoadmapTab({ progress, onOpenBuilds }: { progress: ProgressView 
         <div className="rm-points-box" aria-label="찍은 포인트" title={model.hasTree ? POINTS_NOTE : undefined}>
           {model.hasTree ? (
             <>
-              <span className="small muted">찍은 포인트</span>
+              <span className="small muted">{marks.passive?.imported === false ? "확인된 포인트" : "찍은 포인트"}</span>
               <strong>{model.points}</strong>
               <span className="muted">
                 / 추천 {model.planPoints}
@@ -102,6 +103,7 @@ export function RoadmapTab({ progress, onOpenBuilds }: { progress: ProgressView 
           게임에 가이드 보내기
         </button>
       </div>
+      <PassiveStatus marks={marks} />
       {view !== "pipe" && <StatusLine status={sent} />}
 
       <nav className="rm-tabs" aria-label="패시브 로드맵 보기">

@@ -54,7 +54,25 @@ pub struct ModReason {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SwapAdvice {
+    pub choice: SwapChoice,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum SwapChoice {
+    Equip,
+    Keep,
+    Check,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ItemVerdict {
+    /// Requested only when a verified baseline accompanies the candidate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub swap: Option<SwapAdvice>,
     pub verdict: Fit,
     pub good_mods: Vec<ModReason>,
     pub weak_mods: Vec<String>,
@@ -272,7 +290,19 @@ pub fn item_eval_request_detailed(
     app: &AppEval,
     orbs: &[&OrbRule],
 ) -> ItemEvalRequest {
-    item_request(plan, stage, item, &reading.slots, orbs, Some((reading, app)))
+    item_eval_with_comparison(plan, stage, item, reading, app, orbs, None)
+}
+
+pub fn item_eval_with_comparison(
+    plan: &ResolvedPlan,
+    stage: usize,
+    item: &ParsedItem,
+    reading: &Reading,
+    app: &AppEval,
+    orbs: &[&OrbRule],
+    comparison: Option<&crate::comparison::Comparison>,
+) -> ItemEvalRequest {
+    item_request(plan, stage, item, &reading.slots, orbs, Some((reading, app, comparison)))
 }
 
 fn item_request(
@@ -281,12 +311,12 @@ fn item_request(
     item: &ParsedItem,
     slots: &OpenSlots,
     orbs: &[&OrbRule],
-    detail: Option<(&Reading, &AppEval)>,
+    detail: Option<(&Reading, &AppEval, Option<&crate::comparison::Comparison>)>,
 ) -> ItemEvalRequest {
     let criteria = slot_criteria(&plan.stages[stage], item);
-    let text = item_text(item, slots, detail.map(|(r, _)| r));
+    let text = item_text(item, slots, detail.map(|(r, ..)| r));
     let mut user = format!("{text}\n현재 단계의 장비 부위별 기준:\n{}", slot_lines(&criteria));
-    if let Some((_, app)) = detail {
+    if let Some((_, app, _)) = detail {
         user.push('\n');
         user.push_str(&app_detail(app));
     }
@@ -298,11 +328,31 @@ fn item_request(
         user.push_str(&format!("- {}: {} 위험: {}\n", o.name_ko, o.effect_ko, o.risk_ko));
     }
     let allowed_orbs: Vec<String> = orbs.iter().map(|o| o.name_ko.clone()).collect();
+    let mut schema = verdict_schema(&allowed_orbs);
+    let mut system = system_prompt(ITEM_TASK);
+    if let Some((_, _, Some(crate::comparison::Comparison::Ready { slot, current, .. }))) = detail {
+        // Only this slot's normalized data. Names, timestamps and capture method
+        // must neither identify the player nor fragment the per-pair answer cache.
+        let baseline = serde_json::json!({
+            "slot": slot, "base": current.base, "rarity": current.rarity, "itemLevel": current.item_level,
+            "quality": current.quality, "corrupted": current.corrupted, "mods": current.mods, "implicits": current.implicits,
+        });
+        user = format!("비교 기준 장비(비교 전용): {baseline}\n교체 후보:\n{user}");
+        system.push_str("\n기존 평가와 오브는 교체 후보만 대상으로 한다. swap은 현재 빌드 단계에서 기준 장비와 후보의 명시 옵션(mods)과 고정 옵션(implicits)을 각각 비교한 별도 판단이다. 고정 옵션을 접두·접미로 세지 않는다. equip은 후보로 교체, keep은 기준 장비 유지, check는 판단 보류다. reason에 얻거나 잃는 핵심 수치와 이유를 한국어 한 문장(45자 이내)으로 쓴다. 기준 장비의 실제 착용 여부, 총 피해량과 캐릭터 수치를 추측하지 않는다. 차이가 없거나 근거가 부족하면 check로 답한다.");
+        schema["properties"]["swap"] = serde_json::json!({
+            "type": "object", "required": ["choice", "reason"],
+            "properties": {
+                "choice": {"enum": ["equip", "keep", "check"]},
+                "reason": {"type": "string", "minLength": 1, "maxLength": 45}
+            }
+        });
+        schema["required"].as_array_mut().expect("required verdict fields").push("swap".into());
+    }
     user.push_str(&format!(
         "\n답은 아래 JSON 스키마에 맞는 JSON 객체 하나로만 쓴다. 다른 글이나 코드 블록 표시는 쓰지 않는다.\n{}\n",
-        verdict_schema(&allowed_orbs)
+        schema
     ));
-    ItemEvalRequest { system: system_prompt(ITEM_TASK), build_context: build_context(plan, stage), user, allowed_orbs }
+    ItemEvalRequest { system, build_context: build_context(plan, stage), user, allowed_orbs }
 }
 
 /// The verdict's JSON schema, with `orb` limited to the listed orbs and "없음" (spec 6.6 #6).
@@ -336,6 +386,7 @@ pub fn sanitize_verdict(mut v: ItemVerdict, allowed: &[String]) -> ItemVerdict {
         v.orb = NO_ORB.to_string();
         v.orb_reason.clear();
     }
+    v.swap = v.swap.filter(|s| !s.reason.trim().is_empty());
     v.orb_calls.retain(|c| allowed.contains(&c.orb));
     v
 }

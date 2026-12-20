@@ -117,7 +117,9 @@ pub fn roadmap(plan: &ResolvedPlan, marks: &Marks, level: u8) -> Roadmap {
             .iter()
             .flat_map(|s| s.tree_nodes.iter().map(String::as_str).chain(s.targets.iter().map(|t| t.node_id.as_str())))
             .collect();
-        tree.nodes.iter().filter(|n| !planned.contains(n.as_str())).cloned().collect()
+        // A PoB export can include the free class origin even when stage paths omit it.
+        let starts = include_str!("../data/class-starts.txt");
+        tree.nodes.iter().filter(|n| !planned.contains(n.as_str()) && !starts.lines().any(|s| s == n.as_str())).cloned().collect()
     });
     let targets = plan
         .stages

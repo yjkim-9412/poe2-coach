@@ -91,7 +91,10 @@ pub fn particle<'a>(word: &str, with: &'a str, without: &'a str) -> &'a str {
 }
 
 /// Words that name several stats at once in build files.
-const ALIASES: &[(&str, &[&str])] = &[("원소 저항", &["화염 저항", "냉기 저항", "번개 저항", "모든 원소 저항"])];
+const ALIASES: &[(&str, &[&str])] = &[
+    ("원소 저항", &["화염 저항", "냉기 저항", "번개 저항", "모든 원소 저항"]),
+    ("번개·냉기·화염 피해 추가", &["번개 피해 추가", "냉기 피해 추가", "화염 피해 추가"]),
+];
 
 /// Wanted ranks guessed from the Korean words of an older build file (no `wanted_stats`): a stat whose
 /// Korean text holds every word of the wish. Not exact, so strong pick B stays off (design 5.8).

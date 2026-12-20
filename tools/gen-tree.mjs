@@ -153,6 +153,9 @@ const out = { commit, sheets: sheetSizes, rects, frames, classes, bounds, string
 
 fs.mkdirSync(OUT, { recursive: true });
 fs.writeFileSync(path.join(OUT, "tree.json"), JSON.stringify(out));
+// Rust counts off-plan nodes too. Keep its start exclusions tied to the drawn tree.
+const starts = [...new Set(classes.map((c) => c.start).filter(Boolean))];
+fs.writeFileSync(path.join(ROOT, "crates", "coach-core", "data", "class-starts.txt"), starts.join("\n") + "\n");
 const images = { skills: "skills.webp", skillsDisabled: "skills-disabled.webp", frame: "frame.webp" };
 for (const [key, file] of Object.entries(images)) {
   fs.writeFileSync(path.join(OUT, file), await get(`${SHEETS[key]}.webp`));

@@ -32,6 +32,11 @@ pub(crate) const FIRST: &str = "c1";
 /// `character.json` is one when the data folder is used as the old layout after a failed move.
 const OLD_FILES: [&str; 3] = ["state.json", "gear.json", CHARACTER_FILE];
 const OLD_HISTORY: &str = "history";
+/// The app's own records shared by every character (they are keyed by log, character and build themselves), in
+/// `data_dir`. Not `history`: that folder in `data_dir` means records still to move.
+pub(crate) const SHARED: &str = "shared";
+/// What an earlier version kept in `history` that belongs in [`SHARED`].
+const SHARED_FILES: [&str; 3] = ["character-gems.json", "passive-nodes.json", "gear-comparison.json"];
 
 /// `data_dir/characters/<id>`.
 pub fn char_dir(data_dir: &Path, id: &str) -> PathBuf {
@@ -234,6 +239,13 @@ fn do_move(data_dir: &Path, legacy: &Settings, restored: Option<&Restored>, ops:
     let history = data_dir.join(OLD_HISTORY);
     if history.is_dir() {
         copy_dir(&history, &dir.join(OLD_HISTORY))?;
+        for name in SHARED_FILES {
+            if history.join(name).is_file() {
+                std::fs::create_dir_all(data_dir.join(SHARED))?;
+                std::fs::copy(history.join(name), data_dir.join(SHARED).join(name))?;
+                std::fs::remove_file(dir.join(OLD_HISTORY).join(name))?;
+            }
+        }
     }
     if !dir.join(CHARACTER_FILE).is_file() {
         save_character_file(&dir, &CharacterFile { selected_build: legacy.selected_build.clone(), ..CharacterFile::default() })?;
@@ -677,7 +689,7 @@ pub(crate) fn import_pob(state: &AppState, gear: &Gear, id: &str, force: bool, n
         return None;
     }
     let text = gear::read_pob_file(path);
-    let (outcome, after) = gear::sync_store(state, gear, id, SyncSource::File, text.as_deref().map_err(Clone::clone), now);
+    let (outcome, after) = gear::sync_store(state, gear, id, SyncSource::File, text.as_deref().map_err(Clone::clone), now, !force);
     let Some(saved) = time else { return Some(Imported { outcome, after, tree: false }) };
     // A file that would not read is said on the sync bar; its tree is not read.
     let read = match &text {
@@ -1331,6 +1343,26 @@ mod tests {
 
     fn old_files_gone(dir: &Path) -> bool {
         !dir.join("state.json").exists() && !dir.join("gear.json").exists() && !dir.join("history").exists()
+    }
+
+    /// The app-wide files main kept in `history` (gem confirmations, log passives, the comparison baseline) go to
+    /// `shared`, not into the first character's folder, and nothing is left in `history` to move again.
+    #[test]
+    fn shared_files_move_to_the_shared_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        old_layout(dir.path(), "{}");
+        for name in SHARED_FILES {
+            std::fs::write(dir.path().join("history").join(name), name).unwrap();
+        }
+        migrate(dir.path(), &legacy(dir.path()), None).unwrap();
+        let c1 = char_dir(dir.path(), "c1");
+        for name in SHARED_FILES {
+            assert_eq!(std::fs::read_to_string(dir.path().join(SHARED).join(name)).unwrap(), name);
+            assert!(!c1.join("history").join(name).exists(), "{name} is not one character's");
+        }
+        assert!(c1.join("history").join("items.jsonl").is_file());
+        assert!(old_files_gone(dir.path()));
+        assert!(!has_old_files(dir.path()));
     }
 
     #[test]

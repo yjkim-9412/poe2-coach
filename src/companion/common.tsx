@@ -2,7 +2,7 @@
 // pasting the player's own PoB code.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, errorText } from "../shared/api";
+import { api, errorText, type GuideExport } from "../shared/api";
 import { newestOnly } from "../shared/characters";
 import { BUILD_NEEDS_RESTART } from "../shared/format";
 import type { BuildEntry, EvalModeNow, ItemEval, ItemEvalMode, Marks, ResolvedPlan, Roadmap } from "../shared/types";
@@ -70,6 +70,8 @@ export function useSelectedBuild(level: number) {
 
   useEffect(() => void refresh(), [refresh]);
   useEvent("builds-changed", () => void refresh());
+  // A passive allocation can arrive without a level change or a tab switch.
+  useEvent("progress-changed", () => void refreshMarks());
   const loadedLevel = useRef(level);
   useEffect(() => {
     if (loadedLevel.current === level) return;
@@ -92,6 +94,7 @@ export function useSelectedBuild(level: number) {
     refresh,
     refreshMarks,
     markTarget: (nodeId: string, done: boolean) => marked((id) => api.markTarget(id, nodeId, done)),
+    markSupport: (gameId: string, support: string, done: boolean) => marked((id) => api.markSupport(id, gameId, support, done)),
     markGem: (gameId: string, done: boolean) => marked((id) => api.markGem(id, gameId, done)),
   };
 }
@@ -140,8 +143,9 @@ export function StatusLine({ status }: { status: Status | null }) {
   );
 }
 
-export function sentText(path: string): string {
-  return `게임에 보냈어요: ${path}${BUILD_NEEDS_RESTART ? " · 게임을 다시 시작하면 반영돼요" : ""}`;
+export function sentText({ path, copy }: GuideExport): string {
+  const result = copy ? "기존 파일을 보존하고 별도 가이드로 보냈어요." : "게임에 보냈어요.";
+  return `${result} ${path}${BUILD_NEEDS_RESTART ? " · 게임을 다시 시작하면 반영돼요" : ""}`;
 }
 
 /**
@@ -163,7 +167,7 @@ export function useCharacterImport(id: string | null, onChanged: () => void) {
     setCode,
     result,
     importCode: () => run((id) => api.importCharacterTree(id, code), "캐릭터 트리를 불러왔어요."),
-    clearTree: () => run((id) => api.clearCharacterTree(id), "붙여 넣은 트리를 지웠어요."),
+    clearTree: () => run((id) => api.clearCharacterTree(id), "비교 트리를 초기화했어요. 이후 로그부터 반영해요."),
   };
 }
 

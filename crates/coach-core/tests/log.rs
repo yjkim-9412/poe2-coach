@@ -48,13 +48,20 @@ fn player_chat_is_not_an_event() {
     assert_eq!(parse_line("2026/12/19 20:01:02 1 a [INFO Client 1] Other: TestChar (Monk) is now level 7"), None);
 }
 
+const KAKAO_SAMPLE: &str = include_str!("fixtures/kakao/client-sample.txt");
+
 #[test]
 fn parses_korean_sample() {
-    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/kakao/client-sample.txt")).unwrap();
-    let evs: Vec<_> = text.lines().filter_map(parse_line).collect();
-    assert!(evs.iter().any(|e| matches!(e, LogEvent::LevelUp { .. })));
-    // 죽음 줄 확인 뒤 더함 (Korean death line not confirmed yet).
-    assert!(evs.iter().any(|e| matches!(e, LogEvent::AreaEntered { .. })));
+    let evs: Vec<_> = KAKAO_SAMPLE.lines().filter_map(parse_line).collect();
+    assert!(evs.contains(&LogEvent::LevelUp { character: "TestChar".into(), class: "몽크".into(), level: 6 }));
+    assert!(evs.contains(&LogEvent::AreaEntered { area_id: "G1_town".into(), level: 15 }));
+    assert_eq!(parse_line("[INFO Client 1] #Other: TestChar(몽크) 님이 6레벨이 되었습니다."), None);
+}
+
+#[test]
+#[ignore = "needs a real Korean death line in tests/fixtures/kakao/client-sample.txt (Task G)"]
+fn parses_korean_death_sample() {
+    assert!(KAKAO_SAMPLE.lines().filter_map(parse_line).any(|e| matches!(e, LogEvent::Death { .. })));
 }
 
 #[test]
@@ -154,4 +161,33 @@ fn an_event_names_its_character_class_and_level() {
     assert_eq!((death.character(), death.class(), death.level()), (Some("B"), None, None));
     let area = LogEvent::AreaEntered { level: 40, area_id: "G1_1".into() };
     assert_eq!((area.character(), area.class(), area.level()), (None, None, None), "an area's level is not a character's");
+}
+
+#[test]
+fn kakao_passive_uses_id_and_rejects_chat_and_effect_nodes() {
+    let line = "2026/12/20 15:31:55 414954625 f4ab5b1d [INFO Client 1] Successfully allocated passive skill id: attack_speed37, name: 몰입 상태";
+    assert_eq!(parse_line(line), Some(LogEvent::Passive {
+        node_id: "attack_speed37".into(), name: "몰입 상태".into(), allocated: true,
+    }));
+    assert_eq!(parse_line(&format!("[INFO Client 1] #Other: {line}")), None);
+    assert_eq!(parse_line("[WARN Client 1] Failed to create effect graph node (ID: 123)"), None);
+    assert_eq!(parse_line(&line.replace("Successfully", "Failed to")), None);
+    assert_eq!(parse_line(&line.replace("attack_speed37", "")), None);
+    assert!(matches!(parse_line(&line.replace("allocated", "deallocated")), Some(LogEvent::Passive { allocated: false, .. })));
+}
+
+#[test]
+fn startup_replays_complete_lines_then_finishes_a_partial_passive_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("KakaoClient.txt");
+    let level = "2026/12/20 14:18:51 410570437 3ef23181 [INFO Client 1] : Demo(몽크) 님이 6레벨이 되었습니다.";
+    let node = "2026/12/20 14:21:26 410725906 f4ab5b1d [INFO Client 1] Successfully allocated passive skill id: shadow_monk_notable1, name: 물 같은 흐름";
+    std::fs::write(&p, format!("{level}\r\n{node}")).unwrap();
+    let mut events = Vec::new();
+    let (mut tail, progress) = LogTail::resume(&p, 1024, |_, e| events.extend(e.cloned())).unwrap();
+    assert_eq!(progress.level, Some(6));
+    assert_eq!(events.len(), 1);
+    append(&p, "\r\n");
+    assert_eq!(tail.poll().unwrap(), [node]);
+    assert!(tail.poll().unwrap().is_empty());
 }

@@ -2,7 +2,7 @@
 // gear_sync.rs) and the words the tab shows for them.
 
 import { NO_ORB, verdictOrbText } from "./format";
-import type { Fit, ItemVerdict, PobLine, Rarity } from "./types";
+import type { Fit, GemSync, ItemVerdict, PobLine, Rarity } from "./types";
 
 export type GearSlot =
   | "weapon"
@@ -155,6 +155,7 @@ export type GearReview =
 export interface GearState {
   /** The character this gear is; settings are saved with it, and refused once another character's is in place. */
   id: string;
+  gemSync?: GemSync;
   view: GearView | null;
   last: SyncResult | null;
   settings: GearSettings;

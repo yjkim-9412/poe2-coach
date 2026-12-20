@@ -63,10 +63,12 @@ export function TreeView({
 }) {
   const viewport = useRef<HTMLDivElement>(null);
   // With nothing taken yet the left half of the compare view would be empty, so start on the recommended tree.
-  const [mode, setMode] = useState<TreeMode>(model.hasTree || model.targets.some((t) => t.taken) ? "cmp" : "plan");
+  const [pickedMode, setMode] = useState<TreeMode | null>(null);
+  const mode = pickedMode ?? (model.hasTree || model.targets.some((t) => t.taken) ? "cmp" : "plan");
   const [split, setSplit] = useState(55);
   const [cam, setCam] = useState<Camera | null>(null);
-  const [selected, setSelected] = useState<string | null>(model.next?.target.nodeId ?? null);
+  const [pickedNode, setSelected] = useState<string | null>(null);
+  const selected = pickedNode ?? model.next?.target.nodeId ?? null;
   const [q, setQ] = useState("");
   const drag = useRef<{ split: true } | { x: number; y: number; px: number; py: number } | null>(null);
   const moved = useRef(false);

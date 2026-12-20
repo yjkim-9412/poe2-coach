@@ -1,4 +1,4 @@
-use coach_core::buildfile::{file_name, to_build_file, to_json, write_build, BuildFile, WriteError};
+use coach_core::buildfile::{export_guide, file_name, to_build_file, to_json, write_build, BuildFile, WriteError};
 mod common;
 
 use coach_core::gamedata::GameData;
@@ -84,7 +84,7 @@ fn never_overwrites_a_file_the_user_made() {
 }
 
 #[test]
-fn overwrites_our_own_file() {
+fn resending_the_same_guide_reuses_our_file() {
     let f = example_file();
     let dir = tempfile::tempdir().unwrap();
     let first = write_build(dir.path(), &f).unwrap();
@@ -93,4 +93,43 @@ fn overwrites_our_own_file() {
     assert!(first.file_name().unwrap().to_string_lossy().starts_with("AI코치 - "));
     let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(names.len(), 1, "{names:?}");
+}
+
+#[test]
+fn exported_copy_has_a_distinct_menu_name_and_never_clobbers_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = example_file();
+    let original = dir.path().join(file_name(&f.name));
+    let edited = r#"{"author":"Resurrect · 한국어 편집 AI 코치"}"#;
+    std::fs::write(&original, edited).unwrap();
+    let copy = export_guide(dir.path(), f.clone()).unwrap();
+    assert!(copy.copy);
+    let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&copy.path).unwrap()).unwrap();
+    assert_eq!(written["name"], format!("{} (코치 사본 1)", f.name));
+    assert_eq!(copy.path, export_guide(dir.path(), f.clone()).unwrap().path);
+    // The author still matches even after a user edits a previously exported copy.
+    let changed = r#"{"author":"AI 코치","description":"my edits"}"#;
+    std::fs::write(&copy.path, changed).unwrap();
+    let next = export_guide(dir.path(), f.clone()).unwrap();
+    assert_eq!(next.path, dir.path().join(file_name(&format!("{} (코치 사본 2)", f.name))));
+    assert_eq!(std::fs::read_to_string(original).unwrap(), edited);
+    assert_eq!(std::fs::read_to_string(copy.path).unwrap(), changed);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
+}
+
+#[test]
+fn concurrent_sends_protect_non_text_files_and_reuse_one_complete_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let f = example_file();
+    let original = dir.path().join(file_name(&f.name));
+    std::fs::write(&original, [0xff, 0x00]).unwrap();
+    std::thread::scope(|scope| {
+        let send = || export_guide(dir.path(), f.clone()).unwrap().path;
+        let first = scope.spawn(send);
+        let second = send();
+        assert_eq!(first.join().unwrap(), second);
+        assert!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(second).unwrap()).is_ok());
+    });
+    assert_eq!(std::fs::read(original).unwrap(), [0xff, 0x00]);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
 }

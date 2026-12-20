@@ -10,6 +10,7 @@ import { useEvent } from "../shared/useEvent";
 import { Priorities, ResistTable } from "./gear/ResistTable";
 import { SidePanel } from "./gear/SidePanel";
 import { SlotGrid } from "./gear/SlotGrid";
+import { GemSyncStatus } from "./GemSyncStatus";
 import { SyncBar } from "./gear/SyncBar";
 import { PobFileLine } from "./PobQuestion";
 import "./gear/gear.css";
@@ -104,6 +105,7 @@ export function GearTab({ onOpenSettings }: { onOpenSettings: () => void }) {
       >
         <PobFileLine id={state.id} pob={state.pob} stamp={state} search />
       </SyncBar>
+      <GemSyncStatus sync={state.gemSync} />
       {error && (
         <p className="message error" role="alert">
           {error}

@@ -1,10 +1,13 @@
 pub mod agents;
 pub mod buildfile;
 pub mod classes;
+pub mod comparison;
 pub mod gamedata;
 pub mod gear;
 pub mod gear_sync;
 pub mod gear_view;
+pub mod gem_goals;
+pub mod gem_sync;
 pub mod item;
 pub mod judge;
 pub mod log;
