@@ -107,7 +107,9 @@ pub fn switch_to(app: &AppHandle, id: &str, why: SwitchWhy) -> Result<(), String
     Ok(())
 }
 
-/// The events of a switch. The tabs reload on the events they already follow.
+/// The events of a switch. The tabs reload on the events they already follow. Then, outside the switch, the new
+/// character's confirmed PoB file is read once when it was saved since its last import (spec 6.6), as while another
+/// character was current.
 pub fn announce(app: &AppHandle, switched: &Switched) {
     emit_progress(app);
     let _ = app.emit("character-switched", switched);
@@ -116,6 +118,7 @@ pub fn announce(app: &AppHandle, switched: &Switched) {
     let _ = app.emit("history-changed", ());
     let _ = app.emit("items-changed", ());
     gear::emit_changed(app);
+    gear::import_linked(app, &switched.id);
 }
 
 /// The app is closing: the current character's record is written now.
@@ -984,11 +987,11 @@ Item Level: 20
         let code = include_str!("../../crates/coach-core/tests/fixtures/pob/solvedexile-monk-empty.txt");
         let asked = w.state.origin();
         switch(&w.parts(), "c2", SwitchWhy::Manual, 1000).unwrap();
-        assert_eq!(crate::commands::import_tree(&w.state, &asked, code), Err(crate::commands::SWITCHING.to_string()));
+        assert_eq!(crate::commands::import_tree(&w.state, &asked, code, 1000), Err(crate::commands::SWITCHING.to_string()));
         let tree = |id: &str, build: &str| store::load_state(&char_dir(&w.data, id)).marks.get(build).is_some_and(|m| m.character.is_some());
         assert_eq!((tree("c1", "a.json"), tree("c2", "b.json")), (false, false));
         assert!(w.state.selected_marks().character.is_none(), "nor B's checks in memory");
-        crate::commands::import_tree(&w.state, &w.state.origin(), code).unwrap();
+        crate::commands::import_tree(&w.state, &w.state.origin(), code, 1001).unwrap();
         assert_eq!((tree("c1", "a.json"), tree("c2", "b.json")), (false, true), "asked for B, kept with B's build");
     }
 

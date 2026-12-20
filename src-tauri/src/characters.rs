@@ -1,10 +1,19 @@
 //! Per-character storage: `characters.json` and `characters/<id>/` (spec 6.1, 6.2), and the one-time move of the
-//! old single-character records into the first character (spec 6.8).
+//! old single-character records into the first character (spec 6.8), and each character's PoB file (spec 6.6).
 
-use crate::store::{self, CharacterFile, Settings};
+use crate::commands::{import_file_tree, AppState, Origin};
+use crate::gear::{self, Gear};
+use crate::paths;
+use crate::store::{self, CharacterFile, PobLink, Settings};
+use coach_core::gamedata::GameData;
+use coach_core::gear::{AfterSync, GearSettings, GearStore, SyncOutcome, SyncSource};
 use coach_core::log::{restore, Restored, RESTORE_BYTES};
+use coach_core::pob_pick::{pick, scan, PobFile};
 use coach_core::progress::act_of;
 use coach_core::roster::{CharacterRecord, Roster};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_dialog::DialogExt;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -315,6 +324,465 @@ fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+// ---- The character's PoB file (spec 6.6 "캐릭터의 PoB 파일 고르기", "내 패시브 트리") ----
+
+/// Said for an id no character has.
+const UNKNOWN: &str = "그런 캐릭터가 없어요.";
+/// Said for [맞아요] when no file is asked about.
+const NOTHING_TO_CONFIRM: &str = "확인할 PoB 파일이 없어요.";
+
+/// "이 파일이 맞나요?": a PoB file found for a character, with what the question shows. Paths and file names are
+/// shown in the app only; they never go into an AI request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PobProposal {
+    pub path: String,
+    pub file_name: String,
+    /// PoB's class (English).
+    pub class_name: String,
+    pub level: Option<u8>,
+    /// When PoB saved it, Unix seconds.
+    pub saved_at: i64,
+    /// How many other files would fit too ("비슷한 파일 N개 · 바꾸기").
+    pub similar: usize,
+}
+
+/// The PoB file part of the 내 장비 sync line.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PobLineState {
+    /// No file: "PoB 파일 없음 · 빌드 코드로 동기화".
+    #[default]
+    None,
+    /// A found file waits for [맞아요] (its details: `pob_proposal`).
+    Asking,
+    /// The confirmed file, read whenever PoB saves it.
+    Linked,
+    /// The confirmed file is gone: "파일을 못 찾았어요". Nothing else is read in its place.
+    NotFound,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PobLine {
+    pub state: PobLineState,
+    /// The file's name, shown in the app only.
+    pub file_name: Option<String>,
+    pub text_ko: String,
+}
+
+impl Default for PobLine {
+    fn default() -> Self {
+        PobLine { state: PobLineState::None, file_name: None, text_ko: NO_FILE.into() }
+    }
+}
+
+const NO_FILE: &str = "PoB 파일 없음 · 빌드 코드로 동기화";
+
+/// What a read of the character's PoB file led to.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Imported {
+    /// The gear sync's outcome; `None` when it failed (said on the sync bar).
+    pub outcome: Option<SyncOutcome>,
+    pub after: AfterSync,
+    /// The tree in the file was kept for the selected build.
+    pub tree: bool,
+}
+
+/// The link in effect: the one kept, or, for records from before links (spec 6.8), the file picked in the gear's sync
+/// settings — "PoB 파일" with a file is the player's own choice. "빌드 코드", the default, is none.
+fn effective_link(file: &CharacterFile, settings: &GearSettings) -> Option<PobLink> {
+    if file.pob.is_some() || file.code_chosen {
+        return file.pob.clone();
+    }
+    match (&settings.method, &settings.watch_path) {
+        (SyncSource::File, Some(path)) => Some(PobLink::chosen(path.clone())),
+        _ => None,
+    }
+}
+
+/// The sync line's PoB file for a character's records and gear settings.
+pub fn pob_line(file: &CharacterFile, settings: &GearSettings) -> PobLine {
+    let Some(link) = effective_link(file, settings) else { return PobLine::default() };
+    let there = Path::new(&link.path).is_file();
+    let (state, text) = match (link.confirmed, there) {
+        // A file asked about that is gone is asked about no more; the next search finds another.
+        (false, false) => return PobLine::default(),
+        (false, true) => (PobLineState::Asking, "이 파일이 맞나요?"),
+        (true, true) if link.proposed.is_none() => (PobLineState::Linked, if link.chosen_by_user { "직접 고른 파일" } else { "자동으로 찾음" }),
+        (true, _) => (PobLineState::NotFound, "파일을 못 찾았어요"),
+    };
+    PobLine { state, file_name: Some(file_name(&link.path)), text_ko: text.into() }
+}
+
+/// Finds character `id`'s PoB file in the PoB folder and says what to ask about. See [`auto_link_in`].
+pub fn auto_link(state: &AppState, id: &str, data: &GameData) -> Option<PobProposal> {
+    let files = paths::pob_builds_dir().map(|d| scan(&d)).unwrap_or_default();
+    auto_link_in(state, id, &files, data)
+}
+
+/// [`auto_link`] with `files`, the PoB folder's builds (spec 6.6). What is found is linked unconfirmed and asked
+/// about; nothing is read until [맞아요]. A file another character has is not offered. Nothing is looked for when
+/// the player chose a file or "빌드 코드" (moved records with "PoB 파일" and a file count as chosen). While the
+/// confirmed file is missing it stays linked ("파일을 못 찾았어요"); another file found is only asked about.
+/// `None`: nothing to ask, the class is unknown, or `id` is no character.
+///
+/// Takes `state` rather than the data folder and roster: the current character's `character.json` lives in memory
+/// and is written through it. Writes into a character that is not current take `switch_gate` first.
+pub(crate) fn auto_link_in(state: &AppState, id: &str, files: &[PobFile], data: &GameData) -> Option<PobProposal> {
+    let _gate = state.switch_gate.lock().unwrap();
+    let record = state.record(id)?;
+    let at = Folder::of(state, id);
+    let file = at.character(state);
+    if file.code_chosen {
+        return None;
+    }
+    let taken = taken_by_others(state, id);
+    let free: Vec<PobFile> = files.iter().filter(|f| !taken.iter().any(|t| same_path(Path::new(t), &f.path))).cloned().collect();
+    let write = |pob: Option<PobLink>| {
+        if let Err(e) = at.change(state, |c| c.pob = pob) {
+            eprintln!("PoB 파일 연결을 저장하지 못했어요: {e}");
+        }
+    };
+    match file.pob.clone() {
+        Some(link) if link.confirmed => {
+            if Path::new(&link.path).is_file() {
+                if link.proposed.is_some() {
+                    write(Some(PobLink { proposed: None, ..link }));
+                }
+                return None;
+            }
+            // Missing: it stays linked, and another file is only asked about.
+            let others: Vec<PobFile> = free.into_iter().filter(|f| !same_path(&f.path, Path::new(&link.path))).collect();
+            let found = best_for(&record, &others, data);
+            let proposed = found.as_ref().map(|(f, _)| f.path.display().to_string());
+            if proposed != link.proposed {
+                write(Some(PobLink { proposed, ..link }));
+            }
+            found.map(|(f, similar)| proposal(&f, similar))
+        }
+        Some(link) => {
+            if let Some(f) = free.iter().find(|f| same_path(&f.path, Path::new(&link.path))) {
+                let similar = best_for(&record, &free, data).map_or(0, |(_, n)| n);
+                return Some(proposal(f, similar));
+            }
+            // Gone, or another character's now: look again.
+            let found = best_for(&record, &free, data);
+            write(found.as_ref().map(|(f, _)| PobLink::found(f.path.display().to_string())));
+            found.map(|(f, similar)| proposal(&f, similar))
+        }
+        None => {
+            if let Some(link) = effective_link(&file, &at.gear_settings()) {
+                write(Some(link));
+                return None;
+            }
+            let found = best_for(&record, &free, data)?;
+            write(Some(PobLink::found(found.0.path.display().to_string())));
+            Some(proposal(&found.0, found.1))
+        }
+    }
+}
+
+/// The file that fits character `record` best, with how many others fit too; `None` without a class.
+fn best_for(record: &CharacterRecord, files: &[PobFile], data: &GameData) -> Option<(PobFile, usize)> {
+    let class = record.class.as_deref()?;
+    let picked = pick(files, class, record.level, &[], data);
+    let best = picked.best?;
+    files.iter().find(|f| f.path == best).map(|f| (f.clone(), picked.similar))
+}
+
+fn proposal(f: &PobFile, similar: usize) -> PobProposal {
+    let path = f.path.display().to_string();
+    PobProposal { file_name: file_name(&path), path, class_name: f.class_name.clone(), level: f.level, saved_at: f.saved_at, similar }
+}
+
+/// The files the other characters have: linked (asked about or confirmed) or asked about in place of a missing one.
+fn taken_by_others(state: &AppState, id: &str) -> Vec<String> {
+    let mut taken = Vec::new();
+    for other in state.character_ids().into_iter().filter(|o| o != id) {
+        let at = Folder::of(state, &other);
+        if let Some(link) = effective_link(&at.character(state), &at.gear_settings()) {
+            taken.extend(link.proposed.clone());
+            taken.push(link.path);
+        }
+    }
+    taken
+}
+
+/// A character's folder, and whether it is the current character's (whose `character.json` is in memory). Read
+/// under `switch_gate`, so it stays true while it is used.
+struct Folder {
+    id: String,
+    dir: PathBuf,
+    current: bool,
+}
+
+impl Folder {
+    fn of(state: &AppState, id: &str) -> Folder {
+        let slot = state.slot.lock().unwrap();
+        let current = slot.id == id;
+        let dir = if current { slot.dir.clone() } else { char_dir(&state.data_dir, id) };
+        Folder { id: id.to_string(), dir, current }
+    }
+
+    fn character(&self, state: &AppState) -> CharacterFile {
+        if self.current {
+            let slot = state.slot.lock().unwrap();
+            if slot.id == self.id {
+                return slot.character.clone();
+            }
+        }
+        load_character_file(&self.dir)
+    }
+
+    /// The gear's sync settings, as saved (the gear in place saves every change).
+    fn gear_settings(&self) -> GearSettings {
+        GearStore::load(&self.dir).settings
+    }
+
+    fn change(&self, state: &AppState, change: impl FnOnce(&mut CharacterFile)) -> Result<(), String> {
+        if self.current {
+            return state.change_character_of(&self.id, |c| {
+                change(c);
+                Ok(())
+            });
+        }
+        let mut file = load_character_file(&self.dir);
+        change(&mut file);
+        save_character_file(&self.dir, &file).map_err(|e| format!("캐릭터 기록을 저장하지 못했어요: {e}"))
+    }
+
+    /// "PoB 파일, 바뀌면 바로" with `path`, in the gear in place or in the folder.
+    fn watch(&self, gear: &Gear, path: &str) -> Result<(), String> {
+        let set = |s: &mut GearSettings| {
+            s.method = SyncSource::File;
+            s.watch_path = Some(path.to_string());
+            s.watch_auto = true;
+        };
+        if self.current {
+            return gear.change_settings(&self.id, set);
+        }
+        let mut store = GearStore::load(&self.dir);
+        set(&mut store.settings);
+        store.save(&self.dir).map_err(|e| format!("장비 동기화 설정을 저장하지 못했어요: {e}"))
+    }
+}
+
+/// [맞아요] on character `id`'s question: the file asked about becomes its file, synced "PoB 파일, 바뀌면 바로", and is
+/// read into the gear and tree at once when `id` is the current character (else when it next becomes current).
+/// `Ok(None)` when nothing was read; refused for an unknown id or when nothing is asked about.
+pub(crate) fn confirm(state: &AppState, gear: &Gear, id: &str, now: i64) -> Result<Option<Imported>, String> {
+    link(state, gear, id, now, |link| match link {
+        Some(link) if !link.confirmed => Ok(Some(PobLink { confirmed: true, imported: None, proposed: None, ..link })),
+        Some(PobLink { proposed: Some(path), .. }) => Ok(Some(PobLink { confirmed: true, ..PobLink::found(path) })),
+        Some(_) => Ok(None),
+        None => Err(NOTHING_TO_CONFIRM.into()),
+    })
+}
+
+/// [다른 파일]: `path`, picked by the player, becomes character `id`'s file, which finding files never replaces; read
+/// at once when `id` is the current character.
+pub(crate) fn choose(state: &AppState, gear: &Gear, id: &str, path: String, now: i64) -> Result<Option<Imported>, String> {
+    link(state, gear, id, now, |_| Ok(Some(PobLink::chosen(path))))
+}
+
+/// Links character `id` to the file `next` gives for its link (`None`: already linked), then reads it when `id` is
+/// current. The write takes `switch_gate`; the read comes after it, as every sync does.
+fn link(state: &AppState, gear: &Gear, id: &str, now: i64, next: impl FnOnce(Option<PobLink>) -> Result<Option<PobLink>, String>) -> Result<Option<Imported>, String> {
+    let current = {
+        let _gate = state.switch_gate.lock().unwrap();
+        if !state.has_character(id) {
+            return Err(UNKNOWN.into());
+        }
+        let at = Folder::of(state, id);
+        let Some(link) = next(at.character(state).pob)? else { return Ok(None) };
+        at.change(state, |c| {
+            c.pob = Some(link.clone());
+            c.code_chosen = false;
+        })?;
+        at.watch(gear, &link.path)?;
+        at.current
+    };
+    Ok(if current { import_pob(state, gear, id, true, now) } else { None })
+}
+
+/// A file or "빌드 코드" picked in character `id`'s gear sync settings: the player's choice, kept in its records so
+/// finding files leaves it alone (spec 6.6 #5). A file picked there is linked confirmed.
+pub(crate) fn note_gear_choice(state: &AppState, id: &str, before: &GearSettings, after: &GearSettings) -> Result<(), String> {
+    let file = match (&after.method, &after.watch_path) {
+        (SyncSource::File, Some(path)) if before.method != SyncSource::File || before.watch_path.as_ref() != Some(path) => Some(path.clone()),
+        (SyncSource::Code, _) if before.method != SyncSource::Code => None,
+        _ => return Ok(()),
+    };
+    state.change_character_of(id, |c| {
+        match file {
+            Some(path) => {
+                if !c.pob.as_ref().is_some_and(|l| l.confirmed && l.proposed.is_none() && same_path(Path::new(&l.path), Path::new(&path))) {
+                    c.pob = Some(PobLink::chosen(path));
+                }
+                c.code_chosen = false;
+            }
+            None => {
+                c.pob = None;
+                c.code_chosen = true;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Reads character `id`'s confirmed PoB file into its gear and tree: only while `id` is the current character, its
+/// file is confirmed and its gear syncs from that file. Unless `force`d ("지금 동기화", [맞아요]), only when the
+/// file's time differs from the last import's and "바뀌면 바로" is on. A file never confirmed is never read. `None`:
+/// nothing was read.
+pub(crate) fn import_pob(state: &AppState, gear: &Gear, id: &str, force: bool, now: i64) -> Option<Imported> {
+    let file = {
+        let slot = state.slot.lock().unwrap();
+        (slot.id == id).then(|| slot.character.clone())?
+    };
+    let (held, settings) = gear.settings();
+    let link = effective_link(&file, &settings).filter(|l| l.confirmed && held == id)?;
+    let watched = settings.watch_path.as_deref().is_some_and(|p| same_path(Path::new(p), Path::new(&link.path)));
+    if settings.method != SyncSource::File || !watched || !(force || settings.watch_auto) {
+        return None;
+    }
+    let path = Path::new(&link.path);
+    let time = gear::modified_ms(path);
+    if !force && (time.is_none() || time == link.imported) {
+        return None;
+    }
+    let text = gear::read_pob_file(path);
+    let (outcome, after) = gear::sync_store(state, gear, id, SyncSource::File, text.clone(), now);
+    let mut tree = false;
+    if let Some(saved) = time {
+        let origin = state.origin();
+        if let (Ok(xml), true) = (&text, origin.id == id) {
+            tree = import_file_tree(state, &origin, xml, saved).unwrap_or(false);
+        }
+        // Read at this time: not again until PoB saves it (a file that would not read is not retried either).
+        let done = state.change_character_of(id, |c| {
+            match c.pob.as_mut() {
+                Some(l) if l.path == link.path => l.imported = Some(saved),
+                Some(_) => {}
+                None => c.pob = Some(PobLink { imported: Some(saved), ..link.clone() }),
+            }
+            Ok(())
+        });
+        if let Err(e) = done {
+            eprintln!("PoB 파일을 읽은 때를 저장하지 못했어요: {e}");
+        }
+    }
+    Some(Imported { outcome, after, tree })
+}
+
+/// Keeps the tree of the current character's confirmed PoB file for its selected build, when that file is newer
+/// than the tree kept (a build picked after the file was read). Whether it was kept.
+pub(crate) fn tree_from_link(state: &AppState, gear: &Gear) -> bool {
+    let (origin, file) = {
+        let slot = state.slot.lock().unwrap();
+        (Origin { id: slot.id.clone(), dir: slot.dir.clone(), build: slot.character.selected_build.clone() }, slot.character.clone())
+    };
+    let (held, settings) = gear.settings();
+    let Some(link) = effective_link(&file, &settings).filter(|l| l.confirmed && held == origin.id) else { return false };
+    let path = Path::new(&link.path);
+    match (gear::modified_ms(path), std::fs::read_to_string(path)) {
+        (Some(saved), Ok(xml)) => import_file_tree(state, &origin, &xml, saved).unwrap_or(false),
+        _ => false,
+    }
+}
+
+/// At start-up (spec 6.6 "다시 찾는 때"): looks for every character's file in one scan of the PoB folder, then reads
+/// the current character's confirmed file when it was saved since its last import.
+pub fn at_start(app: AppHandle) {
+    let state = app.state::<AppState>();
+    let files = paths::pob_builds_dir().map(|d| scan(&d)).unwrap_or_default();
+    let archived: Vec<String> = state.roster.lock().unwrap().characters.iter().filter(|c| c.archived).map(|c| c.id.clone()).collect();
+    for id in state.character_ids().into_iter().filter(|id| !archived.contains(id)) {
+        auto_link_in(&state, &id, &files, GameData::bundled());
+    }
+    gear::emit_changed(&app);
+    gear::import_linked(&app, &state.current_id());
+    let _ = app.emit("characters-changed", ());
+}
+
+/// The question about character `id`'s PoB file, looking for one first (when the 내 장비 tab, the selection screen or
+/// settings open). `None`: nothing to ask. Refused for an unknown id.
+#[tauri::command]
+pub async fn pob_proposal(app: AppHandle, id: String) -> Result<Option<PobProposal>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        if !state.has_character(&id) {
+            return Err(UNKNOWN.to_string());
+        }
+        Ok(auto_link(&state, &id, GameData::bundled()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// [맞아요]: the file asked about becomes character `id`'s, read at once when it is the current character.
+#[tauri::command]
+pub fn confirm_pob_file(app: AppHandle, id: String) -> Result<(), String> {
+    let imported = confirm(&app.state::<AppState>(), &app.state::<Gear>(), &id, gear::now())?;
+    linked(&app, &id, imported);
+    Ok(())
+}
+
+/// [다른 파일]: the system's open-file dialog, in the PoB folder. The picked file is the player's choice for character
+/// `id`, read at once when it is the current character. Its name comes back; `None` when the dialog is closed.
+#[tauri::command]
+pub async fn choose_pob_file(app: AppHandle, id: String) -> Result<Option<String>, String> {
+    if !app.state::<AppState>().has_character(&id) {
+        return Err(UNKNOWN.into());
+    }
+    let dialog = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        let folder = paths::pob_builds_dir();
+        let mut pick = dialog.dialog().file().set_title("이 캐릭터의 Path of Building 파일").add_filter("PoB 빌드", &["xml"]);
+        if let Some(folder) = &folder {
+            pick = pick.set_directory(folder);
+        }
+        let path = pick.blocking_pick_file().and_then(|p| p.into_path().ok())?;
+        let files = folder.map(|d| scan(&d)).unwrap_or_default();
+        Some(as_scanned(&path, &files))
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(path) = picked else { return Ok(None) };
+    let name = file_name(&path);
+    let imported = choose(&app.state::<AppState>(), &app.state::<Gear>(), &id, path, gear::now())?;
+    linked(&app, &id, imported);
+    Ok(Some(name))
+}
+
+/// After a link changed: the gear (read at once, or only its settings and sync line) and the character list.
+fn linked(app: &AppHandle, id: &str, imported: Option<Imported>) {
+    match imported {
+        Some(imported) => {
+            gear::announce_import(app, id, imported);
+        }
+        None => {
+            gear::emit_changed(app);
+        }
+    }
+    let _ = app.emit("characters-changed", ());
+}
+
+/// `path` as the PoB folder scan names it when it is one of `files`, so the file counts as taken for the others.
+fn as_scanned(path: &Path, files: &[PobFile]) -> String {
+    files.iter().find(|f| same_path(&f.path, path)).map_or(path, |f| f.path.as_path()).display().to_string()
+}
+
+/// Two names of one file: Windows paths ignore case, and either slash separates.
+fn same_path(a: &Path, b: &Path) -> bool {
+    let key = |p: &Path| p.to_string_lossy().replace('/', "\\").to_lowercase();
+    key(a) == key(b)
+}
+
+fn file_name(path: &str) -> String {
+    Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]
@@ -738,5 +1206,390 @@ mod tests {
         let file = CharacterFile { selected_build: Some("x.json".into()), ..CharacterFile::default() };
         save_character_file(&at, &file).unwrap();
         assert_eq!(load_character_file(&at), file);
+    }
+
+    /// The character's PoB file (spec 6.6): found, confirmed once, read into the gear and tree.
+    mod pob {
+        use super::*;
+        use crate::commands::{import_tree, AppState};
+        use crate::gear::Gear;
+        use crate::switch::{switch, Parts, SwitchWhy};
+        use coach_core::gear::{GearStore, SyncSource};
+        use coach_core::roadmap::{character_tree, CharacterTree};
+        use std::time::{Duration, SystemTime};
+
+        /// Monk (Acolyte of Chayula) level 45 with gear, its tree in use one node.
+        const MONK_XML: &str = include_str!("../../crates/coach-core/tests/fixtures/pob/gear-monk.xml");
+        /// A Monk level 76 code with three tree sets.
+        const MONK_CODE: &str = include_str!("../../crates/coach-core/tests/fixtures/pob/monk.txt");
+        /// An empty level 1 Monk code, as a paste.
+        const PASTE: &str = include_str!("../../crates/coach-core/tests/fixtures/pob/solvedexile-monk-empty.txt");
+
+        /// PoB save times, Unix seconds.
+        const T1: u64 = 1_700_000_000;
+        const T2: u64 = 1_710_000_000;
+        const T3: u64 = 1_760_000_000;
+
+        fn ms(secs: u64) -> i64 {
+            secs as i64 * 1000
+        }
+
+        /// A PoB file without gear: a Monk of `level`, its tree one node.
+        fn monk_xml(level: u8) -> String {
+            format!(r#"<PathOfBuilding2><Build level="{level}" className="Monk" ascendClassName="Acolyte of Chayula"/><Tree activeSpec="1"><Spec title="A" nodes="63064"/></Tree></PathOfBuilding2>"#)
+        }
+
+        /// Characters `c1`, `c2`… registered with a name, the log's class and a level, each with `a.json` (the
+        /// example plan) selected; `c1` is current. A PoB folder of its own, outside the data folder.
+        struct World {
+            _dir: tempfile::TempDir,
+            data: PathBuf,
+            pob: PathBuf,
+            state: AppState,
+            gear: Gear,
+        }
+
+        impl World {
+            fn new(characters: &[(&str, &str, u8)]) -> World {
+                let dir = tempfile::tempdir().unwrap();
+                let (data, pob) = (dir.path().join("data"), dir.path().join("pob"));
+                std::fs::create_dir_all(&pob).unwrap();
+                let mut roster = Roster::default();
+                for (i, (name, class, level)) in characters.iter().enumerate() {
+                    let id = format!("c{}", i + 1);
+                    let file = CharacterFile { selected_build: Some("a.json".into()), ..CharacterFile::default() };
+                    save_character_file(&char_dir(&data, &id), &file).unwrap();
+                    roster.characters.push(CharacterRecord {
+                        id,
+                        name: Some(name.to_string()),
+                        class: Some(class.to_string()),
+                        level: *level,
+                        ..CharacterRecord::default()
+                    });
+                }
+                roster.current = Some("c1".into());
+                save_roster(&data, &roster).unwrap();
+                World::with(dir, data, pob, Records::Characters { roster, read_only: false })
+            }
+
+            fn with(dir: tempfile::TempDir, data: PathBuf, pob: PathBuf, records: Records) -> World {
+                let state = AppState::new(data.clone(), None, records);
+                let builds = data.join("builds");
+                std::fs::create_dir_all(&builds).unwrap();
+                std::fs::write(builds.join("a.json"), coach_core::agents::EXAMPLE_PLAN).unwrap();
+                state.builds.lock().unwrap().scan(&builds, GameData::bundled());
+                let gear = Gear::load(&state.current_id(), state.char_dir());
+                World { _dir: dir, data, pob, state, gear }
+            }
+
+            /// Writes a PoB file saved at `secs`.
+            fn write(&self, name: &str, xml: &str, secs: u64) -> String {
+                let path = self.pob.join(name);
+                std::fs::write(&path, xml).unwrap();
+                touch(&path, secs);
+                path.display().to_string()
+            }
+
+            fn auto(&self, id: &str) -> Option<PobProposal> {
+                auto_link_in(&self.state, id, &scan(&self.pob), GameData::bundled())
+            }
+
+            fn file(&self, id: &str) -> CharacterFile {
+                let slot = self.state.slot.lock().unwrap();
+                if slot.id == id { slot.character.clone() } else { load_character_file(&char_dir(&self.data, id)) }
+            }
+
+            fn link(&self, id: &str) -> Option<PobLink> {
+                self.file(id).pob
+            }
+
+            fn line(&self) -> PobLine {
+                pob_line(&self.file(&self.state.current_id()), &self.gear.settings().1)
+            }
+
+            /// The tree kept with `a.json` in the character's folder.
+            fn tree(&self, id: &str) -> Option<CharacterTree> {
+                store::load_state(&char_dir(&self.data, id)).marks.get("a.json").and_then(|m| m.character.clone())
+            }
+
+            fn disk_gear(&self, id: &str) -> GearStore {
+                GearStore::load(&char_dir(&self.data, id))
+            }
+
+            fn import(&self, id: &str, force: bool, now: i64) -> Option<Imported> {
+                import_pob(&self.state, &self.gear, id, force, now)
+            }
+
+            fn switch(&self, id: &str, now: i64) {
+                switch(&Parts { state: &self.state, gear: &self.gear }, id, SwitchWhy::Manual, now).unwrap().expect("a switch");
+            }
+        }
+
+        fn touch(path: impl AsRef<Path>, secs: u64) {
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs)).unwrap();
+        }
+
+        fn worn(store: &GearStore) -> usize {
+            store.current.as_ref().map_or(0, |s| s.items.len())
+        }
+
+        #[test]
+        fn unconfirmed_file_is_never_read_into_gear_or_tree() {
+            let w = World::new(&[("번개몽크", "몽크", 44)]);
+            let path = w.write("monk.xml", MONK_XML, T1);
+            let asked = w.auto("c1").expect("a file is found");
+            assert_eq!(
+                asked,
+                PobProposal { path: path.clone(), file_name: "monk.xml".into(), class_name: "Monk".into(), level: Some(45), saved_at: T1 as i64, similar: 0 }
+            );
+            assert_eq!(w.link("c1"), Some(PobLink::found(path.clone())), "linked, not confirmed, not the player's choice");
+            assert_eq!((w.line().state, w.line().text_ko.as_str()), (PobLineState::Asking, "이 파일이 맞나요?"));
+            // Neither the watch, a switch, start-up nor "지금 동기화" reads it, saved again or not.
+            for force in [false, true] {
+                assert_eq!(w.import("c1", force, 2000), None);
+            }
+            touch(&path, T2);
+            assert_eq!(w.import("c1", false, 2001), None);
+            let gear = w.gear.store_now();
+            assert_eq!((gear.current, gear.last), (None, None), "nothing synced");
+            assert_eq!(gear.settings, GearSettings::default(), "the watched file stays as it was");
+            assert_eq!(w.disk_gear("c1").settings, GearSettings::default());
+            assert_eq!(w.tree("c1"), None, "no tree read");
+            // Asked again: the same file, still waiting.
+            assert_eq!(w.auto("c1").map(|p| p.path), Some(path));
+            assert!(!w.link("c1").unwrap().confirmed);
+        }
+
+        #[test]
+        fn confirming_imports_gear_and_tree_once() {
+            let w = World::new(&[("번개몽크", "몽크", 44)]);
+            let path = w.write("monk.xml", MONK_XML, T1);
+            w.auto("c1").expect("a file is found");
+            let imported = confirm(&w.state, &w.gear, "c1", 2000).unwrap().expect("read at once");
+            assert_eq!((imported.outcome, imported.tree), (Some(SyncOutcome::First), true));
+            let gear = w.gear.store_now();
+            assert_eq!((gear.settings.method, gear.settings.watch_path.as_deref(), gear.settings.watch_auto), (SyncSource::File, Some(path.as_str()), true), "PoB 파일, 바뀌면 바로");
+            assert!(worn(&gear) > 0, "the file's gear");
+            assert_eq!(w.disk_gear("c1").settings, gear.settings, "saved in the character's folder");
+            let tree = w.tree("c1").expect("the file's tree");
+            assert_eq!((tree.level, tree.from_file, tree.at), (Some(45), true, Some(ms(T1))));
+            let link = w.link("c1").unwrap();
+            assert_eq!((link.confirmed, link.chosen_by_user, link.imported), (true, false, Some(ms(T1))));
+            assert_eq!((w.line().state, w.line().file_name.as_deref(), w.line().text_ko.as_str()), (PobLineState::Linked, Some("monk.xml"), "자동으로 찾음"));
+            assert_eq!(w.auto("c1"), None, "nothing more to ask");
+            // Once: the watch, a switch and start-up read it again only after PoB saves it.
+            assert_eq!(w.import("c1", false, 3000), None);
+            assert_eq!(w.gear.store_now().last.map(|l| l.at), Some(2000));
+            touch(&path, T2);
+            let again = w.import("c1", false, 4000).expect("saved again");
+            assert_eq!(again.outcome, Some(SyncOutcome::Unchanged));
+            assert_eq!(w.link("c1").unwrap().imported, Some(ms(T2)));
+            assert_eq!(w.import("c1", false, 4001), None);
+            assert_eq!(confirm(&w.state, &w.gear, "c1", 5000), Ok(None), "confirming again reads nothing");
+            assert_eq!(w.gear.store_now().last.map(|l| l.at), Some(4000));
+        }
+
+        #[test]
+        fn user_chosen_file_is_not_replaced_by_auto_link() {
+            let w = World::new(&[("번개몽크", "몽크", 44)]);
+            let mine = w.write("old-monk.xml", &monk_xml(30), T1);
+            let better = w.write("monk44.xml", &monk_xml(44), T2);
+            choose(&w.state, &w.gear, "c1", mine.clone(), 2000).unwrap().expect("read at once");
+            assert_eq!(w.link("c1").map(|l| (l.path, l.confirmed, l.chosen_by_user)), Some((mine.clone(), true, true)));
+            assert_eq!(w.tree("c1").map(|t| t.level), Some(Some(30)));
+            assert_eq!(w.auto("c1"), None, "nothing is asked: the player chose");
+            assert_eq!(w.link("c1").map(|l| l.path), Some(mine.clone()));
+            assert_eq!(w.gear.store_now().settings.watch_path, Some(mine.clone()));
+            assert_eq!(w.line().text_ko, "직접 고른 파일");
+            // The same file picked again in the sync settings, named another way: the same link, read when PoB saves it.
+            let before = w.gear.settings().1;
+            let same = GearSettings { watch_path: Some(mine.replace('\\', "/")), ..before.clone() };
+            note_gear_choice(&w.state, "c1", &before, &same).unwrap();
+            w.gear.change_settings("c1", |s| *s = same.clone()).unwrap();
+            assert_eq!(w.link("c1").map(|l| (l.path, l.imported)), Some((mine.clone(), Some(ms(T1)))));
+            assert_eq!(w.import("c1", false, 2500), None);
+            touch(&mine, T3);
+            assert!(w.import("c1", false, 2501).is_some(), "read when PoB saves it");
+            // "빌드 코드로 동기화" picked in the sync settings is the player's choice too: no file is looked for.
+            let before = w.gear.settings().1;
+            let code = GearSettings { method: SyncSource::Code, ..before.clone() };
+            note_gear_choice(&w.state, "c1", &before, &code).unwrap();
+            w.gear.change_settings("c1", |s| *s = code.clone()).unwrap();
+            assert_eq!(w.auto("c1"), None);
+            let file = w.file("c1");
+            assert_eq!((file.pob, file.code_chosen), (None, true));
+            assert_eq!(w.line().state, PobLineState::None);
+            // A file picked in the sync settings is the player's choice, and so is [다른 파일].
+            let picked = GearSettings { method: SyncSource::File, watch_path: Some(better.clone()), ..code.clone() };
+            note_gear_choice(&w.state, "c1", &code, &picked).unwrap();
+            let file = w.file("c1");
+            assert_eq!((file.pob, file.code_chosen), (Some(PobLink::chosen(better.clone())), false));
+            assert_eq!(w.auto("c1"), None);
+        }
+
+        /// A `gear.json` moved from before characters (spec 6.8): "빌드 코드", the default, is no choice and a file is
+        /// asked about; "PoB 파일" with a file is the player's choice.
+        #[test]
+        fn migrated_code_method_is_not_a_user_choice() {
+            for method in [SyncSource::Code, SyncSource::File] {
+                let dir = tempfile::tempdir().unwrap();
+                let (data, pob) = (dir.path().join("data"), dir.path().join("pob"));
+                std::fs::create_dir_all(&pob).unwrap();
+                std::fs::write(pob.join("monk.xml"), MONK_XML).unwrap();
+                let old = pob.join("old.xml").display().to_string();
+                std::fs::write(&old, monk_xml(10)).unwrap();
+                std::fs::create_dir_all(&data).unwrap();
+                std::fs::write(data.join("settings.json"), r#"{"selected_build":"a.json"}"#).unwrap();
+                let watch_path = (method == SyncSource::File).then(|| old.clone());
+                GearStore { settings: GearSettings { method, watch_path, ..GearSettings::default() }, ..GearStore::default() }.save(&data).unwrap();
+                let mut roster = migrate(&data, &store::load_settings(&data), None).unwrap();
+                roster.characters[0].class = Some("몽크".into());
+                roster.characters[0].level = 44;
+                let w = World::with(dir, data, pob, Records::Characters { roster, read_only: false });
+                let asked = w.auto("c1");
+                let link = w.link("c1").expect("a link either way");
+                match method {
+                    SyncSource::Code => {
+                        assert_eq!(asked.map(|p| p.file_name), Some("monk.xml".into()), "a file is found and asked about");
+                        assert_eq!((link.confirmed, link.chosen_by_user), (false, false));
+                    }
+                    _ => {
+                        assert_eq!(asked, None, "the player's file stays");
+                        assert_eq!(link, PobLink::chosen(old.clone()));
+                        assert_eq!(w.line().state, PobLineState::Linked);
+                    }
+                }
+            }
+        }
+
+        /// Review Focus 5: the confirmed file is renamed, then deleted.
+        #[test]
+        fn missing_confirmed_file_shows_not_found_and_links_nothing_else() {
+            let w = World::new(&[("번개몽크", "몽크", 44)]);
+            let path = w.write("monk.xml", MONK_XML, T1);
+            w.auto("c1").unwrap();
+            confirm(&w.state, &w.gear, "c1", 2000).unwrap().expect("read at once");
+            let renamed = w.pob.join("monk-renamed.xml").display().to_string();
+            std::fs::rename(&path, &renamed).unwrap();
+            let line = w.line();
+            assert_eq!((line.state, line.file_name.as_deref(), line.text_ko.as_str()), (PobLineState::NotFound, Some("monk.xml"), "파일을 못 찾았어요"));
+            // The new name is asked about again, never linked by itself.
+            let asked = w.auto("c1").expect("the renamed file is asked about");
+            assert_eq!(asked.path, renamed);
+            let link = w.link("c1").unwrap();
+            assert_eq!((link.path.as_str(), link.confirmed, link.proposed.as_deref()), (path.as_str(), true, Some(renamed.as_str())));
+            assert_eq!(w.gear.store_now().settings.watch_path.as_deref(), Some(path.as_str()), "the gear still watches the missing file");
+            assert_eq!(w.line().state, PobLineState::NotFound);
+            // Nothing is read in its place: not by the watch, and "지금 동기화" says the file is not found.
+            assert_eq!(w.import("c1", false, 3000), None);
+            let forced = w.import("c1", true, 3001).expect("tried");
+            assert_eq!((forced.outcome, forced.tree), (None, false));
+            let gear = w.gear.store_now();
+            assert!(matches!(&gear.last.as_ref().unwrap().outcome, SyncOutcome::Failed { reason_ko, .. } if reason_ko == "파일을 못 찾았어요"), "{:?}", gear.last);
+            assert!(worn(&gear) > 0, "the gear read before stays");
+            assert_eq!(w.tree("c1").map(|t| t.at), Some(Some(ms(T1))));
+            // [맞아요] on the new name links it.
+            confirm(&w.state, &w.gear, "c1", 4000).unwrap().expect("read at once");
+            let link = w.link("c1").unwrap();
+            assert_eq!((link.path.as_str(), link.confirmed, link.proposed), (renamed.as_str(), true, None));
+            assert_eq!(w.gear.store_now().settings.watch_path.as_deref(), Some(renamed.as_str()));
+            assert_eq!(w.line().state, PobLineState::Linked);
+            // Deleted, with nothing else to ask about: still not found, still the same link.
+            std::fs::remove_file(&renamed).unwrap();
+            assert_eq!(w.auto("c1"), None);
+            assert_eq!(w.link("c1").map(|l| (l.path, l.confirmed, l.proposed)), Some((renamed, true, None)));
+            assert_eq!(w.line().state, PobLineState::NotFound);
+        }
+
+        #[test]
+        fn newer_paste_wins_over_older_file_tree() {
+            let w = World::new(&[("번개몽크", "몽크", 44)]);
+            let path = w.write("monk.xml", MONK_XML, T1);
+            w.auto("c1").unwrap();
+            confirm(&w.state, &w.gear, "c1", 2000).unwrap();
+            assert_eq!(w.tree("c1").map(|t| (t.level, t.from_file)), Some((Some(45), true)));
+            // Pasted after the file was saved: the paste is kept.
+            let paste_at = ms(T2) + 5;
+            import_tree(&w.state, &w.state.origin(), PASTE, paste_at).unwrap();
+            assert_eq!(w.tree("c1").map(|t| (t.level, t.from_file, t.at)), Some((Some(1), false, Some(paste_at))));
+            // The file read again with a save older than the paste: its gear is read, its tree is not kept.
+            touch(&path, T2);
+            let again = w.import("c1", false, 3000).expect("read again");
+            assert!(!again.tree);
+            assert_eq!(w.tree("c1").map(|t| t.level), Some(Some(1)), "the newer paste stays");
+            // Saved in PoB after the paste: the file's tree is the newer one.
+            touch(&path, T3);
+            let newer = w.import("c1", false, 4000).expect("saved again");
+            assert!(newer.tree);
+            assert_eq!(w.tree("c1").map(|t| (t.level, t.from_file, t.at)), Some((Some(45), true, Some(ms(T3)))));
+        }
+
+        #[test]
+        fn tree_from_xml_file_equals_tree_from_code() {
+            let w = World::new(&[("번개몽크", "몽크", 76)]);
+            let xml = coach_core::pob::xml_of(MONK_CODE).unwrap();
+            w.write("monk76.xml", &xml, T1);
+            w.auto("c1").expect("a file is found");
+            confirm(&w.state, &w.gear, "c1", 2000).unwrap();
+            let from_file = w.tree("c1").expect("the file's tree");
+            let (_, plan) = w.state.plan_of("a.json".into()).unwrap();
+            let from_code = character_tree(MONK_CODE, &plan, GameData::bundled()).unwrap();
+            assert!(!from_code.nodes.is_empty());
+            assert_eq!(CharacterTree { at: None, from_file: false, ..from_file }, from_code);
+        }
+
+        /// [맞아요] on another character's card writes that character's folder only; its file is read when it becomes
+        /// current. A save made to a character's file while another is current is read when it is current again.
+        #[test]
+        fn confirming_another_character_reads_its_file_when_it_becomes_current() {
+            let w = World::new(&[("번개몽크", "몽크", 44), ("둘째몽크", "몽크", 20)]);
+            let a = w.write("monk45.xml", MONK_XML, T1);
+            let b = w.write("monk20.xml", &MONK_XML.replacen(r#"level="45""#, r#"level="20""#, 1), T1);
+            assert_eq!(w.auto("c1").map(|p| p.path), Some(a.clone()));
+            assert_eq!(w.auto("c2").map(|p| p.path), Some(b.clone()), "A's file is taken");
+            confirm(&w.state, &w.gear, "c1", 1000).unwrap().expect("A is current: read at once");
+            assert_eq!(confirm(&w.state, &w.gear, "c2", 2000), Ok(None), "B is not current: read later");
+            let b_disk = w.disk_gear("c2");
+            assert_eq!((b_disk.settings.method, b_disk.settings.watch_path.as_deref(), b_disk.current), (SyncSource::File, Some(b.as_str()), None));
+            assert_eq!(w.link("c2").map(|l| (l.confirmed, l.imported)), Some((true, None)));
+            assert_eq!(w.tree("c2"), None);
+            assert_eq!(w.gear.store_now().settings.watch_path.as_deref(), Some(a.as_str()), "A's gear in place is A's");
+            assert_eq!(w.import("c2", false, 2001), None, "not while A is current");
+            w.switch("c2", 3000);
+            let read = w.import("c2", false, 3001).expect("B became current");
+            assert_eq!((read.outcome, read.tree), (Some(SyncOutcome::First), true));
+            assert_eq!(w.disk_gear("c2").current.and_then(|s| s.level), Some(20));
+            assert_eq!(w.tree("c2").map(|t| t.level), Some(Some(20)));
+            assert_eq!(w.import("c2", false, 3002), None, "once");
+            // PoB saves A's file while B is current.
+            touch(&a, T2);
+            assert_eq!(w.import("c1", false, 3003), None);
+            w.switch("c1", 4000);
+            let back = w.import("c1", false, 4001).expect("A's save is read when A is current again");
+            assert_eq!(back.outcome, Some(SyncOutcome::Unchanged));
+            assert_eq!(w.link("c1").and_then(|l| l.imported), Some(ms(T2)));
+        }
+
+        #[test]
+        fn pob_commands_refuse_unknown_ids_and_work_on_the_old_layouts_one_character() {
+            let w = World::new(&[("번개몽크", "몽크", 44)]);
+            let path = w.write("monk.xml", MONK_XML, T1);
+            assert_eq!(confirm(&w.state, &w.gear, "c9", 1000), Err(UNKNOWN.to_string()));
+            assert_eq!(choose(&w.state, &w.gear, "c9", path.clone(), 1000), Err(UNKNOWN.to_string()));
+            assert_eq!(confirm(&w.state, &w.gear, "c1", 1000), Err(NOTHING_TO_CONFIRM.to_string()), "no file asked about yet");
+            let dir = tempfile::tempdir().unwrap();
+            let (data, pob) = (dir.path().join("data"), dir.path().join("pob"));
+            std::fs::create_dir_all(&data).unwrap();
+            std::fs::create_dir_all(&pob).unwrap();
+            std::fs::write(data.join("settings.json"), r#"{"selected_build":"a.json"}"#).unwrap();
+            let old = World::with(dir, data.clone(), pob, Records::OldLayout);
+            let file = old.write("monk.xml", MONK_XML, T1);
+            choose(&old.state, &old.gear, "c1", file.clone(), 1000).unwrap().expect("read at once");
+            assert_eq!(load_character_file(&data).pob, Some(PobLink { imported: Some(ms(T1)), ..PobLink::chosen(file) }));
+            assert!(worn(&GearStore::load(&data)) > 0);
+            assert!(!data.join("characters").exists());
+            assert_eq!(choose(&old.state, &old.gear, "c2", path, 1001), Err(UNKNOWN.to_string()));
+        }
     }
 }

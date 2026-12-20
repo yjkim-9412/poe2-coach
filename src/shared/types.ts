@@ -319,6 +319,32 @@ export interface CharacterTree {
   level: number | null;
   /** Nodes of the code the game data does not know. */
   unknown: number;
+  /** When it was pasted, or when PoB saved the file it came from (Unix ms); absent for trees kept before. */
+  at?: number;
+  /** Read from the character's confirmed PoB file. */
+  from_file?: boolean;
+}
+
+/** "이 파일이 맞나요?": a PoB file found for a character (spec 6.6). Paths and names stay in the app. */
+export interface PobProposal {
+  path: string;
+  fileName: string;
+  /** PoB's class (English). */
+  className: string;
+  level: number | null;
+  /** When PoB saved it, Unix seconds. */
+  savedAt: number;
+  /** How many other files fit too ("비슷한 파일 N개 · 바꾸기"). */
+  similar: number;
+}
+
+/** The PoB file on the 내 장비 sync line. `notFound`: the confirmed file is gone ("파일을 못 찾았어요"). */
+export type PobLineState = "none" | "asking" | "linked" | "notFound";
+
+export interface PobLine {
+  state: PobLineState;
+  fileName: string | null;
+  textKo: string;
 }
 
 /** `pathTaken`/`pathTotal` are 0 for a stage without a PoB path. */

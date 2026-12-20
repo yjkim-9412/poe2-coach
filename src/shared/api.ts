@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
-  AccountView, BuildEntry, FoundPaths, ChatAi, ChatReply, EvalModeNow, HistoryLine, ItemEval, ItemEvalMode, Marks, Provider, ProgressView,
+  AccountView, BuildEntry, FoundPaths, ChatAi, ChatReply, EvalModeNow, HistoryLine, ItemEval, ItemEvalMode, Marks, PobProposal, Provider, ProgressView,
   ResolvedPlan, Roadmap, Settings,
 } from "./types";
 
@@ -49,6 +49,12 @@ export const api = {
   chatClear: () => invoke<void>("chat_clear"),
   /** Opens a cited page in the browser (POE2 sites only). */
   openLink: (url: string) => invoke<void>("open_link", { url }),
+  /** The question about character `id`'s PoB file, looked for first; null when there is nothing to ask. */
+  pobProposal: (id: string) => invoke<PobProposal | null>("pob_proposal", { id }),
+  /** [맞아요]: the file asked about becomes the character's, read at once when it is the current character. */
+  confirmPobFile: (id: string) => invoke<void>("confirm_pob_file", { id }),
+  /** [다른 파일]: the open-file dialog in the PoB folder; the picked file's name, or null when it was closed. */
+  choosePobFile: (id: string) => invoke<string | null>("choose_pob_file", { id }),
 };
 
 /**

@@ -122,6 +122,9 @@ fn main() {
             gear::gear_save_settings,
             gear::gear_pick_file,
             gear::gear_save_evaluated,
+            characters::pob_proposal,
+            characters::confirm_pob_file,
+            characters::choose_pob_file,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -161,7 +164,7 @@ fn main() {
             // Clicks go through to the game; cards are handled with shortcuts only.
             overlay.set_ignore_cursor_events(true)?;
             build_tray(&handle)?;
-            for run in [follow_game, watch::run_builds, watch::run_log, gear::run_watch] {
+            for run in [follow_game, watch::run_builds, watch::run_log, gear::run_watch, characters::at_start] {
                 let handle = handle.clone();
                 std::thread::spawn(move || run(handle));
             }

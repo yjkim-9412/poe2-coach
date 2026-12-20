@@ -62,7 +62,8 @@ fn read_file(path: &Path) -> Option<PobFile> {
     })
 }
 
-/// The best file for a character: class matches, not already `taken`, closest level, newest save.
+/// The best file for a character: class matches, not already `taken`, closest level, newest save, and of equals the
+/// first path, so the same files always give the same pick.
 pub fn pick(files: &[PobFile], class: &str, level: u8, taken: &[PathBuf], data: &GameData) -> Pick {
     let mut candidates: Vec<&PobFile> = files
         .iter()
@@ -70,10 +71,11 @@ pub fn pick(files: &[PobFile], class: &str, level: u8, taken: &[PathBuf], data: 
         .filter(|f| !taken.contains(&f.path))
         .collect();
     // A file without a level is the worst fit.
-    candidates.sort_by_key(|f| {
+    let key = |f: &PobFile| {
         let gap = f.level.map_or(u8::MAX as i32 + 1, |l| (l as i32 - level as i32).abs());
-        (gap, std::cmp::Reverse(f.saved_at))
-    });
+        (gap, std::cmp::Reverse(f.saved_at), f.path.clone())
+    };
+    candidates.sort_by_cached_key(|f| key(f));
     Pick {
         best: candidates.first().map(|f| f.path.clone()),
         similar: candidates.len().saturating_sub(1),

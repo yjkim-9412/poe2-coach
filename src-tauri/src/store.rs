@@ -125,12 +125,34 @@ pub struct DeathMark {
     pub at: i64,
 }
 
-/// The Path of Building file a character is linked to.
+/// The Path of Building file a character is linked to (spec 6.6). Found files are linked unconfirmed and never read
+/// into the gear or tree before the player confirms them ([맞아요]); a file the player chose is confirmed at once.
+/// `path` is kept as the PoB folder scan names it, so a file linked to one character is not offered to another.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PobLink {
     pub path: String,
     pub confirmed: bool,
     pub chosen_by_user: bool,
+    /// The file's modified time (Unix milliseconds) when it was last read into the gear and tree: a file whose time
+    /// differs is read again (when it changes, when the character becomes current, at start-up).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported: Option<i64>,
+    /// While the confirmed file is missing: another file found for the character, asked about ("이 파일이 맞나요?")
+    /// and read only once confirmed. The missing one stays linked until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed: Option<String>,
+}
+
+impl PobLink {
+    /// A file found for the character, waiting for [맞아요].
+    pub fn found(path: String) -> PobLink {
+        PobLink { path, confirmed: false, chosen_by_user: false, imported: None, proposed: None }
+    }
+
+    /// A file the player chose: confirmed, and never replaced by what is found.
+    pub fn chosen(path: String) -> PobLink {
+        PobLink { path, confirmed: true, chosen_by_user: true, imported: None, proposed: None }
+    }
 }
 
 /// What belongs to one character beyond `state.json` and `gear.json` (spec 6.2): `character.json`.
@@ -142,6 +164,9 @@ pub struct CharacterFile {
     /// The latest `DEATH_MARKS_KEPT` deaths, oldest first.
     pub deaths: Vec<DeathMark>,
     pub pob: Option<PobLink>,
+    /// The player chose "빌드 코드로 동기화" for this character: no PoB file is looked for (spec 6.6 #5). Cleared when
+    /// they confirm or choose a file.
+    pub code_chosen: bool,
 }
 
 impl CharacterFile {

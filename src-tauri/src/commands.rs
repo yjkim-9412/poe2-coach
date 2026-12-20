@@ -10,8 +10,8 @@ use coach_core::buildfile::{build_planner_dir, to_build_file, write_build};
 use coach_core::plan::ResolvedPlan;
 use coach_core::gamedata::GameData;
 use coach_core::progress::{current_stage, ActKey, Marks, Progress};
-use coach_core::roster::Roster;
-use coach_core::roadmap::{character_tree, roadmap, Roadmap};
+use coach_core::roster::{CharacterRecord, Roster};
+use coach_core::roadmap::{character_tree, roadmap, CharacterTree, Roadmap};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -67,7 +67,10 @@ pub struct Origin {
 
 /// Each lock is held briefly and never while taking another. The one exception is `switch_gate`: a switch takes it
 /// first, with no other lock held, and keeps it to its end while it takes the others one at a time, so two switches
-/// never interleave. Nothing else takes it, so it cannot deadlock.
+/// never interleave. A command that writes into a character's folder that may not be current (a PoB file confirmed
+/// or chosen on another character's card, a found file linked to it) takes it the same way, first and with no other
+/// lock held, for that write only: a switch never loads that folder half-written, and whether the character is
+/// current cannot change during the write. Whoever holds it never waits for it again, so it cannot deadlock.
 pub struct AppState {
     /// Shared by all characters: settings, AI accounts. The character's own records are in `char_dir()`.
     pub data_dir: PathBuf,
@@ -158,6 +161,30 @@ impl AppState {
         p
     }
 
+    /// Whether character `id` exists: registered, or in an old-layout run the one character there is.
+    pub(crate) fn has_character(&self, id: &str) -> bool {
+        if self.old_layout {
+            return self.current_id() == id;
+        }
+        self.roster.lock().unwrap().characters.iter().any(|c| c.id == id)
+    }
+
+    /// Character `id`'s record; in an old-layout run, an empty one for its one character.
+    pub(crate) fn record(&self, id: &str) -> Option<CharacterRecord> {
+        if self.old_layout {
+            return (self.current_id() == id).then(|| CharacterRecord { id: id.to_string(), ..CharacterRecord::default() });
+        }
+        self.roster.lock().unwrap().characters.iter().find(|c| c.id == id).cloned()
+    }
+
+    /// The ids of every character, the current one too.
+    pub(crate) fn character_ids(&self) -> Vec<String> {
+        if self.old_layout {
+            return vec![self.current_id()];
+        }
+        self.roster.lock().unwrap().characters.iter().map(|c| c.id.clone()).collect()
+    }
+
     /// Puts another character's records in place and gives back the ones that were.
     pub(crate) fn take_slot(&self, slot: Slot) -> Slot {
         std::mem::replace(&mut *self.slot.lock().unwrap(), slot)
@@ -172,6 +199,22 @@ impl AppState {
         characters::save_character_file(&slot.dir, &next)?;
         slot.character = next;
         Ok(())
+    }
+
+    /// Changes character `id`'s `character.json` in place and saves it, under one lock, when `id` is the current
+    /// character; refused otherwise. Nothing changes when `change` refuses or the file cannot be saved.
+    pub(crate) fn change_character_of<R>(&self, id: &str, change: impl FnOnce(&mut CharacterFile) -> Result<R, String>) -> Result<R, String> {
+        let mut slot = self.slot.lock().unwrap();
+        if slot.id != id {
+            return Err(SWITCHING.into());
+        }
+        let mut next = slot.character.clone();
+        let out = change(&mut next)?;
+        if next != slot.character {
+            characters::save_character_file(&slot.dir, &next).map_err(|e| format!("캐릭터 기록을 저장하지 못했어요: {e}"))?;
+            slot.character = next;
+        }
+        Ok(out)
     }
 
     /// The folders whose saved AI reviews count: the current character's first, then the others' (spec 6.2).
@@ -272,6 +315,8 @@ pub fn list_builds(state: State<'_, AppState>) -> Vec<BuildEntry> {
 #[tauri::command]
 pub fn select_build(app: AppHandle, state: State<'_, AppState>, file: String) -> Result<(), String> {
     state.change_character(|c| c.selected_build = Some(file)).map_err(|e| format!("고른 빌드를 저장하지 못했어요: {e}"))?;
+    // The new build takes the tree of the character's confirmed PoB file, unless it has a newer one.
+    characters::tree_from_link(&state, &app.state::<crate::gear::Gear>());
     emit_progress(&app);
     Ok(())
 }
@@ -401,15 +446,39 @@ pub fn open_in_solved_exile(app: AppHandle, state: State<'_, AppState>) -> Resul
 #[tauri::command]
 pub fn import_character_tree(state: State<'_, AppState>, code: String) -> Result<(), String> {
     let asked = state.origin();
-    import_tree(&state, &asked, &code)
+    import_tree(&state, &asked, &code, now_ms())
 }
 
-/// Keeps the tree of `code`, read with the build of the character `asked` for, with that character's build: refused
-/// when another character or build is in place by the time it is kept.
-pub(crate) fn import_tree(state: &AppState, asked: &Origin, code: &str) -> Result<(), String> {
+/// Now, Unix milliseconds: the time a pasted tree is kept with.
+pub(crate) fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+/// Keeps the tree of `code`, pasted at `at` (Unix milliseconds), read with the build of the character `asked` for,
+/// with that character's build: refused when another character or build is in place by the time it is kept. A paste
+/// always takes the place of the tree kept: it is the newest.
+pub(crate) fn import_tree(state: &AppState, asked: &Origin, code: &str, at: i64) -> Result<(), String> {
     let (_, plan) = asked.build.clone().and_then(|b| state.plan_of(b)).ok_or("빌드를 먼저 골라 주세요.")?;
-    let tree = character_tree(code, &plan, GameData::bundled())?;
+    let tree = CharacterTree { at: Some(at), ..character_tree(code, &plan, GameData::bundled())? };
     mark_for(state, Some(asked), |m| m.character = Some(tree))
+}
+
+/// Keeps the tree PoB had open in the character's confirmed PoB file (its XML, saved at `saved`, Unix milliseconds),
+/// read the way a pasted code is, with the build of the character `asked` for. Of the kept tree and this one, the more
+/// recent stays (spec 6.6 "내 패시브 트리"): a tree pasted after the file was saved is kept. Whether it was kept.
+/// Refused like a paste when another character or build is in place by then, or without a build.
+pub(crate) fn import_file_tree(state: &AppState, asked: &Origin, xml: &str, saved: i64) -> Result<bool, String> {
+    let (_, plan) = asked.build.clone().and_then(|b| state.plan_of(b)).ok_or("빌드를 먼저 골라 주세요.")?;
+    let tree = CharacterTree { at: Some(saved), from_file: true, ..character_tree(xml, &plan, GameData::bundled())? };
+    let mut kept = false;
+    mark_for(state, Some(asked), |m| {
+        // A tree kept before times were known counts as the oldest.
+        if m.character.as_ref().and_then(|t| t.at).is_none_or(|at| at <= saved) {
+            m.character = Some(tree);
+            kept = true;
+        }
+    })?;
+    Ok(kept)
 }
 
 #[tauri::command]

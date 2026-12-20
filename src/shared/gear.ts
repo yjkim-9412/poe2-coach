@@ -2,7 +2,7 @@
 // gear_sync.rs) and the words the tab shows for them.
 
 import { NO_ORB, verdictOrbText } from "./format";
-import type { Fit, ItemVerdict, Rarity } from "./types";
+import type { Fit, ItemVerdict, PobLine, Rarity } from "./types";
 
 export type GearSlot =
   | "weapon"
@@ -32,6 +32,8 @@ export interface GearMod {
   text: string;
   affix: "prefix" | "suffix" | null;
   tier: number | null;
+  /** The character's PoB file on the sync line. */
+  pob: PobLine;
 }
 
 export interface GearItem {
@@ -161,6 +163,8 @@ export interface GearState {
   reviews: Partial<Record<GearSlot, GearReview>>;
   /** The level the next level reminder comes at; null when it is off or before a first sync. */
   nextNudgeLevel: number | null;
+  /** The character's PoB file on the sync line (spec 6.6). */
+  pob: PobLine;
 }
 
 /** The in-game toast after a sync with changes (overlay event `gear-toast`). */

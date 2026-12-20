@@ -4,6 +4,7 @@
 //! AI gets the item, the build's wishes and the resistances, never a character or account name or the code.
 
 use crate::account_check;
+use crate::characters::{self, PobLine};
 use crate::ai;
 use crate::commands::{AppState, SWITCHING};
 use crate::gamewin;
@@ -78,6 +79,21 @@ impl Gear {
         (held.id.clone(), held.store.settings.clone())
     }
 
+    /// Changes character `id`'s sync settings in place and saves them into its folder, under one lock: refused when
+    /// another character's gear is in place.
+    pub(crate) fn change_settings(&self, id: &str, change: impl FnOnce(&mut GearSettings)) -> Result<(), String> {
+        let mut held = self.held.lock().unwrap();
+        let Held { id: held_id, dir, store } = &mut *held;
+        if held_id != id {
+            return Err(SWITCHING.into());
+        }
+        let mut next = store.clone();
+        change(&mut next.settings);
+        next.save(dir).map_err(|e| format!("장비 동기화 설정을 저장하지 못했어요: {e}"))?;
+        *store = next;
+        Ok(())
+    }
+
     /// Character `id`'s reminder state.
     fn nudger(&self, id: &str) -> Nudger {
         self.nudgers.lock().unwrap().get(id).cloned().unwrap_or_default()
@@ -130,6 +146,8 @@ pub struct GearPayload {
     nudge: Option<Nudge>,
     reviews: BTreeMap<GearSlot, Review>,
     next_nudge_level: Option<u8>,
+    /// The character's PoB file on the sync line: none, asked about, linked, or not found.
+    pob: PobLine,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -148,7 +166,7 @@ enum GearToast {
     Nudge { nudge: Nudge },
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
@@ -209,7 +227,13 @@ fn reviews(dirs: &[PathBuf], store: &GearStore, plan: &coach_core::plan::Resolve
 fn payload(app: &AppHandle) -> GearPayload {
     let state = app.state::<AppState>();
     let plan = state.selected_plan().map(|(_, p)| p);
+    let (file_id, file) = {
+        let slot = state.slot.lock().unwrap();
+        (slot.id.clone(), slot.character.clone())
+    };
     let Held { id, store, .. } = app.state::<Gear>().held.lock().unwrap().clone();
+    // Part-way through a switch the records and the gear may be two characters': the line waits for the switch's own.
+    let pob = if file_id == id { characters::pob_line(&file, &store.settings) } else { PobLine::default() };
     let view = gear_view(&store, plan.as_deref());
     let reviews = match (&plan, &view) {
         (Some(plan), Some(_)) => reviews(&state.review_dirs(), &store, plan),
@@ -223,6 +247,7 @@ fn payload(app: &AppHandle) -> GearPayload {
         nudge: nudger.pending().cloned(),
         settings: store.settings,
         reviews,
+        pob,
     }
 }
 
@@ -272,6 +297,30 @@ fn synced_toast(view: &GearView, slots: &[GearSlot]) -> GearToast {
 /// Takes what a sync read, saves it, and tells the screens. A failure keeps the gear and is said on the bar.
 fn sync(app: &AppHandle, id: &str, source: SyncSource, text: Result<String, GearError>) -> GearPayload {
     let (outcome, after) = sync_store(&app.state::<AppState>(), &app.state::<Gear>(), id, source, text, now());
+    announce_sync(app, id, outcome, after)
+}
+
+/// Reads character `id`'s confirmed PoB file into its gear and tree when it changed since its last import, and tells
+/// the screens: when the file is saved, when the character becomes current, at start-up. Nothing when `id` is not the
+/// current character or its file is not confirmed.
+pub(crate) fn import_linked(app: &AppHandle, id: &str) {
+    if let Some(imported) = characters::import_pob(&app.state::<AppState>(), &app.state::<Gear>(), id, false, now()) {
+        announce_import(app, id, imported);
+    }
+}
+
+/// Tells the screens what a read of the character's PoB file led to: the sync, and the tree when it was kept (the
+/// tabs reload the selected build's checks on `builds-changed`).
+pub(crate) fn announce_import(app: &AppHandle, id: &str, imported: characters::Imported) -> GearPayload {
+    if imported.tree {
+        let _ = app.emit("builds-changed", ());
+    }
+    announce_sync(app, id, imported.outcome, imported.after)
+}
+
+/// Tells the screens what a sync of character `id` led to: the new gear, a toast for changed items, and the AI
+/// reviews the settings ask for.
+pub(crate) fn announce_sync(app: &AppHandle, id: &str, outcome: Option<SyncOutcome>, after: AfterSync) -> GearPayload {
     let p = emit_changed(app);
     if let (Some(SyncOutcome::Changed { slots }), Some(view)) = (&outcome, &p.view) {
         show_toast(app, &synced_toast(view, slots));
@@ -319,8 +368,15 @@ pub(crate) fn sync_store(state: &AppState, gear: &Gear, id: &str, source: SyncSo
 }
 
 fn read_file(path: Option<&str>) -> Result<String, GearError> {
-    let path = path.ok_or(GearError::NoFile)?;
-    std::fs::read_to_string(path).map_err(|e| GearError::File(e.to_string()))
+    read_pob_file(Path::new(path.ok_or(GearError::NoFile)?))
+}
+
+/// A PoB file's text; a file that is gone says so ("파일을 못 찾았어요").
+pub(crate) fn read_pob_file(path: &Path) -> Result<String, GearError> {
+    std::fs::read_to_string(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => GearError::Missing,
+        _ => GearError::File(e.to_string()),
+    })
 }
 
 /// Asks the AI about one slot, or gives back the saved answer to the same question. `for_id`: only for that
@@ -371,12 +427,16 @@ pub fn get_gear(app: AppHandle) -> GearPayload {
     payload(&app)
 }
 
-/// "지금 동기화": the chosen file with ②, else the clipboard, read once.
+/// "지금 동기화": the chosen file with ② (with the tree in it, when it is the character's confirmed file), else the
+/// clipboard, read once.
 #[tauri::command]
 pub fn gear_sync_now(app: AppHandle) -> GearPayload {
     let (id, settings) = app.state::<Gear>().settings();
     match settings.method {
-        SyncSource::File => sync(&app, &id, SyncSource::File, read_file(settings.watch_path.as_deref())),
+        SyncSource::File => match characters::import_pob(&app.state::<AppState>(), &app.state::<Gear>(), &id, true, now()) {
+            Some(imported) => announce_import(&app, &id, imported),
+            None => sync(&app, &id, SyncSource::File, read_file(settings.watch_path.as_deref())),
+        },
         SyncSource::Code | SyncSource::Item => {
             let text = app.clipboard().read_text().unwrap_or_default();
             sync(&app, &id, SyncSource::Code, Ok(text))
@@ -389,14 +449,20 @@ pub async fn gear_review(app: AppHandle, slot: GearSlot, again: bool) -> Result<
     review_slot(&app, slot, again, None).await
 }
 
+/// Saves the sync settings of the gear in place. A file or "빌드 코드" picked here is the player's own choice for that
+/// character, which finding files never replaces (spec 6.6 #5).
 #[tauri::command]
 pub fn gear_save_settings(app: AppHandle, settings: GearSettings) -> Result<GearPayload, String> {
-    {
+    let (id, before) = {
         let gear = app.state::<Gear>();
         let mut held = gear.held.lock().unwrap();
-        let Held { dir, store, .. } = &mut *held;
-        store.settings = settings;
+        let Held { id, dir, store } = &mut *held;
+        let before = std::mem::replace(&mut store.settings, settings.clone());
         store.save(dir).map_err(|e| format!("설정을 저장하지 못했어요: {e}"))?;
+        (id.clone(), before)
+    };
+    if let Err(e) = characters::note_gear_choice(&app.state::<AppState>(), &id, &before, &settings) {
+        eprintln!("고른 동기화 방법을 캐릭터 기록에 적지 못했어요: {e}");
     }
     Ok(emit_changed(&app))
 }
@@ -481,32 +547,22 @@ pub(crate) fn game_running() -> bool {
     gamewin::find_game_window().is_some()
 }
 
-fn modified(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+/// A file's modified time, Unix milliseconds; `None` when it is gone.
+pub(crate) fn modified_ms(path: &Path) -> Option<i64> {
+    let time = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    Some(match time.duration_since(SystemTime::UNIX_EPOCH) {
+        Ok(d) => d.as_millis() as i64,
+        Err(e) => -(e.duration().as_millis() as i64),
+    })
 }
 
-/// ② The watched file: re-read when its time changes, while the player has it on.
+/// ② The current character's confirmed PoB file: read into the gear and tree whenever its time differs from the last
+/// import's, while the player has "바뀌면 바로" on. The time is kept in `character.json`, so a save made while the
+/// app was off, or while another character was current, is read when the character is current again.
 pub fn run_watch(app: AppHandle) {
-    let mut seen: Option<(PathBuf, Option<SystemTime>)> = None;
     loop {
         std::thread::sleep(WATCH_EVERY);
-        let (id, settings) = app.state::<Gear>().settings();
-        let path = match (&settings.method, settings.watch_auto, &settings.watch_path) {
-            (SyncSource::File, true, Some(p)) => PathBuf::from(p),
-            _ => {
-                seen = None;
-                continue;
-            }
-        };
-        let time = modified(&path);
-        match &seen {
-            Some((p, t)) if *p == path && *t != time && time.is_some() => {
-                seen = Some((path.clone(), time));
-                let text = read_file(Some(&path.display().to_string()));
-                sync(&app, &id, SyncSource::File, text);
-            }
-            Some((p, _)) if *p == path => {}
-            _ => seen = Some((path, time)),
-        }
+        let id = app.state::<AppState>().current_id();
+        import_linked(&app, &id);
     }
 }
