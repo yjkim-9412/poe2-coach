@@ -10,7 +10,7 @@ use crate::gamewin;
 use crate::store::{self, CardMode};
 use coach_core::gear::{read_gear, GearError, GearItem, GearSettings, GearSlot, GearStore, SyncOutcome, SyncResult, SyncSource, AfterSync};
 use coach_core::gear_sync::{LastSync, Nudge, Nudger};
-use coach_core::gear_view::{gear_view, review_request, GearAsk, GearView, Verdict};
+use coach_core::gear_view::{gear_view, place, review_request, GearAsk, GearView, Verdict};
 use coach_core::log::LogEvent;
 use coach_core::prompts::ItemVerdict;
 use serde::Serialize;
@@ -43,16 +43,35 @@ impl Gear {
     }
 }
 
+/// One AI answer about an item.
+#[derive(Debug, Clone, Serialize)]
+pub struct Answer {
+    verdict: ItemVerdict,
+    model: String,
+    at: String,
+}
+
+impl Answer {
+    /// The answer kept in an item evaluation record; `None` for a quick (app-only) record.
+    fn of(record: &serde_json::Value) -> Option<Answer> {
+        Some(Answer {
+            verdict: serde_json::from_value(record["verdict"].clone()).ok()?,
+            model: record["model"].as_str().unwrap_or("AI").to_string(),
+            at: record["at"].as_str().unwrap_or_default().to_string(),
+        })
+    }
+}
+
 /// A slot's AI review, as the side panel shows it.
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum Review {
     None,
     /// The same question was answered before.
-    Saved { verdict: ItemVerdict, model: String, at: String },
-    Answered { verdict: ItemVerdict, model: String, at: String },
+    Saved(Answer),
+    Answered(Answer),
     /// The same item was answered under other build rules: shown as "예전 기준".
-    Stale { verdict: ItemVerdict, model: String, at: String },
+    Stale(Answer),
 }
 
 /// `get_gear`: everything the 내 장비 tab shows.
@@ -102,29 +121,18 @@ fn cache_key(ask: &GearAsk) -> String {
     hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-struct SavedAnswer {
-    verdict: ItemVerdict,
-    model: String,
-    at: String,
-}
-
 /// Saved AI answers, newest first: by question key and by item key.
-fn saved_answers(dir: &Path) -> (HashMap<String, SavedAnswer>, HashMap<String, SavedAnswer>) {
+fn saved_answers(dir: &Path) -> (HashMap<String, Answer>, HashMap<String, Answer>) {
     let mut by_key = HashMap::new();
     let mut by_item = HashMap::new();
     for record in store::list_item_evals(dir, SAVED_SCAN) {
-        let Ok(verdict) = serde_json::from_value::<ItemVerdict>(record["verdict"].clone()) else { continue };
-        let answer = || SavedAnswer {
-            verdict: verdict.clone(),
-            model: record["model"].as_str().unwrap_or("AI").to_string(),
-            at: record["at"].as_str().unwrap_or_default().to_string(),
-        };
+        let Some(answer) = Answer::of(&record) else { continue };
         if let Some(key) = record["key"].as_str() {
-            by_key.entry(key.to_string()).or_insert_with(answer);
+            by_key.entry(key.to_string()).or_insert_with(|| answer.clone());
         }
         let item_key = record["itemKey"].as_str().map(str::to_string).or_else(|| GearItem::from_evaluated(&record["item"]).map(|i| i.key()));
         if let Some(item_key) = item_key {
-            by_item.entry(item_key).or_insert_with(answer);
+            by_item.entry(item_key).or_insert(answer);
         }
     }
     (by_key, by_item)
@@ -136,12 +144,10 @@ fn reviews(dir: &Path, store: &GearStore, plan: &coach_core::plan::ResolvedPlan)
         .into_iter()
         .filter_map(|slot| {
             let ask = review_request(store, plan, slot)?;
-            let review = if let Some(a) = by_key.get(&cache_key(&ask)) {
-                Review::Saved { verdict: a.verdict.clone(), model: a.model.clone(), at: a.at.clone() }
-            } else if let Some(a) = by_item.get(&ask.item_key) {
-                Review::Stale { verdict: a.verdict.clone(), model: a.model.clone(), at: a.at.clone() }
-            } else {
-                Review::None
+            let review = match (by_key.get(&cache_key(&ask)), by_item.get(&ask.item_key)) {
+                (Some(a), _) => Review::Saved(a.clone()),
+                (None, Some(a)) => Review::Stale(a.clone()),
+                (None, None) => Review::None,
             };
             Some((slot, review))
         })
@@ -263,11 +269,8 @@ async fn review_slot(app: &AppHandle, slot: GearSlot, again: bool) -> Result<Rev
     let ask = review_request(&store, &plan, slot).ok_or("이 부위에는 리뷰할 장비가 없거나, 지금 레벨의 빌드 단계가 없어요.")?;
     let key = cache_key(&ask);
     if !again {
-        if let Some(record) = store::find_item_eval(&state.data_dir, &key) {
-            if let Ok(verdict) = serde_json::from_value::<ItemVerdict>(record["verdict"].clone()) {
-                let model = record["model"].as_str().unwrap_or("AI").to_string();
-                return Ok(Review::Saved { verdict, model, at: record["at"].as_str().unwrap_or_default().to_string() });
-            }
+        if let Some(answer) = store::find_item_eval(&state.data_dir, &key).as_ref().and_then(Answer::of) {
+            return Ok(Review::Saved(answer));
         }
     }
     let GearAsk { request, item, mods, open_slots, app: app_eval, stage_ko, item_key, .. } = ask;
@@ -288,7 +291,7 @@ async fn review_slot(app: &AppHandle, slot: GearSlot, again: bool) -> Result<Rev
         eprintln!("평가 기록을 저장하지 못했어요: {e}");
     }
     let _ = app.emit("items-changed", ());
-    Ok(Review::Answered { verdict, model: by.label().to_string(), at: chrono::Local::now().to_rfc3339() })
+    Ok(Review::Answered(Answer { verdict, model: by.label().to_string(), at: chrono::Local::now().to_rfc3339() }))
 }
 
 #[tauri::command]
@@ -346,20 +349,11 @@ pub fn gear_save_evaluated(app: AppHandle, at: String) -> Result<String, String>
         .find(|r| r["at"].as_str() == Some(at.as_str()))
         .ok_or("저장할 평가를 찾지 못했어요.")?;
     let item = GearItem::from_evaluated(&record["item"]).ok_or("이 아이템은 장비로 저장할 수 없어요.")?;
-    let places = GearSlot::for_item(&item);
-    if places.is_empty() {
-        return Err("어느 부위에 끼는 아이템인지 알 수 없어요.".to_string());
-    }
     let plan = state.selected_plan().map(|(_, p)| p);
     let slot = {
         let gear = app.state::<Gear>();
         let mut store = gear.store.lock().unwrap();
-        let view = gear_view(&store, plan.as_deref());
-        let slot_view = |s: GearSlot| view.as_ref().and_then(|v| v.slots.iter().find(|x| x.slot == s));
-        let same = places.iter().copied().find(|&s| slot_view(s).and_then(|v| v.item_key.as_deref()) == Some(item.key().as_str()));
-        let empty = places.iter().copied().find(|&s| slot_view(s).is_none_or(|v| v.item.is_none()));
-        let worst = places.iter().copied().max_by_key(|&s| slot_view(s).map_or(0, |v| v.verdict.rank()));
-        let slot = same.or(empty).or(worst).unwrap_or(places[0]);
+        let slot = place(&store, plan.as_deref(), &item).ok_or("어느 부위에 끼는 아이템인지 알 수 없어요.")?;
         store.put_item(slot, item, now());
         save(&app, &store);
         slot
@@ -376,14 +370,15 @@ pub fn on_log_event(app: &AppHandle, event: &LogEvent) {
         (store.settings.clone(), last_sync(&store))
     };
     let level = app.state::<AppState>().tracking.lock().unwrap().progress.level;
+    if level > 0 {
+        gear.nudger.lock().unwrap().set_level(level);
+    }
+    // No reminder before a first sync or with both turned off: no need to look for the game window.
+    if last.is_none() || !(settings.nudge_level || settings.nudge_town) {
+        return;
+    }
     let game_running = gamewin::find_game_window().is_some();
-    let nudge = {
-        let mut nudger = gear.nudger.lock().unwrap();
-        if level > 0 {
-            nudger.set_level(level);
-        }
-        nudger.on_event(event, now(), game_running, &settings, last)
-    };
+    let nudge = gear.nudger.lock().unwrap().on_event(event, now(), game_running, &settings, last);
     if let Some(nudge) = nudge {
         show_toast(app, &GearToast::Nudge { nudge });
         emit_changed(app);

@@ -512,7 +512,8 @@ impl Resists {
     }
 }
 
-const ELEMENTAL: [Element; 3] = [Element::Fire, Element::Cold, Element::Lightning];
+/// Fire, cold and lightning: what "all elemental resistances" raises, and what the tab watches most.
+pub const ELEMENTAL: [Element; 3] = [Element::Fire, Element::Cold, Element::Lightning];
 
 static RESIST_LINES: LazyLock<[Regex; 6]> = LazyLock::new(|| {
     [
@@ -619,7 +620,7 @@ impl GearError {
 }
 
 /// What one code or file says the character wears.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct GearRead {
     /// The level PoB was set to.
     pub level: Option<u8>,
@@ -747,6 +748,19 @@ pub struct GearSnapshot {
 }
 
 impl GearSnapshot {
+    /// `level` is the log's; without it, the level PoB was set to.
+    fn from_read(read: GearRead, source: SyncSource, now: i64, level: Option<u8>) -> GearSnapshot {
+        GearSnapshot {
+            source,
+            synced_at: now,
+            level: level.or(read.level),
+            items: read.items,
+            flasks: read.flasks,
+            charms: read.charms,
+            pob: read.pob,
+        }
+    }
+
     pub fn resists(&self) -> Resists {
         self.pob.unwrap_or_else(|| Resists::gear_only(&self.items))
     }
@@ -799,15 +813,7 @@ impl GearStore {
 
     /// Takes a whole sync. `level` is the log's level, when it knows one.
     pub fn apply(&mut self, read: GearRead, source: SyncSource, now: i64, level: Option<u8>) -> SyncOutcome {
-        let next = GearSnapshot {
-            source,
-            synced_at: now,
-            level: level.or(read.level),
-            items: read.items,
-            flasks: read.flasks,
-            charms: read.charms,
-            pob: read.pob,
-        };
+        let next = GearSnapshot::from_read(read, source, now, level);
         let outcome = match &self.current {
             None => {
                 self.before.clear();
@@ -831,15 +837,7 @@ impl GearStore {
 
     /// ③ One item into one slot. PoB's resistances move by what the item adds and the old one took away.
     pub fn put_item(&mut self, slot: GearSlot, item: GearItem, now: i64) -> SyncOutcome {
-        let current = self.current.get_or_insert_with(|| GearSnapshot {
-            source: SyncSource::Item,
-            synced_at: now,
-            level: None,
-            items: BTreeMap::new(),
-            flasks: Vec::new(),
-            charms: Vec::new(),
-            pob: None,
-        });
+        let current = self.current.get_or_insert_with(|| GearSnapshot::from_read(GearRead::default(), SyncSource::Item, now, None));
         let old = current.items.get(&slot);
         let outcome = if old.map(GearItem::key) == Some(item.key()) {
             SyncOutcome::Unchanged

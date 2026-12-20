@@ -63,7 +63,7 @@ export function GearSyncSettings() {
         <fieldset className="gr-fieldset">
           <legend>동기화 방법</legend>
           {METHODS.map((m) => (
-            <label key={m.id} className={`gr-option ${s.method === m.id ? "on" : ""} ${m.off ? "off" : ""}`}>
+            <label key={m.id} className={`panel gr-option ${s.method === m.id ? "on" : ""} ${m.off ? "off" : ""}`}>
               <input
                 type="radio"
                 name="gear-method"
@@ -95,43 +95,18 @@ export function GearSyncSettings() {
         <fieldset className="gr-fieldset">
           <legend>언제 다시 동기화할지</legend>
           {whens.map((w) => (
-            <label key={w.key} className={`gr-check ${w.off ? "off" : ""}`}>
-              <input type="checkbox" checked={!w.off && s[w.key]} disabled={w.off} onChange={() => void save({ ...s, [w.key]: !s[w.key] })} />
-              <span>
-                {w.label}
-                <br />
-                <span className="gr-note">{w.note}</span>
-              </span>
-            </label>
+            <Choice key={w.key} label={w.label} note={w.note} checked={!w.off && s[w.key]} disabled={w.off}
+              onChange={() => void save({ ...s, [w.key]: !s[w.key] })} />
           ))}
-          <label className="gr-check off">
-            <input type="checkbox" checked={false} disabled />
-            <span>
-              10분마다 저절로 동기화
-              <br />
-              <span className="gr-note">④ 계정 연결이 생기면 쓸 수 있어요</span>
-            </span>
-          </label>
+          <Choice label="10분마다 저절로 동기화" note="④ 계정 연결이 생기면 쓸 수 있어요" checked={false} disabled />
         </fieldset>
 
         <fieldset className="gr-fieldset">
           <legend>동기화한 뒤 리뷰</legend>
-          <label className="gr-check">
-            <input type="radio" name="gear-after" checked={s.after === "app"} onChange={() => void save({ ...s, after: "app" })} />
-            <span>
-              바뀐 장비만 앱이 바로 판단 (추천)
-              <br />
-              <span className="gr-note">1초 안 · AI 비용 없음 · 자세한 리뷰는 장비마다 버튼으로</span>
-            </span>
-          </label>
-          <label className="gr-check">
-            <input type="radio" name="gear-after" checked={s.after === "ai"} onChange={() => void save({ ...s, after: "ai" })} />
-            <span>
-              바뀐 장비는 AI 리뷰까지
-              <br />
-              <span className="gr-note">바뀐 장비 수만큼 AI를 불러요</span>
-            </span>
-          </label>
+          <Choice radio="gear-after" label="바뀐 장비만 앱이 바로 판단 (추천)" note="1초 안 · AI 비용 없음 · 자세한 리뷰는 장비마다 버튼으로"
+            checked={s.after === "app"} onChange={() => void save({ ...s, after: "app" })} />
+          <Choice radio="gear-after" label="바뀐 장비는 AI 리뷰까지" note="바뀐 장비 수만큼 AI를 불러요"
+            checked={s.after === "ai"} onChange={() => void save({ ...s, after: "ai" })} />
           <p className="gr-note">어느 쪽이든 같은 아이템은 저장된 리뷰를 다시 써서 AI를 부르지 않아요.</p>
         </fieldset>
         {error && (
@@ -141,7 +116,7 @@ export function GearSyncSettings() {
         )}
       </div>
 
-      <aside className="gr-settings-aside" aria-label="지금 설정으로는">
+      <aside className="panel gr-settings-aside" aria-label="지금 설정으로는">
         <h3>지금 설정으로는</h3>
         <ol>
           {settingsSteps(s, state.nextNudgeLevel).map((t) => (
@@ -155,5 +130,26 @@ export function GearSyncSettings() {
         </div>
       </aside>
     </section>
+  );
+}
+
+/** One checkbox, or one radio of the group `radio`, with its note under the label. */
+function Choice({ label, note, checked, disabled = false, radio, onChange }: {
+  label: string;
+  note: string;
+  checked: boolean;
+  disabled?: boolean;
+  radio?: string;
+  onChange?: () => void;
+}) {
+  return (
+    <label className={`gr-check ${disabled ? "off" : ""}`}>
+      <input type={radio ? "radio" : "checkbox"} name={radio} checked={checked} disabled={disabled} onChange={onChange} />
+      <span>
+        {label}
+        <br />
+        <span className="gr-note">{note}</span>
+      </span>
+    </label>
   );
 }

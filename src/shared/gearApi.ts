@@ -14,8 +14,7 @@ export const gearApi = {
   saveSettings: (settings: GearSettings) => invoke<GearState>("gear_save_settings", { settings }),
   /** The system file dialog; null when the player closes it. */
   pickFile: () => invoke<string | null>("gear_pick_file"),
-  /** ③: the item evaluation's latest item (`at` of its record) into its slot. */
-  /** ③ The evaluated item goes into its slot; the slot's name comes back. */
+  /** ③ The item evaluation saved at `at` goes into its slot; the slot's name comes back. */
   saveEvaluated: (at: string) => invoke<string>("gear_save_evaluated", { at }),
 };
 

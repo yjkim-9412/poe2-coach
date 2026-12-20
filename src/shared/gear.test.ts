@@ -12,7 +12,7 @@ const settings: GearSettings = { method: "code", watchPath: null, watchAuto: tru
 
 function slot(part: string, over: Partial<SlotView> = {}): SlotView {
   return {
-    slot: "gloves", partKo: part, item: null, itemKey: null, nameKo: "", metaKo: "", verdict: "fit", verdictKo: "✓ 맞아요",
+    slot: "gloves", partKo: part, item: null, nameKo: "", metaKo: "", verdict: "fit", verdictKo: "✓ 맞아요",
     reasonKo: "", shortKo: "", mods: [], room: null, changed: false, betterBefore: false, previousKo: null, lookForKo: [],
     canReview: true, ...over,
   };
@@ -113,7 +113,7 @@ describe("lines", () => {
   });
 
   it("describe the free room and the review", () => {
-    expect(roomText(3, 3)).toBe("꽉 참");
+    expect(roomText(3, 3)).toBe("가득 참");
     expect(roomText(1, 3)).toBe("2자리 남음");
     expect(lookForText(slot("장갑", { lookForKo: ["최대 생명력", "원소 저항"] }))).toBe("최대 생명력, 원소 저항");
     expect(lookForText(slot("장갑"))).toBe("없음 — 이 장비를 유지하세요");

@@ -2,7 +2,7 @@ mod common;
 
 use coach_core::gamedata::GameData;
 use coach_core::gear::{read_gear, Element, GearSlot, GearStore, ResistSource, SyncSource};
-use coach_core::gear_view::{gear_view, review_request, Mark, Verdict};
+use coach_core::gear_view::{gear_view, place, review_request, Mark, Verdict};
 use coach_core::plan::{validate, ResolvedPlan};
 use serde_json::json;
 
@@ -193,4 +193,29 @@ fn the_review_request_names_the_old_item_of_a_swapped_slot() {
     let store = synced_after_glove_swap();
     let ask = review_request(&store, &plan(), GearSlot::Gloves).unwrap();
     assert!(ask.request.user.contains("동기화 전에 끼던 장갑 옵션: 냉기 저항 +18%"), "{}", ask.request.user);
+}
+
+#[test]
+fn a_saved_item_goes_where_it_helps_most() {
+    let mut store = synced(&xml());
+    let snap = store.current.as_ref().unwrap();
+    let worn_left = snap.items[&GearSlot::RingLeft].clone();
+    let mut other_ring = worn_left.clone();
+    other_ring.explicits[0].text = "+40 to maximum Life".into();
+    // The same ring stays where it is; another one replaces the ring that fits the build worse.
+    assert_eq!(place(&store, Some(&plan()), &worn_left), Some(GearSlot::RingLeft));
+    assert_eq!(place(&store, Some(&plan()), &other_ring), Some(GearSlot::RingRight));
+    // An empty ring slot comes first.
+    store.current.as_mut().unwrap().items.remove(&GearSlot::RingLeft);
+    assert_eq!(place(&store, Some(&plan()), &other_ring), Some(GearSlot::RingLeft));
+    // Gloves have one place; something that is no gear has none.
+    let gloves = snap_item(&store, GearSlot::Gloves);
+    assert_eq!(place(&store, None, &gloves), Some(GearSlot::Gloves));
+    let mut flask = gloves;
+    flask.item_class = Some("Life Flasks".into());
+    assert_eq!(place(&store, None, &flask), None);
+}
+
+fn snap_item(store: &GearStore, slot: GearSlot) -> coach_core::gear::GearItem {
+    store.current.as_ref().unwrap().items[&slot].clone()
 }

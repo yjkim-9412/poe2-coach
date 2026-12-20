@@ -30,7 +30,7 @@ export function SlotGrid({
         <button
           key={s.slot}
           type="button"
-          className={`gr-slot ${s.slot === "weapon" || s.slot === "offhand" ? "tall" : ""}`}
+          className={`panel gr-slot ${s.slot === "weapon" || s.slot === "offhand" ? "tall" : ""}`}
           style={{ gridArea: SLOT_AREA[s.slot] }}
           aria-pressed={s.slot === selected}
           aria-label={`${s.partKo}: ${s.nameKo}, ${s.verdictKo}`}
