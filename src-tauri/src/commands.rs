@@ -7,13 +7,14 @@ use crate::store::{self, CharacterFile, ItemEvalMode, Settings, State as Stored}
 use crate::switch::RosterWrites;
 use crate::watch::{BuildEntry, Catalog};
 use coach_core::buildfile::{build_planner_dir, to_build_file, write_build};
+use coach_core::gear::{GearSettings, GearStore};
 use coach_core::plan::ResolvedPlan;
 use coach_core::gamedata::GameData;
 use coach_core::progress::{current_stage, ActKey, Marks, Progress};
 use coach_core::roster::{CharacterRecord, Roster};
 use coach_core::roadmap::{character_tree, roadmap, CharacterTree, Roadmap};
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
@@ -35,8 +36,9 @@ pub(crate) const FIRST_ID: &str = "c1";
 /// Said when what is changed is no longer the current character's: a switch came in between.
 pub(crate) const SWITCHING: &str = "캐릭터가 바뀌는 중이었어요. 다시 해 주세요.";
 
-/// The current character's records in memory, with its id and the folder they belong to. They are kept under one
-/// lock, so a writer always saves data into the folder it came from, even while a switch is going on (spec 6.3).
+/// The current character's records and gear in memory, with its id and the folder they belong to. They are kept
+/// under one lock, so a writer always saves data into the folder it came from, even while a switch is going on
+/// (spec 6.3).
 #[derive(Debug, Clone)]
 pub struct Slot {
     /// Keys what is kept per character in memory (chat, gear reminders).
@@ -47,12 +49,25 @@ pub struct Slot {
     pub character: CharacterFile,
     /// `state.json`.
     pub stored: Stored,
+    /// `gear.json`.
+    pub gear: GearStore,
 }
 
 impl Slot {
-    /// Character `id`'s records in `dir`. Reads files only: no lock is taken.
+    /// Character `id`'s records and gear in `dir`. Reads files only: no lock is taken.
     pub fn read(id: &str, dir: PathBuf) -> Slot {
-        Slot { id: id.to_string(), character: characters::load_character_file(&dir), stored: store::load_state(&dir), dir }
+        Slot {
+            id: id.to_string(),
+            character: characters::load_character_file(&dir),
+            stored: store::load_state(&dir),
+            gear: GearStore::load(&dir),
+            dir,
+        }
+    }
+
+    /// Where a question asked now comes from.
+    pub fn origin(&self) -> Origin {
+        Origin { id: self.id.clone(), dir: self.dir.clone(), build: self.character.selected_build.clone() }
     }
 }
 
@@ -85,7 +100,7 @@ pub struct AppState {
     old_layout: bool,
     /// `characters.json` could not be read this run: the roster is never written.
     roster_read_only: bool,
-    /// The current character's records with their folder.
+    /// The current character's records and gear with their folder.
     pub slot: Mutex<Slot>,
     pub builds: Mutex<Catalog>,
     pub tracking: Mutex<Tracking>,
@@ -141,8 +156,53 @@ impl AppState {
 
     /// The current character's id, folder and selected build, read together when a question is asked.
     pub fn origin(&self) -> Origin {
+        self.slot.lock().unwrap().origin()
+    }
+
+    /// The current character's id with its gear's sync settings, read together: a sync chosen by these settings goes
+    /// only into that character's gear.
+    pub(crate) fn gear_settings(&self) -> (String, GearSettings) {
         let slot = self.slot.lock().unwrap();
-        Origin { id: slot.id.clone(), dir: slot.dir.clone(), build: slot.character.selected_build.clone() }
+        (slot.id.clone(), slot.gear.settings.clone())
+    }
+
+    /// What `read` takes from character `id`'s gear, while `id` is the current character.
+    pub(crate) fn gear_of<R>(&self, id: &str, read: impl FnOnce(&GearStore) -> R) -> Option<R> {
+        let slot = self.slot.lock().unwrap();
+        (slot.id == id).then(|| read(&slot.gear))
+    }
+
+    /// Changes character `id`'s gear in place under one lock, `change` saving it into the folder it is given; refused
+    /// when `id` is not the current character.
+    pub(crate) fn change_gear_of<R>(&self, id: &str, change: impl FnOnce(&Path, &mut GearStore) -> Result<R, String>) -> Result<R, String> {
+        let mut slot = self.slot.lock().unwrap();
+        let Slot { id: held, dir, gear, .. } = &mut *slot;
+        if held != id {
+            return Err(SWITCHING.into());
+        }
+        change(dir, gear)
+    }
+
+    /// Changes character `id`'s gear sync settings in place and saves them into its folder, under one lock: refused
+    /// when `id` is not the current character. Nothing changes when they cannot be saved.
+    pub(crate) fn change_gear_settings(&self, id: &str, change: impl FnOnce(&mut GearSettings)) -> Result<(), String> {
+        self.change_gear_of(id, |dir, gear| {
+            let mut next = gear.clone();
+            change(&mut next.settings);
+            next.save(dir).map_err(|e| format!("장비 동기화 설정을 저장하지 못했어요: {e}"))?;
+            *gear = next;
+            Ok(())
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn gear_now(&self) -> GearStore {
+        self.slot.lock().unwrap().gear.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_gear(&self, gear: GearStore) {
+        self.slot.lock().unwrap().gear = gear;
     }
 
     /// The progress, when it is character `id`'s: its owner is read in the same guard.
@@ -346,7 +406,7 @@ pub fn select_build(app: AppHandle, state: State<'_, AppState>, file: String) ->
     state.change_character(|c| c.selected_build = Some(file)).map_err(|e| format!("고른 빌드를 저장하지 못했어요: {e}"))?;
     // The new build takes the tree of the character's confirmed PoB file, unless it has a newer one; the sync line says
     // when it does not fit the new build.
-    if characters::tree_from_link(&state, &app.state::<crate::gear::Gear>()) {
+    if characters::tree_from_link(&state) {
         let _ = app.emit("builds-changed", ());
     }
     crate::gear::emit_changed(&app);
@@ -435,7 +495,7 @@ enum MarkError {
 /// [`mark_for`], saying why it was refused. The marks in memory change only once `state.json` is saved.
 fn try_mark(state: &AppState, asked: Option<&Origin>, edit: impl FnOnce(&mut Marks)) -> Result<(), MarkError> {
     let mut slot = state.slot.lock().unwrap();
-    let Slot { id, dir, character, stored } = &mut *slot;
+    let Slot { id, dir, character, stored, .. } = &mut *slot;
     if asked.is_some_and(|a| a.id != *id || a.build != character.selected_build) {
         return Err(MarkError::Moved);
     }

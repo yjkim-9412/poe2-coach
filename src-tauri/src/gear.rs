@@ -33,73 +33,14 @@ const SAVED_SCAN: usize = 2000;
 /// Sent with a [`GearPayload`] whenever the gear or its reminder changes.
 pub const GEAR_CHANGED: &str = "gear-changed";
 
-/// The app's gear: the current character's `gear.json`, and each character's reminder state by id (spec 6.3: the
-/// reminders are kept per character and count only that character's level-ups).
+/// Each character's gear reminder state by id (spec 6.3: the reminders are kept per character and count only that
+/// character's level-ups). The current character's `gear.json` is in [`AppState`]'s slot, with its records.
+#[derive(Default)]
 pub struct Gear {
-    held: Mutex<Held>,
     nudgers: Mutex<HashMap<String, Nudger>>,
 }
 
-/// The current character's `gear.json` with its id and folder, under one lock: a writer saves the gear it changed into
-/// that gear's own folder, even while a switch is going on.
-#[derive(Debug, Clone)]
-pub(crate) struct Held {
-    pub id: String,
-    pub dir: PathBuf,
-    pub store: GearStore,
-}
-
-impl Held {
-    /// Character `id`'s gear in `dir`. Reads the file only: no lock is taken.
-    pub fn read(id: &str, dir: PathBuf) -> Held {
-        Held { id: id.to_string(), store: GearStore::load(&dir), dir }
-    }
-}
-
 impl Gear {
-    /// The current character's gear.
-    pub fn load(id: &str, dir: PathBuf) -> Gear {
-        Gear { held: Mutex::new(Held::read(id, dir)), nudgers: Mutex::new(HashMap::new()) }
-    }
-
-    /// Puts another character's gear in place, read before.
-    pub(crate) fn take(&self, held: Held) {
-        *self.held.lock().unwrap() = held;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn store_now(&self) -> GearStore {
-        self.held.lock().unwrap().store.clone()
-    }
-
-    /// The id of the character whose gear is in place, with its settings, read together: a sync chosen by these
-    /// settings goes only into that character's gear.
-    pub(crate) fn settings(&self) -> (String, GearSettings) {
-        let held = self.held.lock().unwrap();
-        (held.id.clone(), held.store.settings.clone())
-    }
-
-    /// Changes character `id`'s sync settings in place and saves them into its folder, under one lock: refused when
-    /// another character's gear is in place.
-    pub(crate) fn change_settings(&self, id: &str, change: impl FnOnce(&mut GearSettings)) -> Result<(), String> {
-        let mut held = self.held.lock().unwrap();
-        let Held { id: held_id, dir, store } = &mut *held;
-        if held_id != id {
-            return Err(SWITCHING.into());
-        }
-        let mut next = store.clone();
-        change(&mut next.settings);
-        next.save(dir).map_err(|e| format!("장비 동기화 설정을 저장하지 못했어요: {e}"))?;
-        *store = next;
-        Ok(())
-    }
-
-    /// Character `id`'s `gear.json` while it is the gear in place.
-    pub(crate) fn store_of(&self, id: &str) -> Option<GearStore> {
-        let held = self.held.lock().unwrap();
-        (held.id == id).then(|| held.store.clone())
-    }
-
     /// Character `id`'s reminder state.
     fn nudger(&self, id: &str) -> Nudger {
         self.nudgers.lock().unwrap().get(id).cloned().unwrap_or_default()
@@ -108,11 +49,6 @@ impl Gear {
     /// Drops character `id`'s reminder state (a deleted character).
     pub(crate) fn forget(&self, id: &str) {
         self.nudgers.lock().unwrap().remove(id);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn set_store(&self, store: GearStore) {
-        self.held.lock().unwrap().store = store;
     }
 }
 
@@ -239,14 +175,12 @@ fn reviews(dirs: &[PathBuf], store: &GearStore, plan: &coach_core::plan::Resolve
 
 fn payload(app: &AppHandle) -> GearPayload {
     let state = app.state::<AppState>();
-    let plan = state.selected_plan().map(|(_, p)| p);
-    let (file_id, file) = {
+    let (id, file, store) = {
         let slot = state.slot.lock().unwrap();
-        (slot.id.clone(), slot.character.clone())
+        (slot.id.clone(), slot.character.clone(), slot.gear.clone())
     };
-    let Held { id, store, .. } = app.state::<Gear>().held.lock().unwrap().clone();
-    // Part-way through a switch the records and the gear may be two characters': the line waits for the switch's own.
-    let pob = if file_id == id { characters::pob_line(&file, &store.settings) } else { PobLine::default() };
+    let plan = file.selected_build.clone().and_then(|b| state.plan_of(b)).map(|(_, p)| p);
+    let pob = characters::pob_line(&file, &store.settings);
     let view = gear_view(&store, plan.as_deref());
     let reviews = match (&plan, &view) {
         (Some(plan), Some(_)) => reviews(&state.review_dirs(), &store, plan),
@@ -355,16 +289,11 @@ pub(crate) fn announce_sync(app: &AppHandle, id: &str, outcome: Option<SyncOutco
 
 /// What a sync read for character `id` (chosen by the settings read with that id) goes into that character's gear and
 /// is saved into its own folder, and its reminder starts over when it was read. Nothing changes when another
-/// character's gear is in place by then: `None`, so no review starts either. The log's level goes with it only
-/// while the progress is that character's; otherwise the snapshot takes PoB's.
+/// character is current by then: `None`, so no review starts either. The log's level goes with it only while the
+/// progress is that character's; otherwise the snapshot takes PoB's.
 pub(crate) fn sync_store(state: &AppState, gear: &Gear, id: &str, source: SyncSource, text: Result<String, GearError>, now: i64) -> (Option<SyncOutcome>, AfterSync) {
     let level = state.progress_if(id).map(|p| p.level).filter(|l| *l > 0);
-    let outcome = {
-        let mut held = gear.held.lock().unwrap();
-        let Held { id: held_id, dir, store } = &mut *held;
-        if held_id != id {
-            return (None, store.settings.after);
-        }
+    let synced = state.change_gear_of(id, |dir, store| {
         let outcome = match text.and_then(|t| read_gear(&t)) {
             Ok(read) => Some(store.apply(read, source, now, level)),
             Err(e) => {
@@ -373,12 +302,13 @@ pub(crate) fn sync_store(state: &AppState, gear: &Gear, id: &str, source: SyncSo
             }
         };
         save(dir, store);
-        (outcome, store.settings.after)
-    };
-    if outcome.0.is_some() {
+        Ok((outcome, store.settings.after))
+    });
+    let Ok((outcome, after)) = synced else { return (None, AfterSync::default()) };
+    if outcome.is_some() {
         gear.nudgers.lock().unwrap().entry(id.to_string()).or_default().synced();
     }
-    outcome
+    (outcome, after)
 }
 
 fn read_file(path: Option<&str>) -> Result<String, GearError> {
@@ -397,15 +327,18 @@ pub(crate) fn read_pob_file(path: &Path) -> Result<String, GearError> {
 /// character, refused once another is in place (a review started by a sync).
 async fn review_slot(app: &AppHandle, slot: GearSlot, again: bool, for_id: Option<&str>) -> Result<Review, String> {
     let state = app.state::<AppState>();
-    // Where the answer is kept, read when asking: a switch while the AI answers does not move it (spec 6.3).
-    let origin = state.origin();
+    // Where the answer is kept, read when asking with the gear asked about: a switch while the AI answers does not
+    // move it (spec 6.3).
+    let (origin, store) = {
+        let slot = state.slot.lock().unwrap();
+        (slot.origin(), slot.gear.clone())
+    };
     let (build, plan) = origin
         .build
         .clone()
         .and_then(|b| state.plan_of(b))
         .ok_or("빌드를 먼저 골라 주세요. 코치 창의 빌드 가이드에서 고를 수 있어요.")?;
-    let Held { dir, store, .. } = app.state::<Gear>().held.lock().unwrap().clone();
-    if dir != origin.dir || for_id.is_some_and(|id| id != origin.id) {
+    if for_id.is_some_and(|id| id != origin.id) {
         return Err(SWITCHING.into());
     }
     let ask = review_request(&store, &plan, slot).ok_or("이 부위에는 리뷰할 장비가 없거나, 지금 레벨의 빌드 단계가 없어요.")?;
@@ -445,7 +378,7 @@ pub fn get_gear(app: AppHandle) -> GearPayload {
 /// clipboard, read once.
 #[tauri::command]
 pub fn gear_sync_now(app: AppHandle) -> GearPayload {
-    let (id, settings) = app.state::<Gear>().settings();
+    let (id, settings) = app.state::<AppState>().gear_settings();
     match settings.method {
         SyncSource::File => match characters::import_pob(&app.state::<AppState>(), &app.state::<Gear>(), &id, true, now()) {
             Some(imported) => announce_import(&app, &id, imported),
@@ -467,25 +400,20 @@ pub async fn gear_review(app: AppHandle, slot: GearSlot, again: bool) -> Result<
 /// character, which finding files never replaces (spec 6.6 #5).
 #[tauri::command]
 pub fn gear_save_settings(app: AppHandle, id: String, settings: GearSettings) -> Result<GearPayload, String> {
-    save_settings(&app.state::<AppState>(), &app.state::<Gear>(), &id, settings)?;
+    save_settings(&app.state::<AppState>(), &id, settings)?;
     Ok(emit_changed(&app))
 }
 
-/// Saves character `id`'s sync settings, from a form read for that character: refused when another character's gear
-/// is in place by then, so a form left open across a switch never writes one character's file into another's.
-pub(crate) fn save_settings(state: &AppState, gear: &Gear, id: &str, settings: GearSettings) -> Result<(), String> {
-    let before = {
-        let mut held = gear.held.lock().unwrap();
-        let Held { id: held_id, dir, store } = &mut *held;
-        if held_id != id {
-            return Err(SWITCHING.into());
-        }
+/// Saves character `id`'s sync settings, from a form read for that character: refused when another character is
+/// current by then, so a form left open across a switch never writes one character's file into another's.
+pub(crate) fn save_settings(state: &AppState, id: &str, settings: GearSettings) -> Result<(), String> {
+    let before = state.change_gear_of(id, |dir, store| {
         let mut next = store.clone();
         let before = std::mem::replace(&mut next.settings, settings.clone());
         next.save(dir).map_err(|e| format!("설정을 저장하지 못했어요: {e}"))?;
         *store = next;
-        before
-    };
+        Ok(before)
+    })?;
     if let Err(e) = characters::note_gear_choice(state, id, &before, &settings) {
         eprintln!("고른 동기화 방법을 캐릭터 기록에 적지 못했어요: {e}");
     }
@@ -507,55 +435,42 @@ pub async fn gear_pick_file(app: AppHandle) -> Result<Option<String>, String> {
 /// where the worse ring is.
 #[tauri::command]
 pub fn gear_save_evaluated(app: AppHandle, at: String) -> Result<String, String> {
-    let slot = save_evaluated(&app.state::<AppState>(), &app.state::<Gear>(), &at, now())?;
+    let slot = save_evaluated(&app.state::<AppState>(), &at, now())?;
     emit_changed(&app);
     Ok(slot.label_ko().to_string())
 }
 
-/// The item evaluation saved at `at`, in the folder of the gear in place, goes into that gear's slot, placed by that
-/// character's build. Refused when the records or the gear in place are another character's by then.
-pub(crate) fn save_evaluated(state: &AppState, gear: &Gear, at: &str, now: i64) -> Result<GearSlot, String> {
-    let (id, dir) = {
-        let held = gear.held.lock().unwrap();
-        (held.id.clone(), held.dir.clone())
-    };
-    let record = store::list_item_evals(&dir, SAVED_SCAN)
+/// The current character's item evaluation saved at `at`, in its folder, goes into its gear, placed by its build.
+/// Refused when another character is current by then.
+pub(crate) fn save_evaluated(state: &AppState, at: &str, now: i64) -> Result<GearSlot, String> {
+    let origin = state.origin();
+    let record = store::list_item_evals(&origin.dir, SAVED_SCAN)
         .into_iter()
         .find(|r| r["at"].as_str() == Some(at))
         .ok_or("저장할 평가를 찾지 못했어요.")?;
     let item = GearItem::from_evaluated(&record["item"]).ok_or("이 아이템은 장비로 저장할 수 없어요.")?;
-    // The build of the same character as the gear, or none.
-    let origin = state.origin();
-    if origin.id != id {
-        return Err(SWITCHING.into());
-    }
     let plan = origin.build.and_then(|b| state.plan_of(b)).map(|(_, p)| p);
-    let mut held = gear.held.lock().unwrap();
-    let Held { id: held_id, dir: held_dir, store } = &mut *held;
     // The item and the plan are that character's: they go into its gear only.
-    if *held_id != id {
-        return Err(SWITCHING.into());
-    }
-    let slot = place(store, plan.as_deref(), &item).ok_or("어느 부위에 끼는 아이템인지 알 수 없어요.")?;
-    store.put_item(slot, item, now);
-    save(held_dir, store);
-    Ok(slot)
+    state.change_gear_of(&origin.id, |dir, store| {
+        let slot = place(store, plan.as_deref(), &item).ok_or("어느 부위에 끼는 아이템인지 알 수 없어요.")?;
+        store.put_item(slot, item, now);
+        save(dir, store);
+        Ok(slot)
+    })
 }
 
 /// "다시 동기화할 때예요" for a log line of character `id`, the current one, when it is due. Only lines the progress
 /// applied come here (a party member's level-up never does). `level` is the progress's level after the line;
-/// `game_running` is asked only when a reminder could be due. None while another character's gear is in place (a
-/// switch came after the line was read): the reminder would be worked out with that character's sync.
-pub(crate) fn nudge_for(gear: &Gear, id: &str, event: &LogEvent, level: u8, now: i64, game_running: &dyn Fn() -> bool) -> Option<Nudge> {
-    let (held_id, settings, last) = {
-        let held = gear.held.lock().unwrap();
-        (held.id.clone(), held.store.settings.clone(), last_sync(&held.store))
-    };
+/// `game_running` is asked only when a reminder could be due. None while another character is current (a switch came
+/// after the line was read): the reminder would be worked out with that character's sync.
+pub(crate) fn nudge_for(state: &AppState, gear: &Gear, id: &str, event: &LogEvent, level: u8, now: i64, game_running: &dyn Fn() -> bool) -> Option<Nudge> {
+    let held = state.gear_of(id, |store| (store.settings.clone(), last_sync(store)));
     if level > 0 {
         gear.nudgers.lock().unwrap().entry(id.to_string()).or_default().set_level(level);
     }
+    let (settings, last) = held?;
     // No reminder before a first sync or with both turned off: no need to look for the game window.
-    if held_id != id || last.is_none() || !(settings.nudge_level || settings.nudge_town) {
+    if last.is_none() || !(settings.nudge_level || settings.nudge_town) {
         return None;
     }
     let running = game_running();

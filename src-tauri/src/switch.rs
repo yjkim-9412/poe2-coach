@@ -4,7 +4,7 @@
 
 use crate::characters;
 use crate::commands::{emit_progress, AppState, Slot, FIRST_ID};
-use crate::gear::{self, Gear, Held};
+use crate::gear::{self, Gear};
 use crate::store::DeathMark;
 use coach_core::gear_sync::Nudge;
 use coach_core::log::{LogEvent, Restored};
@@ -132,9 +132,8 @@ pub fn on_exit(app: &AppHandle) {
 /// interleave; the other locks are taken one at a time:
 /// 1. The new character's `character.json` (selected build, deaths), `state.json` and `gear.json` are read, with no
 ///    lock held.
-/// 2. Each pair is put in place in one step: the records with their folder, then the gear with its folder. A writer
-///    running in between still saves data into the folder it came from. The leaving character's `character.json` is
-///    saved from the pair that left.
+/// 2. They are put in place with their folder in one step. A writer running before or after still saves data into
+///    the folder it came from. The leaving character's `character.json` is saved from the records that left.
 /// 3. The roster: the leaving record takes the progress's level and place (rolled back to its last named line when
 ///    the log switched), the new one becomes current, and the roster is written now with every change waiting.
 /// 4. The progress follows the new character: the log's live place for a switch from the log or at start-up, the
@@ -150,7 +149,6 @@ pub(crate) fn switch(p: &Parts, id: &str, why: SwitchWhy, now: i64) -> Result<Op
 pub(crate) enum Step {
     Read,
     Slot,
-    Gear,
     Roster,
 }
 
@@ -173,13 +171,10 @@ pub(crate) fn switch_with(p: &Parts, id: &str, why: SwitchWhy, now: i64, between
         }
     }
 
-    let dir = characters::char_dir(&state.data_dir, id);
-    let (slot, gear) = (Slot::read(id, dir.clone()), Held::read(id, dir));
+    let slot = Slot::read(id, characters::char_dir(&state.data_dir, id));
     between(Step::Read);
     let old = state.take_slot(slot);
     between(Step::Slot);
-    p.gear.take(gear);
-    between(Step::Gear);
     if let Err(e) = characters::save_character_file(&old.dir, &old.character) {
         eprintln!("떠나는 캐릭터의 기록을 저장하지 못했어요: {e}");
     }
@@ -415,7 +410,7 @@ fn apply_with(p: &Parts, event: &LogEvent, now: i64, game_running: &dyn Fn() -> 
             }
         }
     }
-    line.nudge = gear::nudge_for(p.gear, &id, event, level, now, game_running);
+    line.nudge = gear::nudge_for(state, p.gear, &id, event, level, now, game_running);
     line.cards = cards;
     line
 }
@@ -628,7 +623,7 @@ mod tests {
             let state = AppState::new(data.clone(), None, Records::Characters { roster, read_only: false });
             let restored = Restored { character: Some(characters[0].0.into()), level: Some(characters[0].1), ..Restored::default() };
             state.tracking.lock().unwrap().progress = Progress::from_restored(&restored, None);
-            let gear = Gear::load(&state.current_id(), state.char_dir());
+            let gear = Gear::default();
             World { _dir: dir, data, state, gear, chat: ChatState::default() }
         }
 
@@ -707,7 +702,7 @@ mod tests {
         assert_eq!(w.state.char_dir(), char_dir(&w.data, "c2"));
         assert_eq!(w.selected_build().as_deref(), Some("b.json"));
         assert_eq!(done(&w.state.selected_marks()), ["n-b"]);
-        assert_eq!(w.gear.store_now().settings.watch_path.as_deref(), Some("b.xml"));
+        assert_eq!(w.state.gear_now().settings.watch_path.as_deref(), Some("b.xml"));
         assert!(w.state.slot.lock().unwrap().character.deaths.is_empty(), "A's death is not B's");
         // A's records were saved in A's folder and stay A's.
         let a_file = characters::load_character_file(&char_dir(&w.data, "c1"));
@@ -726,7 +721,7 @@ mod tests {
         assert_eq!(back.from.as_deref(), Some("c2"));
         assert_eq!(w.selected_build().as_deref(), Some("a.json"));
         assert_eq!(done(&w.state.selected_marks()), ["n-a"]);
-        assert_eq!(w.gear.store_now().settings.watch_path.as_deref(), Some("a.xml"));
+        assert_eq!(w.state.gear_now().settings.watch_path.as_deref(), Some("a.xml"));
         assert_eq!(w.state.slot.lock().unwrap().character.deaths.len(), 1);
     }
 
@@ -755,7 +750,7 @@ mod tests {
         assert_eq!(done(&w.state.selected_marks()), done(&b.marks["b.json"]), "B's checks in memory are B's file");
         let mut all = [done(&a.marks["a.json"]), done(&b.marks["b.json"])].concat();
         all.sort();
-        assert_eq!(all, ["n-Gear", "n-Read", "n-Roster", "n-Slot", "n-a", "n-b"], "every check kept once");
+        assert_eq!(all, ["n-Read", "n-Roster", "n-Slot", "n-a", "n-b"], "every check kept once");
     }
 
     /// A gear sync (the watched file, or the button) while a switch is part-way saves the gear it changed into that
@@ -764,13 +759,13 @@ mod tests {
     fn a_gear_sync_during_a_switch_never_writes_into_the_other_folder() {
         let w = World::build(&[(A, 20), (B, 30)], two_builds);
         let between = |_: Step| {
-            let (id, _) = w.gear.settings();
+            let (id, _) = w.state.gear_settings();
             gear::sync_store(&w.state, &w.gear, &id, SyncSource::File, Err(coach_core::gear::GearError::NoFile), 1000);
         };
         switch_with(&w.parts(), "c2", SwitchWhy::Log { level: Some(31) }, 1000, &between).unwrap();
         let watched = |id: &str| GearStore::load(&char_dir(&w.data, id)).settings.watch_path;
         assert_eq!((watched("c1").as_deref(), watched("c2").as_deref()), (Some("a.xml"), Some("b.xml")));
-        assert_eq!(w.gear.store_now().settings.watch_path.as_deref(), Some("b.xml"));
+        assert_eq!(w.state.gear_now().settings.watch_path.as_deref(), Some("b.xml"));
     }
 
     /// Two switches never interleave (the gate is held from a switch's start to its end), so back-to-back switches
@@ -807,7 +802,7 @@ mod tests {
         assert_eq!(w.state.char_dir(), char_dir(&w.data, &current));
         let (build, xml) = if current == "c1" { ("a.json", "a.xml") } else { ("b.json", "b.xml") };
         assert_eq!(w.selected_build().as_deref(), Some(build));
-        assert_eq!(w.gear.store_now().settings.watch_path.as_deref(), Some(xml));
+        assert_eq!(w.state.gear_now().settings.watch_path.as_deref(), Some(xml));
         for (id, build, xml) in [("c1", "a.json", "a.xml"), ("c2", "b.json", "b.xml")] {
             let dir = char_dir(&w.data, id);
             assert_eq!(characters::load_character_file(&dir).selected_build.as_deref(), Some(build));
@@ -866,8 +861,8 @@ Item Level: 20
         gear.save(&char_dir(&w.data, "c2")).unwrap();
     }
 
-    /// The reviewer's case: the watch reads A's settings and A's file, a switch puts B's gear in place, then the sync
-    /// comes. A's items never go into B's gear, and no review starts.
+    /// The reviewer's case: the watch reads A's settings and A's file, a switch puts B's records and gear in place,
+    /// then the sync comes. A's items never go into B's gear, and no review starts.
     #[test]
     fn a_file_read_for_a_is_not_synced_into_b() {
         let w = World::build(&[(A, 20), (B, 30)], two_builds);
@@ -878,23 +873,23 @@ Item Level: 20
         let synced = std::cell::RefCell::new(None);
         let between = |step: Step| match step {
             Step::Read => {
-                let (id, settings) = w.gear.settings();
+                let (id, settings) = w.state.gear_settings();
                 assert_eq!((id.as_str(), settings.watch_path.as_deref()), ("c1", Some("a.xml")));
                 *read.borrow_mut() = Some((id, std::fs::read_to_string(&file).unwrap()));
             }
-            Step::Gear => {
+            Step::Slot => {
                 let (id, text) = read.borrow_mut().take().expect("read at Step::Read");
                 *synced.borrow_mut() = Some(gear::sync_store(&w.state, &w.gear, &id, SyncSource::File, Ok(text), 1000));
             }
             _ => {}
         };
         switch_with(&w.parts(), "c2", SwitchWhy::Manual, 1000, &between).unwrap();
-        let (outcome, _) = synced.into_inner().expect("synced at Step::Gear");
+        let (outcome, _) = synced.into_inner().expect("synced at Step::Slot");
         assert_eq!(outcome, None, "refused: no outcome, so no review starts");
         let b = GearStore::load(&char_dir(&w.data, "c2"));
         let b_items = b.current.as_ref().map(|s| s.items.len());
         assert_eq!((b_items, b.settings.watch_path.as_deref()), (Some(0), Some("b.xml")), "B's gear.json keeps its own");
-        assert_eq!(w.gear.store_now().current.map(|s| s.items.len()), Some(0), "and so does B's gear in place");
+        assert_eq!(w.state.gear_now().current.map(|s| s.items.len()), Some(0), "and so does B's gear in place");
         assert!(GearStore::load(&char_dir(&w.data, "c1")).current.is_none(), "A's gear was not in place: not changed");
     }
 
@@ -905,7 +900,7 @@ Item Level: 20
         let w = World::build(&[(A, 20), (B, 30)], two_builds);
         let between = |step: Step| {
             if step == Step::Roster {
-                let (id, _) = w.gear.settings();
+                let (id, _) = w.state.gear_settings();
                 assert_eq!(id, "c2");
                 gear::sync_store(&w.state, &w.gear, &id, SyncSource::File, Ok(POB_XML.to_string()), 1000);
             }
@@ -913,9 +908,9 @@ Item Level: 20
         switch_with(&w.parts(), "c2", SwitchWhy::Manual, 1000, &between).unwrap();
         let level = |store: GearStore| store.current.expect("synced").level;
         assert_eq!(level(GearStore::load(&char_dir(&w.data, "c2"))), Some(45), "PoB's, not A's 20 from the progress");
-        let (id, _) = w.gear.settings();
+        let (id, _) = w.state.gear_settings();
         gear::sync_store(&w.state, &w.gear, &id, SyncSource::File, Ok(POB_XML.to_string()), 1001);
-        assert_eq!(level(w.gear.store_now()), Some(30), "the log's, once the progress is B's");
+        assert_eq!(level(w.state.gear_now()), Some(30), "the log's, once the progress is B's");
     }
 
     /// F2 judges by the level of the character it was pressed for: the progress's while it is that character's, else
@@ -1008,14 +1003,15 @@ Item Level: 20
         assert_eq!(w.record("c1").level, 21, "A's level-up is A's");
     }
 
-    /// A reminder is worked out with the gear of the character the line is for: none while another character's gear is
-    /// in place.
+    /// A reminder is worked out with the gear of the character the line is for: none while another character is
+    /// current.
     #[test]
     fn a_reminder_is_never_worked_out_with_another_characters_gear() {
         let w = World::new(&[(A, 20), (B, 30)]);
-        w.gear.take(Held { id: "c2".into(), dir: char_dir(&w.data, "c2"), store: synced_at_level(10) });
-        assert_eq!(gear::nudge_for(&w.gear, "c1", &level_up(A, 21), 21, 1000, &|| true), None);
-        let b = gear::nudge_for(&w.gear, "c2", &level_up(B, 31), 31, 1001, &|| true);
+        switch(&w.parts(), "c2", SwitchWhy::Manual, 999).unwrap();
+        w.state.set_gear(synced_at_level(10));
+        assert_eq!(gear::nudge_for(&w.state, &w.gear, "c1", &level_up(A, 21), 21, 1000, &|| true), None);
+        let b = gear::nudge_for(&w.state, &w.gear, "c2", &level_up(B, 31), 31, 1001, &|| true);
         assert!(matches!(b, Some(Nudge { why: NudgeWhy::Level { gained: 21 }, .. })), "B's own line: {b:?}");
     }
 
@@ -1077,28 +1073,23 @@ Item Level: 20
         assert_eq!((a.level, a.act, a.area_id.as_deref()), (21, Some(ActKey::Act(2)), Some("G2_1")));
     }
 
-    /// "내 장비로 저장" while a switch is part-way (B's records in place, A's gear still held) is refused; done again
-    /// on A it goes into A's gear only.
+    /// "내 장비로 저장" takes an evaluation of the current character into its own gear: A's evaluation is not found
+    /// while B is current, and goes into A's gear only once A is current again.
     #[test]
-    fn saving_an_evaluated_item_during_a_switch_is_refused() {
+    fn an_evaluated_item_is_saved_into_its_own_characters_gear_only() {
         let w = World::build(&[(A, 20), (B, 30)], two_builds);
         with_plans(&w);
         let (_, plan) = w.state.plan_of("a.json".into()).expect("a.json in the catalog");
         let crate::hotkeys::Prepared::Ready(eval) = crate::hotkeys::prepare(BODY, Some(&plan), 10, true) else { panic!("a card") };
         crate::hotkeys::keep_eval(&w.state.origin(), &eval.card, "app", None).unwrap();
         let at = store::list_item_evals(&char_dir(&w.data, "c1"), 1)[0]["at"].as_str().unwrap().to_string();
-        let during = std::cell::RefCell::new(None);
-        let between = |step: Step| {
-            if step == Step::Slot {
-                *during.borrow_mut() = Some(gear::save_evaluated(&w.state, &w.gear, &at, 1000));
-            }
-        };
-        switch_with(&w.parts(), "c2", SwitchWhy::Manual, 1000, &between).unwrap();
-        assert_eq!(during.into_inner().expect("tried at Step::Slot"), Err(crate::commands::SWITCHING.to_string()));
+        switch(&w.parts(), "c2", SwitchWhy::Manual, 1000).unwrap();
+        assert!(gear::save_evaluated(&w.state, &at, 1000).is_err(), "A's evaluation is not B's");
         let worn = |id: &str| GearStore::load(&char_dir(&w.data, id)).current.is_some_and(|s| !s.items.is_empty());
         assert_eq!((worn("c1"), worn("c2")), (false, false));
+        assert!(w.state.gear_now().current.is_none(), "nor B's gear in place");
         switch(&w.parts(), "c1", SwitchWhy::Manual, 1001).unwrap();
-        gear::save_evaluated(&w.state, &w.gear, &at, 1002).unwrap();
+        gear::save_evaluated(&w.state, &at, 1002).unwrap();
         assert_eq!((worn("c1"), worn("c2")), (true, false), "into A's gear only");
     }
 
@@ -1167,7 +1158,7 @@ Item Level: 20
     #[test]
     fn party_member_level_up_does_not_nudge_gear() {
         let w = World::new(&[(A, 12)]);
-        w.gear.set_store(synced_at_level(10));
+        w.state.set_gear(synced_at_level(10));
         let friend = w.line(level_up("TestChar", 40), 5000);
         assert!(friend.nudge.is_none(), "{:?}", friend.nudge);
         assert_eq!(w.progress().level, 12);
@@ -1206,7 +1197,7 @@ Item Level: 20
         assert_eq!(start, Start::default());
         let p = w.progress();
         assert_eq!((p.character.as_deref(), p.level), (Some("TestChar"), 12), "the log's character, as before");
-        w.gear.set_store(synced_at_level(5));
+        w.state.set_gear(synced_at_level(5));
         let line = w.line(level_up("TestChar", 13), 2000);
         assert!(!line.cards.is_empty(), "the level-up card");
         assert!(matches!(line.nudge, Some(Nudge { why: NudgeWhy::Level { gained: 8 }, .. })), "{:?}", line.nudge);
@@ -1380,7 +1371,7 @@ Item Level: 20
         let data = dir.path().to_path_buf();
         std::fs::write(data.join("settings.json"), format!(r#"{{"character":"{A}"}}"#)).unwrap();
         let state = AppState::new(data.clone(), None, Records::OldLayout);
-        let gear = Gear::load(&state.current_id(), state.char_dir());
+        let gear = Gear::default();
         let parts = Parts { state: &state, gear: &gear };
         let start = on_restore(&state, &restored(A, 10, "G1_2", &[(B, 30), (A, 10)], B), 1000);
         assert_eq!(start, Start::default());

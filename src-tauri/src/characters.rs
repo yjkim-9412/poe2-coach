@@ -2,7 +2,7 @@
 //! old single-character records into the first character (spec 6.8), and each character's PoB file (spec 6.6).
 
 use crate::chat::ChatState;
-use crate::commands::{emit_progress, import_file_tree, AppState, Origin, TreeFailure};
+use crate::commands::{emit_progress, import_file_tree, AppState, TreeFailure};
 use crate::gear::{self, Gear};
 use crate::paths;
 use crate::store::{self, CharacterFile, PobLink, Settings};
@@ -580,14 +580,14 @@ impl Folder {
     }
 
     /// "PoB 파일, 바뀌면 바로" with `path`, in the gear in place or in the folder.
-    fn watch(&self, gear: &Gear, path: &str) -> Result<(), String> {
+    fn watch(&self, state: &AppState, path: &str) -> Result<(), String> {
         let set = |s: &mut GearSettings| {
             s.method = SyncSource::File;
             s.watch_path = Some(path.to_string());
             s.watch_auto = true;
         };
         if self.current {
-            return gear.change_settings(&self.id, set);
+            return state.change_gear_settings(&self.id, set);
         }
         let mut store = GearStore::load(&self.dir);
         set(&mut store.settings);
@@ -640,7 +640,7 @@ fn link(state: &AppState, gear: &Gear, id: &str, now: i64, next: impl FnOnce(Opt
             c.pob = Some(link.clone());
             c.code_chosen = false;
         })?;
-        at.watch(gear, &link.path)?;
+        at.watch(state, &link.path)?;
         at.current
     };
     Ok(if current { import_pob(state, gear, id, true, now) } else { None })
@@ -676,12 +676,11 @@ pub(crate) fn note_gear_choice(state: &AppState, id: &str, before: &GearSettings
 /// file's time differs from the last import's and "바뀌면 바로" is on. A file never confirmed is never read. `None`:
 /// nothing was read.
 pub(crate) fn import_pob(state: &AppState, gear: &Gear, id: &str, force: bool, now: i64) -> Option<Imported> {
-    let file = {
+    let (file, settings) = {
         let slot = state.slot.lock().unwrap();
-        (slot.id == id).then(|| slot.character.clone())?
+        (slot.id == id).then(|| (slot.character.clone(), slot.gear.settings.clone()))?
     };
-    let (held, settings) = gear.settings();
-    let link = effective_link(&file, &settings).filter(|l| l.confirmed && held == id)?;
+    let link = effective_link(&file, &settings).filter(|l| l.confirmed)?;
     let watched = settings.watch_path.as_deref().is_some_and(|p| same_path(Path::new(p), Path::new(&link.path)));
     if settings.method != SyncSource::File || !watched || !(force || settings.watch_auto) {
         return None;
@@ -742,13 +741,12 @@ fn tree_problem(read: &Result<bool, TreeFailure>) -> Option<String> {
 
 /// Keeps the tree of the current character's confirmed PoB file for its selected build, when that file is newer
 /// than the tree kept (a build picked after the file was read). Whether it was kept.
-pub(crate) fn tree_from_link(state: &AppState, gear: &Gear) -> bool {
-    let (origin, file) = {
+pub(crate) fn tree_from_link(state: &AppState) -> bool {
+    let (origin, link) = {
         let slot = state.slot.lock().unwrap();
-        (Origin { id: slot.id.clone(), dir: slot.dir.clone(), build: slot.character.selected_build.clone() }, slot.character.clone())
+        (slot.origin(), effective_link(&slot.character, &slot.gear.settings).filter(|l| l.confirmed))
     };
-    let (held, settings) = gear.settings();
-    let Some(link) = effective_link(&file, &settings).filter(|l| l.confirmed && held == origin.id) else { return false };
+    let Some(link) = link else { return false };
     let path = Path::new(&link.path);
     let read = match (gear::modified_ms(path), std::fs::read_to_string(path)) {
         (Some(saved), Ok(xml)) => import_file_tree(state, &origin, &xml, saved),
@@ -931,7 +929,7 @@ pub struct CharacterCard {
 }
 
 /// The list as the screens show it. In an old-layout run, the one character there is.
-pub(crate) fn roster_view(state: &AppState, gear: &Gear) -> RosterView {
+pub(crate) fn roster_view(state: &AppState) -> RosterView {
     let roster = state.roster.lock().unwrap().clone();
     let records = if state.old_layout() {
         let id = state.current_id();
@@ -944,7 +942,7 @@ pub(crate) fn roster_view(state: &AppState, gear: &Gear) -> RosterView {
         current: if state.old_layout() { Some(state.current_id()) } else { roster.current },
         auto_switch: roster.auto_switch,
         toast_on_switch: roster.toast_on_switch,
-        characters: records.into_iter().map(|r| card(state, gear, r)).collect(),
+        characters: records.into_iter().map(|r| card(state, r)).collect(),
         seen: roster.seen,
         hidden_count: roster.hidden.len(),
     }
@@ -953,15 +951,15 @@ pub(crate) fn roster_view(state: &AppState, gear: &Gear) -> RosterView {
 /// Character `record`'s card, its numbers worked out by the functions its tabs use: `roadmap` (the roadmap tab and
 /// the gem view), `gear_view` (내 장비). Its records are the ones in memory while it is current, else its folder's,
 /// read with no lock held.
-fn card(state: &AppState, gear: &Gear, record: CharacterRecord) -> CharacterCard {
+fn card(state: &AppState, record: CharacterRecord) -> CharacterCard {
     let id = record.id.clone();
     let dir = if state.old_layout() { state.data_dir.clone() } else { char_dir(&state.data_dir, &id) };
     let in_place = {
         let slot = state.slot.lock().unwrap();
-        (slot.id == id).then(|| (slot.character.clone(), slot.stored.clone()))
+        (slot.id == id).then(|| (slot.character.clone(), slot.stored.clone(), slot.gear.clone()))
     };
-    let (file, stored) = in_place.unwrap_or_else(|| (load_character_file(&dir), store::load_state(&dir)));
-    let gear_store = gear.store_of(&id).unwrap_or_else(|| GearStore::load(&dir));
+    let (file, stored, gear_store) =
+        in_place.unwrap_or_else(|| (load_character_file(&dir), store::load_state(&dir), GearStore::load(&dir)));
     let progress = state.progress_for(&id);
     let build = file.selected_build.clone();
     let plan = build.clone().and_then(|b| state.plan_of(b)).map(|(_, plan)| plan);
@@ -1020,7 +1018,7 @@ pub async fn register_manual(app: AppHandle, name: String, class: String, level:
 /// The character selection screen and settings › 캐릭터.
 #[tauri::command]
 pub async fn list_characters(app: AppHandle) -> Result<RosterView, String> {
-    blocking(app, |app| Ok(roster_view(&app.state::<AppState>(), &app.state::<Gear>()))).await
+    blocking(app, |app| Ok(roster_view(&app.state::<AppState>()))).await
 }
 
 /// [이 캐릭터로 시작], [이 캐릭터로], [되돌리기]: a switch by hand. No switch notices (spec 6.3); the character's saved
@@ -1798,7 +1796,7 @@ mod tests {
                 std::fs::create_dir_all(&builds).unwrap();
                 std::fs::write(builds.join("a.json"), coach_core::agents::EXAMPLE_PLAN).unwrap();
                 state.builds.lock().unwrap().scan(&builds, GameData::bundled());
-                let gear = Gear::load(&state.current_id(), state.char_dir());
+                let gear = Gear::default();
                 World { _dir: dir, data, pob, state, gear }
             }
 
@@ -1824,7 +1822,7 @@ mod tests {
             }
 
             fn line(&self) -> PobLine {
-                pob_line(&self.file(&self.state.current_id()), &self.gear.settings().1)
+                pob_line(&self.file(&self.state.current_id()), &self.state.gear_settings().1)
             }
 
             /// The tree kept with `a.json` in the character's folder.
@@ -1871,7 +1869,7 @@ mod tests {
             }
             touch(&path, T2);
             assert_eq!(w.import("c1", false, 2001), None);
-            let gear = w.gear.store_now();
+            let gear = w.state.gear_now();
             assert_eq!((gear.current, gear.last), (None, None), "nothing synced");
             assert_eq!(gear.settings, GearSettings::default(), "the watched file stays as it was");
             assert_eq!(w.disk_gear("c1").settings, GearSettings::default());
@@ -1888,7 +1886,7 @@ mod tests {
             w.auto("c1").expect("a file is found");
             let imported = confirm(&w.state, &w.gear, "c1", &path, 2000).unwrap().expect("read at once");
             assert_eq!((imported.outcome, imported.tree), (Some(SyncOutcome::First), true));
-            let gear = w.gear.store_now();
+            let gear = w.state.gear_now();
             assert_eq!((gear.settings.method, gear.settings.watch_path.as_deref(), gear.settings.watch_auto), (SyncSource::File, Some(path.as_str()), true), "PoB 파일, 바뀌면 바로");
             assert!(worn(&gear) > 0, "the file's gear");
             assert_eq!(w.disk_gear("c1").settings, gear.settings, "saved in the character's folder");
@@ -1900,14 +1898,14 @@ mod tests {
             assert_eq!(w.auto("c1"), None, "nothing more to ask");
             // Once: the watch, a switch and start-up read it again only after PoB saves it.
             assert_eq!(w.import("c1", false, 3000), None);
-            assert_eq!(w.gear.store_now().last.map(|l| l.at), Some(2000));
+            assert_eq!(w.state.gear_now().last.map(|l| l.at), Some(2000));
             touch(&path, T2);
             let again = w.import("c1", false, 4000).expect("saved again");
             assert_eq!(again.outcome, Some(SyncOutcome::Unchanged));
             assert_eq!(w.link("c1").unwrap().imported, Some(ms(T2)));
             assert_eq!(w.import("c1", false, 4001), None);
             assert_eq!(confirm(&w.state, &w.gear, "c1", &path, 5000), Ok(None), "confirming again reads nothing");
-            assert_eq!(w.gear.store_now().last.map(|l| l.at), Some(4000));
+            assert_eq!(w.state.gear_now().last.map(|l| l.at), Some(4000));
         }
 
         #[test]
@@ -1920,22 +1918,22 @@ mod tests {
             assert_eq!(w.tree("c1").map(|t| t.level), Some(Some(30)));
             assert_eq!(w.auto("c1"), None, "nothing is asked: the player chose");
             assert_eq!(w.link("c1").map(|l| l.path), Some(mine.clone()));
-            assert_eq!(w.gear.store_now().settings.watch_path, Some(mine.clone()));
+            assert_eq!(w.state.gear_now().settings.watch_path, Some(mine.clone()));
             assert_eq!(w.line().text_ko, "직접 고른 파일");
             // The same file picked again in the sync settings, named another way: the same link, read when PoB saves it.
-            let before = w.gear.settings().1;
+            let before = w.state.gear_settings().1;
             let same = GearSettings { watch_path: Some(mine.replace('\\', "/")), ..before.clone() };
             note_gear_choice(&w.state, "c1", &before, &same).unwrap();
-            w.gear.change_settings("c1", |s| *s = same.clone()).unwrap();
+            w.state.change_gear_settings("c1", |s| *s = same.clone()).unwrap();
             assert_eq!(w.link("c1").map(|l| (l.path, l.imported)), Some((mine.clone(), Some(ms(T1)))));
             assert_eq!(w.import("c1", false, 2500), None);
             touch(&mine, T3);
             assert!(w.import("c1", false, 2501).is_some(), "read when PoB saves it");
             // "빌드 코드로 동기화" picked in the sync settings is the player's choice too: no file is looked for.
-            let before = w.gear.settings().1;
+            let before = w.state.gear_settings().1;
             let code = GearSettings { method: SyncSource::Code, ..before.clone() };
             note_gear_choice(&w.state, "c1", &before, &code).unwrap();
-            w.gear.change_settings("c1", |s| *s = code.clone()).unwrap();
+            w.state.change_gear_settings("c1", |s| *s = code.clone()).unwrap();
             assert_eq!(w.auto("c1"), None);
             let file = w.file("c1");
             assert_eq!((file.pob, file.code_chosen), (None, true));
@@ -1999,13 +1997,13 @@ mod tests {
             assert_eq!(asked.path, renamed);
             let link = w.link("c1").unwrap();
             assert_eq!((link.path.as_str(), link.confirmed, link.proposed.as_deref()), (path.as_str(), true, Some(renamed.as_str())));
-            assert_eq!(w.gear.store_now().settings.watch_path.as_deref(), Some(path.as_str()), "the gear still watches the missing file");
+            assert_eq!(w.state.gear_now().settings.watch_path.as_deref(), Some(path.as_str()), "the gear still watches the missing file");
             assert_eq!(w.line().state, PobLineState::NotFound);
             // Nothing is read in its place: not by the watch, and "지금 동기화" says the file is not found.
             assert_eq!(w.import("c1", false, 3000), None);
             let forced = w.import("c1", true, 3001).expect("tried");
             assert_eq!((forced.outcome, forced.tree), (None, false));
-            let gear = w.gear.store_now();
+            let gear = w.state.gear_now();
             assert!(matches!(&gear.last.as_ref().unwrap().outcome, SyncOutcome::Failed { reason_ko, .. } if reason_ko == "파일을 못 찾았어요"), "{:?}", gear.last);
             assert!(worn(&gear) > 0, "the gear read before stays");
             assert_eq!(w.tree("c1").map(|t| t.at), Some(Some(ms(T1))));
@@ -2014,7 +2012,7 @@ mod tests {
             confirm(&w.state, &w.gear, "c1", &renamed, 4000).unwrap().expect("read at once");
             let link = w.link("c1").unwrap();
             assert_eq!((link.path.as_str(), link.confirmed, link.proposed), (renamed.as_str(), true, None));
-            assert_eq!(w.gear.store_now().settings.watch_path.as_deref(), Some(renamed.as_str()));
+            assert_eq!(w.state.gear_now().settings.watch_path.as_deref(), Some(renamed.as_str()));
             assert_eq!(w.line().state, PobLineState::Linked);
             // Deleted, with nothing else to ask about: still not found, still the same link.
             std::fs::remove_file(&renamed).unwrap();
@@ -2075,7 +2073,7 @@ mod tests {
             assert_eq!((b_disk.settings.method, b_disk.settings.watch_path.as_deref(), b_disk.current), (SyncSource::File, Some(b.as_str()), None));
             assert_eq!(w.link("c2").map(|l| (l.confirmed, l.imported)), Some((true, None)));
             assert_eq!(w.tree("c2"), None);
-            assert_eq!(w.gear.store_now().settings.watch_path.as_deref(), Some(a.as_str()), "A's gear in place is A's");
+            assert_eq!(w.state.gear_now().settings.watch_path.as_deref(), Some(a.as_str()), "A's gear in place is A's");
             assert_eq!(w.import("c2", false, 2001), None, "not while A is current");
             w.switch("c2", 3000);
             let read = w.import("c2", false, 3001).expect("B became current");
@@ -2120,11 +2118,11 @@ mod tests {
             let w = World::new(&[("번개몽크", "몽크", 44), ("둘째몽크", "몽크", 20)]);
             let a = w.write("monk45.xml", MONK_XML, T1);
             choose(&w.state, &w.gear, "c1", a.clone(), 1000).unwrap().expect("read at once");
-            let form = w.gear.settings().1;
+            let form = w.state.gear_settings().1;
             w.switch("c2", 2000);
             let toggled = GearSettings { nudge_town: !form.nudge_town, ..form.clone() };
-            assert_eq!(crate::gear::save_settings(&w.state, &w.gear, "c1", toggled), Err(crate::commands::SWITCHING.to_string()));
-            assert_eq!(w.gear.store_now().settings, GearSettings::default(), "B's gear in place is untouched");
+            assert_eq!(crate::gear::save_settings(&w.state, "c1", toggled), Err(crate::commands::SWITCHING.to_string()));
+            assert_eq!(w.state.gear_now().settings, GearSettings::default(), "B's gear in place is untouched");
             assert_eq!(w.disk_gear("c2").settings, GearSettings::default());
             let b = w.file("c2");
             assert_eq!((b.pob, b.code_chosen), (None, false), "A's file is not B's choice");
@@ -2133,7 +2131,7 @@ mod tests {
             assert_eq!((w.link("c1").map(|l| l.path), w.disk_gear("c1").settings), (Some(a), form), "A keeps its file");
             // A form read for B saves into B.
             let mine = GearSettings { nudge_town: !GearSettings::default().nudge_town, ..GearSettings::default() };
-            crate::gear::save_settings(&w.state, &w.gear, "c2", mine.clone()).unwrap();
+            crate::gear::save_settings(&w.state, "c2", mine.clone()).unwrap();
             assert_eq!(w.disk_gear("c2").settings, mine);
         }
 
@@ -2148,7 +2146,7 @@ mod tests {
             std::fs::rename(&shown, &moved).unwrap();
             assert_eq!(w.auto("c1").map(|p| p.path), Some(moved.clone()));
             assert_eq!(confirm(&w.state, &w.gear, "c1", &shown, 2000), Err(NOT_SHOWN.to_string()));
-            let gear = w.gear.store_now();
+            let gear = w.state.gear_now();
             assert_eq!((gear.current, gear.last, gear.settings), (None, None, GearSettings::default()), "nothing read");
             assert_eq!(w.disk_gear("c1").settings, GearSettings::default());
             assert_eq!(w.tree("c1"), None);
@@ -2233,7 +2231,7 @@ mod tests {
             const PLAN_NAME: &str = "차율라 몽크 번개 레벨링 (예시)";
 
             fn view(w: &World) -> RosterView {
-                roster_view(&w.state, &w.gear)
+                roster_view(&w.state)
             }
 
             fn card(w: &World, id: &str) -> CharacterCard {
@@ -2262,7 +2260,7 @@ mod tests {
             fn tabs(w: &World) -> Numbers {
                 let road = w.state.roadmap_now();
                 let plan = w.state.selected_plan().map(|(_, p)| p);
-                let gear = gear_view(&w.gear.store_now(), plan.as_deref()).map(|v| v.fit_count());
+                let gear = gear_view(&w.state.gear_now(), plan.as_deref()).map(|v| v.fit_count());
                 (road.as_ref().map(|r| r.targets_taken()), road.map(|r| r.gems), gear)
             }
 
@@ -2307,7 +2305,7 @@ mod tests {
                     m.gems_done.insert(tempest.clone());
                 })
                 .unwrap();
-                w.gear.set_store(synced());
+                w.state.set_gear(synced());
                 synced().save(&char_dir(&w.data, "c1")).unwrap();
                 w.state.change_character(|f| f.deaths = vec![DeathMark { level: 5, at: 1 }, DeathMark { level: 35, at: 2 }]).unwrap();
                 // B, not current: its folder alone.
@@ -2688,7 +2686,7 @@ mod tests {
                 let roster = w.state.roster.lock().unwrap().clone();
                 let state = AppState::new(w.data.clone(), None, Records::Characters { roster, read_only: true });
                 state.builds.lock().unwrap().scan(&w.data.join("builds"), GameData::bundled());
-                let gear = Gear::load(&state.current_id(), state.char_dir());
+                let gear = Gear::default();
                 state.roster.lock().unwrap().note_seen("TestChar", Some("Monk"), Some(5), 100);
                 let before = std::fs::read_to_string(w.data.join("characters.json")).unwrap();
                 let refused = Err(READ_ONLY_ROSTER.to_string());
@@ -2702,7 +2700,7 @@ mod tests {
                 assert_eq!(set_roster_flag(&state, NOW, |r| r.toast_on_switch = false), refused);
                 switch(&Parts { state: &state, gear: &gear }, "c2", SwitchWhy::Manual, NOW).unwrap().expect("switched");
                 assert_eq!(state.current_id(), "c2");
-                assert_eq!(roster_view(&state, &gear).current.as_deref(), Some("c2"));
+                assert_eq!(roster_view(&state).current.as_deref(), Some("c2"));
                 assert_eq!(std::fs::read_to_string(w.data.join("characters.json")).unwrap(), before, "never written");
             }
         }
