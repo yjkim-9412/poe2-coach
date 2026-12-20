@@ -297,6 +297,25 @@ export function accountLine(a: AccountView, now = new Date()): string {
   return w.resetsAt === null ? left : `${left} · ${resetText(w.resetsAt, now)} 초기화`;
 }
 
+/** What an AI's status icon shows. A used-up limit counts until its reset time passes, as the app's own skip rule. */
+export type AccountState = "checking" | "ok" | "usedUp" | "signIn" | "missing" | "unknown";
+
+export function accountState(a: AccountView, now = new Date()): AccountState {
+  if (a.checking) return "checking";
+  const s = a.status;
+  if (s === null || s.signIn === "unknown") return "unknown";
+  if (s.signIn === "no") return "signIn";
+  if (s.signIn === "notInstalled") return "missing";
+  const nowSec = now.getTime() / 1000;
+  const usedUp = s.windows.some((w) => w.usedPercent >= 100 && (w.resetsAt === null || w.resetsAt > nowSec));
+  return usedUp ? "usedUp" : "ok";
+}
+
+/** How full a usage bar looks: calm, then a warning from 70%, then alarm from 90%. */
+export function usageLevel(usedPercent: number): "low" | "mid" | "high" {
+  return usedPercent >= 90 ? "high" : usedPercent >= 70 ? "mid" : "low";
+}
+
 export function reasonText(r: Reason, now = new Date()): string {
   switch (r.kind) {
     case "usedUp":

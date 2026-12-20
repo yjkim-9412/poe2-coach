@@ -1,8 +1,8 @@
 import { expect, test } from "vitest";
 import {
-  accountLine, actLabel, bestOrb, cardTitle, fitLabel, fitOf, gemStatus, itemTone, nameOf, nextGemLevel, oddsLines, openSlotsText,
+  accountLine, accountState, actLabel, bestOrb, cardTitle, fitLabel, fitOf, gemStatus, itemTone, nameOf, nextGemLevel, oddsLines, openSlotsText,
   pctText, rankOf, reasonText, resetText, shortName, skipNote, slotLabel, modItems, stageProgressText, tierText,
-  tightest, verdictOrbText, windowText, withoutRanges, itemMeta,
+  tightest, usageLevel, verdictOrbText, windowText, withoutRanges, itemMeta,
 } from "./format";
 import type { AccountView, AiPart, AppEval, ItemCard, ItemVerdict, OrbOdds, Skip, UsageWindow } from "./types";
 
@@ -184,4 +184,30 @@ test("modifier rows show their tier against the best and the build rank", () => 
   const mod = { text: "생명력 최대치 +60", affix: "prefix" as const, tier: 2, bestTier: 1, known: true };
   expect(rankOf(app("fit"), mod)).toBe("1순위");
   expect(rankOf(app("fit"), { ...mod, text: "마나 최대치 +20" })).toBeNull();
+});
+
+test("an AI's state picks its status icon, and a used-up limit counts until it resets", () => {
+  const view = (status: AccountView["status"], checking = false): AccountView =>
+    ({ provider: "codex", label: "Codex gpt-6.3-astra", status, checking, signingIn: false });
+  const status = (signIn: "yes" | "no" | "unknown" | "notInstalled", windows: UsageWindow[] = []) =>
+    ({ signIn, plan: null, windows, checkedAt: 0 });
+  const full = (resetsAt: number | null): UsageWindow => ({ label: "주간", usedPercent: 100, resetsAt });
+  expect(accountState(view(null, true), now)).toBe("checking");
+  expect(accountState(view(null), now)).toBe("unknown");
+  expect(accountState(view(status("unknown")), now)).toBe("unknown");
+  expect(accountState(view(status("no")), now)).toBe("signIn");
+  expect(accountState(view(status("notInstalled")), now)).toBe("missing");
+  expect(accountState(view(status("yes", [fiveHour])), now)).toBe("ok");
+  expect(accountState(view(status("yes", [full(at(2026, 11, 21, 0, 0))])), now)).toBe("usedUp");
+  expect(accountState(view(status("yes", [full(null)])), now)).toBe("usedUp");
+  expect(accountState(view(status("yes", [full(at(2026, 11, 20, 9, 0))])), now)).toBe("ok"); // already reset
+  expect(accountState(view(status("no"), true), now)).toBe("checking");
+});
+
+test("usage bars warn as a limit fills", () => {
+  expect(usageLevel(10)).toBe("low");
+  expect(usageLevel(69.9)).toBe("low");
+  expect(usageLevel(70)).toBe("mid");
+  expect(usageLevel(90)).toBe("high");
+  expect(usageLevel(100)).toBe("high");
 });

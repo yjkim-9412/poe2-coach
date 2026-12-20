@@ -1,8 +1,16 @@
 import { useEffect, useState } from "react";
+import { AiLogo } from "../shared/AiLogo";
 import { api, errorText } from "../shared/api";
-import { signInText, windowText } from "../shared/format";
+import { accountState, signInText, usageLevel, windowText, type AccountState } from "../shared/format";
+import { StatusIcon } from "../shared/StatusIcon";
 import { useEvent } from "../shared/useEvent";
 import type { AccountView, Provider } from "../shared/types";
+
+/** What the line beside the status icon says. */
+function stateText(a: AccountView, state: AccountState): string {
+  if (state === "usedUp") return "한도 소진";
+  return signInText(a);
+}
 
 /**
  * "AI 계정" on the settings tab (spec 2026-12-20 5.7): each AI's sign-in, plan and limits, read with the AI's own
@@ -37,29 +45,38 @@ export function AccountsPanel() {
       <ul className="accounts-list" role="status">
         {accounts.map((a) => {
           const s = a.status;
+          const state = accountState(a);
+          // While a check runs, the logo keeps the last known look instead of blinking grey.
+          const usable = accountState({ ...a, checking: false }) === "ok";
           const canLogIn = s !== null && (s.signIn === "no" || s.signIn === "unknown");
           return (
-            <li key={a.provider}>
-              <div className="account-head">
-                <strong>{a.label}</strong>
-                <span className={s?.signIn === "yes" ? "ok" : "muted"}>
-                  {s?.signIn === "yes" ? "●" : "○"} {signInText(a)}
-                  {s?.plan ? ` · ${s.plan}` : ""}
-                </span>
-                {canLogIn && (
-                  <button type="button" onClick={() => logIn(a.provider)} disabled={signingIn}>
-                    로그인
-                  </button>
-                )}
-              </div>
-              {s?.windows.map((w) => (
-                <div key={w.label} className="usage">
-                  <span className="bar" aria-hidden="true">
-                    <span style={{ width: `${Math.min(100, Math.max(0, w.usedPercent))}%` }} />
-                  </span>
-                  <span className="small">{windowText(w)}</span>
+            <li key={a.provider} className="account">
+              <span className="ai-tile">
+                <AiLogo provider={a.provider} size={20} muted={!usable} />
+              </span>
+              <div className="account-body">
+                <div className="account-head">
+                  <strong>{a.label}</strong>
+                  {s?.plan && <span className="plan">{s.plan}</span>}
+                  {canLogIn && (
+                    <button type="button" onClick={() => logIn(a.provider)} disabled={signingIn}>
+                      로그인
+                    </button>
+                  )}
                 </div>
-              ))}
+                <p className="account-state">
+                  <StatusIcon state={state} />
+                  {state === "checking" ? "확인 중" : stateText(a, state)}
+                </p>
+                {s?.windows.map((w) => (
+                  <div key={w.label} className="usage">
+                    <span className={`bar ${usageLevel(w.usedPercent)}`} aria-hidden="true">
+                      <span style={{ width: `${Math.min(100, Math.max(0, w.usedPercent))}%` }} />
+                    </span>
+                    <span className="small">{windowText(w)}</span>
+                  </div>
+                ))}
+              </div>
             </li>
           );
         })}

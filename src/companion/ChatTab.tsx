@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { api, errorText } from "../shared/api";
-import { accountLine, reasonText, shortName, skipNote } from "../shared/format";
+import { AiLogo } from "../shared/AiLogo";
+import { CompassIcon } from "../shared/CompassIcon";
+import { accountLine, accountState, reasonText, shortName, skipNote } from "../shared/format";
+import { StatusIcon } from "../shared/StatusIcon";
 import { useEvent } from "../shared/useEvent";
 import type { AccountView, ChatAi, Provider, Skip, Source } from "../shared/types";
 
 type Turn =
   | { role: "user"; text: string }
-  | { role: "coach"; text: string; sources: Source[]; model: string; note: string | null }
+  | { role: "coach"; text: string; sources: Source[]; model: string; provider: Provider; note: string | null }
   | { role: "error"; text: string; skips: Skip[]; retryWith: Provider | null; question: string }
   /** A line only the screen shows, such as "이제부터 Codex가 답해요". */
   | { role: "note"; text: string };
@@ -27,6 +30,21 @@ function Sources({ sources }: { sources: Source[] }) {
       ))}
       {problem && <span className="message error">{problem}</span>}
     </div>
+  );
+}
+
+/** The chosen AI's state under the picker, so a signed-out pick shows before a question is sent. */
+function ChosenLine({ ai, accounts }: { ai: ChatAi | null; accounts: AccountView[] }) {
+  if (ai === null) return null;
+  if (ai === "auto") return <p className="chat-ai-line small muted">자동: 쓸 수 있는 AI에게 Claude → Codex → agy 순서로 물어요.</p>;
+  const a = accounts.find((x) => x.provider === ai);
+  if (!a) return null;
+  const state = accountState(a);
+  return (
+    <p className="chat-ai-line small">
+      <StatusIcon state={state} size={12} />
+      {a.label}: {accountLine(a)}
+    </p>
   );
 }
 
@@ -76,7 +94,7 @@ export function ChatTab() {
       (r) => {
         const turn: Turn =
           r.kind === "answer"
-            ? { role: "coach", text: r.text, sources: r.sources, model: r.model, note: skipNote(r.skips, r.provider) }
+            ? { role: "coach", text: r.text, sources: r.sources, model: r.model, provider: r.provider, note: skipNote(r.skips, r.provider) }
             : { role: "error", text: r.message, skips: r.skips, retryWith: r.retryWith, question: q };
         setTurns((t) => [...t, turn]);
         setLive(null);
@@ -110,19 +128,32 @@ export function ChatTab() {
       <div className="chat-head">
         <h2>코치에게 묻기</h2>
         <div className="row">
-          <label htmlFor="chat-ai">AI</label>
-          <select id="chat-ai" value={ai ?? "auto"} disabled={ai === null || pending}
-            onChange={(e) => choose(e.target.value as ChatAi)}>
-            <option value="auto">자동 (Claude → Codex → agy)</option>
-            {accounts.map((a) => (
-              <option key={a.provider} value={a.provider}>{`${a.label} — ${accountLine(a)}`}</option>
-            ))}
-          </select>
+          <div className="ai-picker" role="radiogroup" aria-label="답할 AI">
+            <label className="ai-chip" title="쓸 수 있는 AI를 Claude → Codex → agy 순서로 물어요">
+              <input type="radio" name="chat-ai" checked={ai === "auto"} disabled={ai === null || pending}
+                onChange={() => choose("auto")} />
+              <CompassIcon size={15} color="var(--accent)" />
+              자동
+            </label>
+            {accounts.map((a) => {
+              const state = accountState(a);
+              return (
+                <label key={a.provider} className="ai-chip" title={`${a.label}: ${accountLine(a)}`}>
+                  <input type="radio" name="chat-ai" checked={ai === a.provider} disabled={ai === null || pending}
+                    onChange={() => choose(a.provider)} />
+                  <AiLogo provider={a.provider} size={15} muted={state !== "ok" && state !== "checking"} />
+                  {shortName(a.provider)}
+                  {state !== "ok" && state !== "checking" && <StatusIcon state={state} size={12} />}
+                </label>
+              );
+            })}
+          </div>
           <button type="button" onClick={clear} disabled={pending || turns.length === 0}>
             새 대화
           </button>
         </div>
       </div>
+      <ChosenLine ai={ai} accounts={accounts} />
       <p className="muted small">
         선택한 빌드와 현재 레벨·지역, 오늘의 진행 기록, 최근 아이템 평가를 참고해 답변해요. 최신 정보는 POE2 자료 사이트(poe2db, poe2wiki, 공식
         사이트, maxroll, poe.ninja)에서만 찾아요. 대화는 앱을 끄면 지워져요.
@@ -144,7 +175,10 @@ export function ChatTab() {
                 <div key={i} className="bubble coach">
                   <p>{t.text}</p>
                   <Sources sources={t.sources} />
-                  <p className="model small muted">모델: {t.model}</p>
+                  <p className="model small muted">
+                    <AiLogo provider={t.provider} size={12} />
+                    모델: {t.model}
+                  </p>
                   {t.note && <p className="model small muted">{t.note}</p>}
                 </div>
               );
@@ -157,6 +191,7 @@ export function ChatTab() {
                   )}
                   {t.retryWith && (
                     <button type="button" className="retry" disabled={pending} onClick={() => send(t.question, t.retryWith)}>
+                      <AiLogo provider={t.retryWith} size={14} />
                       {shortName(t.retryWith)}로 다시 묻기
                     </button>
                   )}
