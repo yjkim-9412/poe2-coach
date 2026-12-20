@@ -88,6 +88,22 @@ pub fn log_in_installs() -> Option<PathBuf> {
     newest(&log_candidates(&roots()))
 }
 
+/// Whether an uninstall-list name is Path of Exile 2's, in English or in the Kakao client's Korean (spacing and case ignored).
+pub fn is_poe2_name(name: &str) -> bool {
+    let squeezed: String = name.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect();
+    squeezed.contains("pathofexile2") || squeezed.contains("패스오브엑자일2")
+}
+
+/// `dir` without a trailing separator, except that a drive root keeps it (`C:\` stays `C:\`, not `C:`).
+pub fn trim_separator(dir: &str) -> PathBuf {
+    let dir = dir.trim();
+    let trimmed = dir.trim_end_matches(['/', '\\']);
+    if trimmed.ends_with(':') && trimmed.len() < dir.len() {
+        return PathBuf::from(&dir[..trimmed.len() + 1]);
+    }
+    PathBuf::from(trimmed)
+}
+
 /// `buildPath` of PoB's `Settings.xml` (`<Misc buildPath="..."/>`, which PoB writes only when it is not the default).
 pub fn build_path_setting(settings_xml: &str) -> Option<PathBuf> {
     let doc = roxmltree::Document::parse(settings_xml).ok()?;
@@ -95,9 +111,8 @@ pub fn build_path_setting(settings_xml: &str) -> Option<PathBuf> {
         .descendants()
         .find(|n| n.has_tag_name("Misc"))?
         .attribute("buildPath")?
-        .trim()
-        .trim_end_matches(['/', '\\']);
-    (!value.is_empty()).then(|| PathBuf::from(value))
+        .trim();
+    (!value.trim_end_matches(['/', '\\']).is_empty()).then(|| trim_separator(value))
 }
 
 /// PoB's build folder under `documents`.
@@ -144,7 +159,7 @@ pub fn found_folders(log: Option<PathBuf>, builds_dir: Option<&Path>) -> FoundPa
 
 #[cfg(windows)]
 mod registry {
-    use super::{parse_library_folders, GAME_FOLDER};
+    use super::{is_poe2_name, parse_library_folders, trim_separator};
     use std::path::PathBuf;
     use windows::core::{PCWSTR, PWSTR};
     use windows::Win32::Foundation::ERROR_SUCCESS;
@@ -227,11 +242,11 @@ mod registry {
             let Some(list) = open(root, path) else { continue };
             for name in subkeys(list) {
                 let Some(entry) = open(list, &name) else { continue };
-                let named = string_value(entry, "DisplayName").is_some_and(|n| n.contains(GAME_FOLDER));
+                let named = string_value(entry, "DisplayName").is_some_and(|n| is_poe2_name(&n));
                 let location = named.then(|| string_value(entry, "InstallLocation")).flatten();
                 let _ = unsafe { RegCloseKey(entry) };
                 if let Some(location) = location.filter(|l| !l.trim().is_empty()) {
-                    let location = PathBuf::from(location.trim().trim_end_matches(['/', '\\']));
+                    let location = trim_separator(&location);
                     if !found.contains(&location) {
                         found.push(location);
                     }
@@ -319,6 +334,26 @@ mod tests {
         assert_eq!(pick_log(&gone, || Some(other.clone()), || panic!("installs asked")), Some(other.clone()));
         assert_eq!(pick_log(&gone, || None, || Some(other.clone())), Some(other));
         assert_eq!(pick_log(&gone, || None, || None), None);
+    }
+
+    #[test]
+    fn poe2_names_match_in_english_and_kakao_korean() {
+        for yes in ["Path of Exile 2", "패스 오브 엑자일2", "패스 오브 엑자일 2", "PATH OF EXILE 2 (Steam)"] {
+            assert!(is_poe2_name(yes), "{yes}");
+        }
+        for no in ["Path of Exile", "패스 오브 엑자일", "카카오게임즈 스타터"] {
+            assert!(!is_poe2_name(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn a_trailing_separator_is_trimmed_but_a_drive_root_keeps_it() {
+        assert_eq!(trim_separator(r"D:\Builds\\"), PathBuf::from(r"D:\Builds"));
+        assert_eq!(trim_separator("D:/Builds/"), PathBuf::from("D:/Builds"));
+        assert_eq!(trim_separator(r"C:\"), PathBuf::from(r"C:\"));
+        assert_eq!(trim_separator("C:/"), PathBuf::from("C:/"));
+        let xml = r#"<PathOfBuilding2><Misc buildPath="D:\"/></PathOfBuilding2>"#;
+        assert_eq!(build_path_setting(xml), Some(PathBuf::from(r"D:\")));
     }
 
     #[test]
