@@ -1,7 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
-  BuildEntry, ChatAnswer, HistoryLine, ItemEval, Marks, ProgressView, ResolvedPlan, Roadmap, Settings, ToolStatus,
+  AccountView, BuildEntry, ChatAi, ChatReply, HistoryLine, ItemEval, Marks, Provider, ProgressView, ResolvedPlan, Roadmap,
+  Settings,
 } from "./types";
 
 /** The app's commands (src-tauri/src/commands.rs). Failures reject with a Korean message. */
@@ -27,10 +28,20 @@ export const api = {
   listEvents: (day: string) => invoke<HistoryLine[]>("list_events", { day }),
   /** Newest first. */
   listItemEvals: () => invoke<ItemEval[]>("list_item_evals"),
-  /** Which AI tools are installed, in the order they are asked. Sends nothing. */
-  aiStatus: () => invoke<ToolStatus[]>("ai_status"),
-  /** Streams `chat-delta` / `chat-restart` while it waits for the whole answer. */
-  chatSend: (question: string) => invoke<ChatAnswer>("chat_send", { question }),
+  /**
+   * The AIs' sign-in and usage as last checked. Checks again in the background when `refresh` is set or a state is
+   * over two minutes old; results come as `ai-accounts`. Sends no question.
+   */
+  aiAccounts: (refresh = false) => invoke<AccountView[]>("ai_accounts", { refresh }),
+  /** Opens the AI's own sign-in window; the AI is checked again when it closes. */
+  aiLogin: (provider: Provider) => invoke<void>("ai_login", { provider }),
+  setChatAi: (ai: ChatAi) => invoke<void>("set_chat_ai", { ai }),
+  /**
+   * Streams `chat-delta` / `chat-restart` while it waits for the whole answer. `retryWith` asks that AI once instead
+   * of the picked one.
+   */
+  chatSend: (question: string, retryWith: Provider | null = null) =>
+    invoke<ChatReply>("chat_send", { question, retryWith }),
   chatClear: () => invoke<void>("chat_clear"),
   /** Opens a cited page in the browser (POE2 sites only). */
   openLink: (url: string) => invoke<void>("open_link", { url }),
@@ -38,7 +49,8 @@ export const api = {
 
 /**
  * Events the app sends: `card`, `item-card`, `item-card-close`, `items-changed`, `chat-delta`, `chat-restart`,
- * `builds-changed`, `progress-changed`, `history-changed` (a card was added to today's history).
+ * `builds-changed`, `progress-changed`, `history-changed` (a card was added to today's history), `ai-accounts`
+ * (`AccountView[]`).
  */
 export function onEvent<T>(name: string, handler: (payload: T) => void): Promise<UnlistenFn> {
   return listen<T>(name, (e) => handler(e.payload));

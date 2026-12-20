@@ -177,6 +177,8 @@ export interface Settings {
   card_mode: CardMode;
   character: string | null;
   selected_build: string | null;
+  /** Set from the chat tab. */
+  chat_ai: ChatAi;
 }
 
 /** As in state.json. */
@@ -222,15 +224,59 @@ export interface Source {
   url: string;
 }
 
+export type Provider = "claude" | "codex" | "agy";
+/** Who answers the chat: "auto" asks Claude, Codex, then agy. */
+export type ChatAi = "auto" | Provider;
+export type SignIn = "yes" | "no" | "unknown" | "notInstalled";
+
+/** One usage limit of an AI, such as its five-hour one. */
+export interface UsageWindow {
+  label: string;
+  usedPercent: number;
+  /** Unix seconds. */
+  resetsAt: number | null;
+}
+
+export interface AccountStatus {
+  signIn: SignIn;
+  plan: string | null;
+  windows: UsageWindow[];
+  /** Unix seconds. */
+  checkedAt: number;
+}
+
+/** One AI on the accounts panel (src-tauri/src/account_check.rs). */
+export interface AccountView {
+  provider: Provider;
+  label: string;
+  /** `null` until the first check ends. */
+  status: AccountStatus | null;
+  checking: boolean;
+}
+
+/** Why an AI was not asked, or did not answer. */
+export type Reason =
+  | { kind: "notInstalled" }
+  | { kind: "signedOut" }
+  | { kind: "usedUp"; window: string; resetsAt: number | null }
+  | { kind: "failed"; message: string };
+
+export interface Skip {
+  provider: Provider;
+  label: string;
+  reason: Reason;
+}
+
 export interface ChatAnswer {
   text: string;
   sources: Source[];
   /** Which tool answered, such as "Claude Opus 5.5". */
   model: string;
+  provider: Provider;
+  /** The AIs passed over before this one answered. */
+  skips: Skip[];
 }
 
-/** One of the AI tools, in the order they are asked. */
-export interface ToolStatus {
-  name: string;
-  found: boolean;
-}
+export type ChatReply =
+  | ({ kind: "answer" } & ChatAnswer)
+  | { kind: "failed"; message: string; skips: Skip[]; retryWith: Provider | null };

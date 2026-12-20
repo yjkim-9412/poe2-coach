@@ -1,4 +1,6 @@
-import type { ActKey, Card, Fit, Marks, ModReason, OpenSlots, SlotKind, StageProgress } from "./types";
+import type {
+  AccountView, ActKey, Card, Fit, Marks, ModReason, OpenSlots, Provider, Reason, SlotKind, Skip, StageProgress, UsageWindow,
+} from "./types";
 
 /** How long an event card stays on the overlay. */
 export const CARD_SECONDS = 8;
@@ -113,4 +115,75 @@ export function modItems(mods: (ModReason | string)[]): { text: string; reason: 
 export function todayKey(now = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
+const SHORT_NAMES: Record<Provider, string> = { claude: "Claude", codex: "Codex", agy: "agy" };
+
+export function shortName(p: Provider): string {
+  return SHORT_NAMES[p];
+}
+
+/** When a limit resets (unix seconds): "오후 5:10" today, "12/23 03:00" on another day. */
+export function resetText(resetsAt: number, now = new Date()): string {
+  const d = new Date(resetsAt * 1000);
+  const two = (n: number) => String(n).padStart(2, "0");
+  if (d.toDateString() === now.toDateString()) {
+    const hour = d.getHours() % 12 || 12;
+    return `${d.getHours() < 12 ? "오전" : "오후"} ${hour}:${two(d.getMinutes())}`;
+  }
+  return `${d.getMonth() + 1}/${d.getDate()} ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+export function windowText(w: UsageWindow, now = new Date()): string {
+  const used = `${w.label} ${Math.round(w.usedPercent)}% 사용`;
+  return w.resetsAt === null ? used : `${used} · ${resetText(w.resetsAt, now)} 초기화`;
+}
+
+/** The limit closest to running out. */
+export function tightest(ws: UsageWindow[]): UsageWindow | null {
+  return ws.reduce<UsageWindow | null>((top, w) => (top === null || w.usedPercent > top.usedPercent ? w : top), null);
+}
+
+/** One line on an AI for the chat's picker. */
+export function accountLine(a: AccountView, now = new Date()): string {
+  const s = a.status;
+  if (s === null) return a.checking ? "확인 중" : "확인 못 함";
+  switch (s.signIn) {
+    case "notInstalled":
+      return "설치 안 됨";
+    case "no":
+      return "로그인 필요";
+    case "unknown":
+      return "확인 못 함";
+    case "yes": {
+      const w = tightest(s.windows);
+      if (w === null) return "로그인됨";
+      const left = `${w.label} ${100 - Math.round(w.usedPercent)}% 남음`;
+      return w.resetsAt === null ? left : `${left} · ${resetText(w.resetsAt, now)} 초기화`;
+    }
+  }
+}
+
+export function reasonText(r: Reason, now = new Date()): string {
+  switch (r.kind) {
+    case "usedUp":
+      return r.resetsAt === null ? `${r.window} 한도 소진` : `${r.window} 한도 소진(${resetText(r.resetsAt, now)} 풀림)`;
+    case "signedOut":
+      return "로그인 필요";
+    case "notInstalled":
+      return "설치 안 됨";
+    case "failed":
+      return "응답 실패";
+  }
+}
+
+/**
+ * The line under an answer when other AIs were passed over, such as
+ * "Claude 5시간 한도 소진(오후 5:10 풀림) → Codex가 답했어요". A missing AI is not worth a line.
+ */
+export function skipNote(skips: Skip[], answeredBy: Provider, now = new Date()): string | null {
+  const parts = skips
+    .filter((s) => s.reason.kind !== "notInstalled")
+    .map((s) => `${shortName(s.provider)} ${reasonText(s.reason, now)}`);
+  return parts.length ? `${parts.join(" · ")} → ${shortName(answeredBy)}가 답했어요` : null;
 }

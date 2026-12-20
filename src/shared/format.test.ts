@@ -1,6 +1,9 @@
 import { expect, test } from "vitest";
-import { actLabel, cardTitle, fitLabel, gemStatus, nameOf, nextGemLevel, openSlotsText, slotLabel, modItems, stageProgressText, targetTaken } from "./format";
-import type { ItemVerdict, Marks } from "./types";
+import {
+  accountLine, actLabel, cardTitle, fitLabel, gemStatus, nameOf, nextGemLevel, openSlotsText, reasonText, resetText, shortName,
+  skipNote, slotLabel, modItems, stageProgressText, targetTaken, tightest, windowText,
+} from "./format";
+import type { AccountView, ItemVerdict, Marks, Skip, UsageWindow } from "./types";
 
 const verdict = (fit: ItemVerdict["verdict"]): ItemVerdict => ({
   verdict: fit, good_mods: [], weak_mods: [], orb: "없음", orb_reason: "", summary: "",
@@ -73,4 +76,56 @@ test("a target is taken when checked by hand or in the pasted tree", () => {
 test("stage progress says the targets, and the path only when the stage has one", () => {
   expect(stageProgressText({ targetsDone: 2, targetsTotal: 3, pathTaken: 0, pathTotal: 0 })).toBe("목표 2/3");
   expect(stageProgressText({ targetsDone: 3, targetsTotal: 3, pathTaken: 30, pathTotal: 48 })).toBe("목표 3/3 · 경로 30/48");
+});
+
+const now = new Date(2026, 11, 20, 12, 0);
+const at = (...parts: [number, number, number, number, number]) => new Date(...parts).getTime() / 1000;
+const fiveHour: UsageWindow = { label: "5시간", usedPercent: 23, resetsAt: at(2026, 11, 20, 17, 10) };
+const sevenDay: UsageWindow = { label: "7일", usedPercent: 59.6, resetsAt: at(2026, 11, 23, 3, 0) };
+
+test("reset times say the time today, and the date on other days", () => {
+  expect(resetText(at(2026, 11, 20, 17, 10), now)).toBe("오후 5:10");
+  expect(resetText(at(2026, 11, 20, 9, 5), now)).toBe("오전 9:05");
+  expect(resetText(at(2026, 11, 23, 3, 0), now)).toBe("12/23 03:00");
+});
+
+test("a usage window says how much is used and when it resets", () => {
+  expect(windowText(fiveHour, now)).toBe("5시간 23% 사용 · 오후 5:10 초기화");
+  expect(windowText({ ...fiveHour, resetsAt: null }, now)).toBe("5시간 23% 사용");
+  expect(tightest([fiveHour, sevenDay])).toEqual(sevenDay);
+  expect(tightest([])).toBeNull();
+});
+
+test("an account line says the sign-in, or what is left of the tightest limit", () => {
+  const view = (status: AccountView["status"], checking = false): AccountView =>
+    ({ provider: "claude", label: "Claude Opus 5.5", status, checking });
+  const status = (signIn: "yes" | "no" | "unknown" | "notInstalled", windows: UsageWindow[] = []) =>
+    ({ signIn, plan: null, windows, checkedAt: 0 });
+  expect(accountLine(view(status("notInstalled")), now)).toBe("설치 안 됨");
+  expect(accountLine(view(status("no")), now)).toBe("로그인 필요");
+  expect(accountLine(view(status("unknown")), now)).toBe("확인 못 함");
+  expect(accountLine(view(null), now)).toBe("확인 못 함");
+  expect(accountLine(view(null, true), now)).toBe("확인 중");
+  expect(accountLine(view(status("yes", [fiveHour, sevenDay])), now)).toBe("7일 40% 남음 · 12/23 03:00 초기화");
+  expect(accountLine(view(status("yes")), now)).toBe("로그인됨");
+});
+
+test("reasons read as short Korean", () => {
+  expect(reasonText({ kind: "usedUp", window: "5시간", resetsAt: fiveHour.resetsAt }, now)).toBe("5시간 한도 소진(오후 5:10 풀림)");
+  expect(reasonText({ kind: "usedUp", window: "5시간", resetsAt: null }, now)).toBe("5시간 한도 소진");
+  expect(reasonText({ kind: "signedOut" }, now)).toBe("로그인 필요");
+  expect(reasonText({ kind: "notInstalled" }, now)).toBe("설치 안 됨");
+  expect(reasonText({ kind: "failed", message: "x" }, now)).toBe("응답 실패");
+  expect(shortName("agy")).toBe("agy");
+});
+
+test("the note under an answer names the AIs passed over, but not missing ones", () => {
+  const skip = (provider: Skip["provider"], reason: Skip["reason"]): Skip => ({ provider, label: "", reason });
+  const usedUp = skip("claude", { kind: "usedUp", window: "5시간", resetsAt: fiveHour.resetsAt });
+  expect(skipNote([usedUp], "codex", now)).toBe("Claude 5시간 한도 소진(오후 5:10 풀림) → Codex가 답했어요");
+  expect(skipNote([usedUp, skip("codex", { kind: "failed", message: "x" })], "agy", now)).toBe(
+    "Claude 5시간 한도 소진(오후 5:10 풀림) · Codex 응답 실패 → agy가 답했어요",
+  );
+  expect(skipNote([skip("claude", { kind: "notInstalled" })], "codex", now)).toBeNull();
+  expect(skipNote([], "codex", now)).toBeNull();
 });
