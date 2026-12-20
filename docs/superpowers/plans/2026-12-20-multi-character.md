@@ -24,6 +24,7 @@
   - 평가 레벨 1~100 검사, 게임 위 카드 쌓기
   - 그 작업이 main에 커밋된 뒤에 시작한다. 아직 커밋 안 된 채면 시작하지 말고 사용자에게 묻는다.
   - Task 6은 그 작업의 `Tracking`을 바탕으로 고친다. 그 작업이 버려졌다면 파티원 거르기도 Task 6에서 한다.
+  - 계획을 커밋한 직후 그 작업에 한국어 레벨업 줄 고치기도 들어왔다. `log.rs` 패턴, `tests/fixtures/kakao/client-sample.txt`, `tests/log.rs`, `docs/game-checks.md`가 바뀌었다. 그것이 커밋됐으면 Task 1은 빠진 테스트(`parses_korean_level_up_with_mixed_name` 등)만 더하고, 옛 `의 레벨이` 패턴을 남길지는 그 작업을 따른다.
 - 매 Task 끝의 검사: `cargo test --workspace`, `cargo clippy --workspace --all-targets`(경고 0), `npx tsc --noEmit`, `npx vitest run`. 화면을 고친 Task는 `npm run build`도 한다.
 
 ## Global Constraints
