@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { compareRows, josaRo, selectView } from "./characters";
+import { compareRows, josaRo, newestOnly, selectView } from "./characters";
 import type { CharacterCard, RosterView } from "./types";
 
 const NOW = Date.UTC(2026, 11, 20, 12, 0, 0);
@@ -129,4 +129,23 @@ test("josaRo follows the last syllable as coach-core text::josa_ro", () => {
   expect(josaRo("검")).toBe("으로");
   expect(josaRo("Abc")).toBe("(으)로");
   expect(josaRo("")).toBe("(으)로");
+});
+
+test("newestOnly drops a reply that comes back after a newer read", async () => {
+  const applied: string[] = [];
+  const read = newestOnly<string>((v) => applied.push(v));
+  let finishOld!: (v: string) => void;
+  let finishNew!: (v: string) => void;
+  const old = read(new Promise<string>((r) => (finishOld = r)));
+  const fresh = read(new Promise<string>((r) => (finishNew = r)));
+  finishNew("after the switch");
+  await fresh;
+  finishOld("before the switch");
+  await old;
+  expect(applied).toEqual(["after the switch"]);
+  // A failed read changes nothing.
+  await read(Promise.reject(new Error("no roster")));
+  expect(applied).toEqual(["after the switch"]);
+  await read(Promise.resolve("next"));
+  expect(applied).toEqual(["after the switch", "next"]);
 });

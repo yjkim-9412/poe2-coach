@@ -118,22 +118,8 @@ pub fn class_art(log_class: &str, pob_ascendancy: Option<&str>, data: &GameData)
         let a = resolve(pob_ascendancy?, data)?.ascendancy?;
         (squash(&a.class) == squash(&log.base)).then_some(a)
     });
-    let index = asc.map(|a| ascendancy_number(&a.id)).unwrap_or(0);
+    let index = asc.map(|a| a.picture).unwrap_or(0);
     Some(ClassArt { class: log.base, index })
-}
-
-/// `Monk2` → 2, `Witch3b` → 3.
-fn ascendancy_number(id: &str) -> u8 {
-    let digits: String = id
-        .trim_end_matches(|c: char| c.is_ascii_alphabetic())
-        .chars()
-        .rev()
-        .take_while(char::is_ascii_digit)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    digits.parse().unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -147,11 +133,5 @@ mod tests {
             let name = a["name"].as_str().unwrap();
             assert!(ASCENDANCIES.iter().any(|(_, en)| *en == name), "no Korean name for {name}");
         }
-    }
-
-    #[test]
-    fn ascendancy_numbers() {
-        assert_eq!(ascendancy_number("Monk2"), 2);
-        assert_eq!(ascendancy_number("Witch3b"), 3);
     }
 }

@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../shared/api";
+import { newestOnly } from "../shared/characters";
 import { CompassIcon } from "../shared/CompassIcon";
 import { useEvent } from "../shared/useEvent";
 import { actLabel } from "../shared/format";
@@ -26,8 +27,9 @@ export function App() {
   useEvent<ProgressView>("progress-changed", setProgress);
 
   // The roster for the character button and the selection screen; a pick on the screen is its own state, so a
-  // re-read never moves it.
-  const readRoster = useCallback(() => void api.listCharacters().then(setRoster, () => {}), []);
+  // re-read never moves it. Only the newest read is shown, so one from before a switch cannot land after it.
+  const showRoster = useMemo(() => newestOnly(setRoster), []);
+  const readRoster = useCallback(() => void showRoster(api.listCharacters()), [showRoster]);
   useEffect(readRoster, [readRoster]);
   useEvent("characters-changed", readRoster);
   useEvent("character-switched", readRoster);

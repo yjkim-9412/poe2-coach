@@ -2,136 +2,163 @@
  {
   "id": "Witch1",
   "name": "Infernalist",
-  "class": "Witch"
+  "class": "Witch",
+  "picture": 1
  },
  {
   "id": "Witch2",
   "name": "Blood Mage",
-  "class": "Witch"
+  "class": "Witch",
+  "picture": 2
  },
  {
   "id": "Witch3",
   "name": "Lich",
-  "class": "Witch"
+  "class": "Witch",
+  "picture": 3
  },
  {
   "id": "Witch3b",
   "name": "Abyssal Lich",
-  "class": "Witch"
+  "class": "Witch",
+  "picture": 4
  },
  {
   "id": "Ranger1",
   "name": "Deadeye",
-  "class": "Ranger"
+  "class": "Ranger",
+  "picture": 1
  },
  {
   "id": "Ranger3",
   "name": "Pathfinder",
-  "class": "Ranger"
+  "class": "Ranger",
+  "picture": 3
  },
  {
   "id": "Duelist1",
   "name": "Master at Arms",
-  "class": "Duelist"
+  "class": "Duelist",
+  "picture": 1
  },
  {
   "id": "Duelist2",
   "name": "Knight",
-  "class": "Duelist"
+  "class": "Duelist",
+  "picture": 2
  },
  {
   "id": "Shadow1",
   "name": "Assassin",
-  "class": "Shadow"
+  "class": "Shadow",
+  "picture": 1
  },
  {
   "id": "Shadow2",
   "name": "Infiltrator",
-  "class": "Shadow"
+  "class": "Shadow",
+  "picture": 2
  },
  {
   "id": "Warrior1",
   "name": "Titan",
-  "class": "Warrior"
+  "class": "Warrior",
+  "picture": 1
  },
  {
   "id": "Warrior2",
   "name": "Warbringer",
-  "class": "Warrior"
+  "class": "Warrior",
+  "picture": 2
  },
  {
   "id": "Warrior3",
   "name": "Smith of Kitava",
-  "class": "Warrior"
+  "class": "Warrior",
+  "picture": 3
  },
  {
   "id": "Sorceress1",
   "name": "Stormweaver",
-  "class": "Sorceress"
+  "class": "Sorceress",
+  "picture": 1
  },
  {
   "id": "Sorceress2",
   "name": "Chronomancer",
-  "class": "Sorceress"
+  "class": "Sorceress",
+  "picture": 2
  },
  {
   "id": "Sorceress3",
   "name": "Disciple of Varashta",
-  "class": "Sorceress"
+  "class": "Sorceress",
+  "picture": 3
  },
  {
   "id": "Huntress1",
   "name": "Amazon",
-  "class": "Huntress"
+  "class": "Huntress",
+  "picture": 1
  },
  {
   "id": "Huntress2",
   "name": "Spirit Walker",
-  "class": "Huntress"
+  "class": "Huntress",
+  "picture": 2
  },
  {
   "id": "Huntress3",
   "name": "Ritualist",
-  "class": "Huntress"
+  "class": "Huntress",
+  "picture": 3
  },
  {
   "id": "Mercenary1",
   "name": "Tactician",
-  "class": "Mercenary"
+  "class": "Mercenary",
+  "picture": 1
  },
  {
   "id": "Mercenary2",
   "name": "Witchhunter",
-  "class": "Mercenary"
+  "class": "Mercenary",
+  "picture": 2
  },
  {
   "id": "Mercenary3",
   "name": "Gemling Legionnaire",
-  "class": "Mercenary"
+  "class": "Mercenary",
+  "picture": 3
  },
  {
   "id": "Monk1",
   "name": "Martial Artist",
-  "class": "Monk"
+  "class": "Monk",
+  "picture": 1
  },
  {
   "id": "Monk2",
   "name": "Invoker",
-  "class": "Monk"
+  "class": "Monk",
+  "picture": 2
  },
  {
   "id": "Monk3",
   "name": "Acolyte of Chayula",
-  "class": "Monk"
+  "class": "Monk",
+  "picture": 3
  },
  {
   "id": "Druid1",
   "name": "Oracle",
-  "class": "Druid"
+  "class": "Druid",
+  "picture": 1
  },
  {
   "id": "Druid2",
   "name": "Shaman",
-  "class": "Druid"
+  "class": "Druid",
+  "picture": 2
  }
 ]

@@ -163,3 +163,20 @@ export function josaRo(name: string): "로" | "으로" | "(으)로" {
   const final = (code - 0xac00) % 28;
   return final === 0 || final === 8 ? "로" : "으로";
 }
+
+/**
+ * `apply` for the newest read only: a reply that comes back after a later read was started is dropped, so a read
+ * from before a switch never overwrites one from after it. A failed read changes nothing.
+ */
+export function newestOnly<T>(apply: (value: T) => void): (read: Promise<T>) => Promise<void> {
+  let newest = 0;
+  return async (read) => {
+    const mine = ++newest;
+    try {
+      const value = await read;
+      if (mine === newest) apply(value);
+    } catch {
+      // Keep what is shown.
+    }
+  };
+}

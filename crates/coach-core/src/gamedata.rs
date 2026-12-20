@@ -56,6 +56,9 @@ pub struct Ascendancy {
     pub id: String,
     pub name: String,
     pub class: String,
+    /// Its place in the tree export's list for the class, unreleased ascendancies counted (1 = first): the class
+    /// picture sheet holds the base class and then one picture for each, in that order.
+    pub picture: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -80,7 +80,7 @@ fn scan_reads_subfolders_and_skips_broken_files() {
 }
 
 #[test]
-fn class_art_uses_the_ascendancy_id_number() {
+fn class_art_uses_the_ascendancy_of_the_log_or_the_file() {
     let data = GameData::bundled();
     let name = data.ascendancy("Monk2").unwrap().name.clone();
     assert_eq!(
@@ -92,6 +92,20 @@ fn class_art_uses_the_ascendancy_id_number() {
         class_art("Acolyte of Chayula", Some(&name), data),
         Some(ClassArt { class: "Monk".into(), index: 3 })
     );
+}
+
+/// The class sheet's pictures follow the tree export's ascendancy list: the base class, then each ascendancy in
+/// that order, unreleased ones included (public/tree/class-art.json).
+#[test]
+fn class_art_follows_the_tree_order_of_ascendancies() {
+    let data = GameData::bundled();
+    // Witch1, Witch2, Witch3, Witch3b: Abyssal Lich is the fifth picture, after Lich.
+    assert_eq!(class_art("Lich", None, data), Some(ClassArt { class: "Witch".into(), index: 3 }));
+    assert_eq!(class_art("Abyssal Lich", None, data), Some(ClassArt { class: "Witch".into(), index: 4 }));
+    assert_eq!(class_art("위치", Some("Abyssal Lich"), data), Some(ClassArt { class: "Witch".into(), index: 4 }));
+    // Ranger1, (unreleased Ranger2), Ranger3: Pathfinder keeps the fourth picture.
+    assert_eq!(class_art("Pathfinder", None, data), Some(ClassArt { class: "Ranger".into(), index: 3 }));
+    assert_eq!(class_art("Deadeye", None, data), Some(ClassArt { class: "Ranger".into(), index: 1 }));
 }
 
 #[test]

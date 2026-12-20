@@ -1,6 +1,7 @@
 // Regenerates crates/coach-core/data/{passives,gems,ascendancies}.json and its part of SOURCES.md.
 // Sources: GGG's official passive tree export and PoB2's gem table (gameId = id used in .build files).
-// Run: node tools/gen-data.mjs
+// Run: node tools/gen-data.mjs — or with --pinned, again at the commits SOURCES.md already names (to add a field
+// without moving to newer game data).
 import fs from "node:fs";
 import path from "node:path";
 import { commitOf, raw, text, writeSourcesSection } from "./lib.mjs";
@@ -33,9 +34,13 @@ function passives(tree) {
 }
 
 function ascendancies(tree) {
-  // Unreleased ascendancies have no name in the export; skip them.
+  // Unreleased ascendancies have no name in the export; skip them. `picture` is the place in the export's list,
+  // unreleased ones counted: the class picture sheets (public/tree/background-*.webp) hold the base class, then
+  // one picture for each entry in this order.
   return tree.classes.flatMap((c) =>
-    (c.ascendancies || []).filter((a) => a.id && a.name).map((a) => ({ id: a.id, name: a.name, class: c.name })),
+    (c.ascendancies || [])
+      .map((a, i) => ({ id: a.id, name: a.name, class: c.name, picture: i + 1 }))
+      .filter((a) => a.id && a.name),
   );
 }
 
@@ -63,7 +68,15 @@ function assertUnique(list, key, what) {
 }
 
 const [treeSrc, gemSrc] = SOURCES;
-const [treeCommit, gemCommit] = await Promise.all([commitOf(treeSrc.repo, treeSrc.file), commitOf(gemSrc.repo, gemSrc.file)]);
+/** The commit and date SOURCES.md names for `s`. */
+function pinnedCommit(s) {
+  const md = fs.readFileSync(path.join(OUT, "SOURCES.md"), "utf8");
+  const m = md.match(new RegExp(`${s.repo}/([0-9a-f]{40})/${s.file}\\n  - 커밋 날짜 (\\S+)`));
+  if (!m) throw new Error(`SOURCES.md names no ${s.repo} commit`);
+  return { sha: m[1], date: m[2] };
+}
+const commitFor = process.argv.includes("--pinned") ? async (s) => pinnedCommit(s) : (s) => commitOf(s.repo, s.file);
+const [treeCommit, gemCommit] = await Promise.all([commitFor(treeSrc), commitFor(gemSrc)]);
 const [treeText, lua] = await Promise.all([text(fileAt(treeSrc, treeCommit.sha)), text(fileAt(gemSrc, gemCommit.sha))]);
 const tree = JSON.parse(treeText);
 const p = passives(tree), a = ascendancies(tree), g = gems(lua);
