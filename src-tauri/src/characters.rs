@@ -535,9 +535,9 @@ impl<'g> Folder<'g> {
         load_character_file(&self.dir)
     }
 
-    /// The gear's sync settings, as saved (the gear in place saves every change).
+    /// The gear's sync settings, as saved (the gear in place saves every change); its items are not read.
     fn gear_settings(&self) -> GearSettings {
-        GearStore::load(&self.dir).settings
+        GearStore::load_settings(&self.dir)
     }
 
     fn change(&self, state: &AppState, change: impl FnOnce(&mut CharacterFile)) -> Result<(), String> {
@@ -666,7 +666,7 @@ pub(crate) fn import_pob(state: &AppState, gear: &Gear, id: &str, force: bool, n
         return None;
     }
     let text = gear::read_pob_file(path);
-    let (outcome, after) = gear::sync_store(state, gear, id, SyncSource::File, text.clone(), now);
+    let (outcome, after) = gear::sync_store(state, gear, id, SyncSource::File, text.as_deref().map_err(Clone::clone), now);
     let Some(saved) = time else { return Some(Imported { outcome, after, tree: false }) };
     // A file that would not read is said on the sync bar; its tree is not read.
     let read = match &text {

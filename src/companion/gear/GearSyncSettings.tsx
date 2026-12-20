@@ -12,9 +12,9 @@ export function GearSyncSettings() {
 
   const load = () => void gearApi.getGear().then(setState, (e) => setError(errorText(e)));
   useEffect(load, []);
-  // A switch, or a file confirmed on a character card, changes what is saved: the form shows it before the next change.
+  // A switch, or a file confirmed on a character card, changes what is saved: the form shows it before the next change
+  // (both send gear-changed with the gear in place).
   useEvent<GearState>(GEAR_CHANGED, setState);
-  useEvent("character-switched", load);
 
   if (!state) return error ? <p className="message error">{error}</p> : null;
   const s = state.settings;

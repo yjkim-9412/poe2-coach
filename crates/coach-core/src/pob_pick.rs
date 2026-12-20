@@ -39,7 +39,9 @@ fn walk(dir: &Path, out: &mut Vec<PobFile>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        // The listing knows the kind already; only a link is followed to see whether it leads to a folder.
+        let is_dir = entry.file_type().map_or_else(|_| path.is_dir(), |t| t.is_dir() || (t.is_symlink() && path.is_dir()));
+        if is_dir {
             walk(&path, out);
         } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml")) {
             if let Some(file) = read_file(&path) {

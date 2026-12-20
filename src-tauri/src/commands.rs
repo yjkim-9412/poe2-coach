@@ -460,8 +460,9 @@ pub fn send_to_game(state: State<'_, AppState>) -> Result<String, String> {
 }
 
 /// What is found on this PC now (spec 6.6): the stored log while it exists, else the game window's or the install
-/// folders'. Reads only; nothing is written to the settings.
-#[tauri::command]
+/// folders'. Reads only; nothing is written to the settings. Off the main thread, as every command that only reads
+/// files and may take a while.
+#[tauri::command(async)]
 pub fn found_paths(state: State<'_, AppState>) -> FoundPaths {
     let stored = state.settings.lock().unwrap().log_path.clone();
     let log = paths::pick_log(&stored, paths::log_by_game_window, paths::log_in_installs);
@@ -470,10 +471,10 @@ pub fn found_paths(state: State<'_, AppState>) -> FoundPaths {
 
 /// [다시 찾기]: looks again at the game window and the install folders, ignoring the stored path, which stays
 /// as it is unless nothing is found. The caller shows the result; the player's choice is never overwritten here.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn refind_log(state: State<'_, AppState>) -> FoundPaths {
     let stored = state.settings.lock().unwrap().log_path.clone();
-    let log = paths::log_by_game_window().or_else(paths::log_in_installs).or_else(|| stored.is_file().then_some(stored));
+    let log = paths::log_by_game_window().or_else(paths::log_in_installs_now).or_else(|| stored.is_file().then_some(stored));
     paths::found_folders(log, state.builds_dir.as_deref())
 }
 
@@ -694,13 +695,13 @@ pub fn eval_mode_now(state: State<'_, AppState>, mode: Option<ItemEvalMode>, eva
 }
 
 /// Past item evaluations, newest first.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_item_evals(state: State<'_, AppState>) -> Vec<serde_json::Value> {
     store::list_item_evals(&state.char_dir(), crate::hotkeys::ITEMS_SHOWN)
 }
 
 /// One day's events (`YYYY-MM-DD`), oldest first.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn list_events(state: State<'_, AppState>, day: String) -> Vec<serde_json::Value> {
     store::list_events(&state.char_dir(), &day)
 }

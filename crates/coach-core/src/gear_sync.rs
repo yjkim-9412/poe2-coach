@@ -93,16 +93,24 @@ impl Nudger {
         Some(self.nudged_level.map_or(since, |n| n.max(since)).saturating_add(NUDGE_LEVELS))
     }
 
-    /// A reminder for this log line, if one is due. `last` is `None` before the first sync.
-    pub fn on_event(&mut self, event: &LogEvent, now: i64, game_running: bool, settings: &GearSettings, last: Option<LastSync>) -> Option<Nudge> {
+    /// A reminder for this log line, if one is due: only while the game is running. `last` is `None` before the first
+    /// sync. `game_running` is asked only when a reminder would come.
+    pub fn on_event(
+        &mut self,
+        event: &LogEvent,
+        now: i64,
+        game_running: impl FnOnce() -> bool,
+        settings: &GearSettings,
+        last: Option<LastSync>,
+    ) -> Option<Nudge> {
         if let LogEvent::LevelUp { level, .. } = event {
             self.level = Some(*level);
         }
-        let last = last.filter(|_| game_running)?;
+        let last = last?;
         let nudge = match event {
             LogEvent::LevelUp { level, .. } if settings.nudge_level => {
                 let since = last.level?;
-                if *level < self.next_level(Some(last))? {
+                if *level < self.next_level(Some(last))? || !game_running() {
                     return None;
                 }
                 self.nudged_level = Some(*level);
@@ -117,7 +125,7 @@ impl Nudger {
             LogEvent::AreaEntered { area_id, .. } if settings.nudge_town && is_town(area_id) => {
                 let old_sync = now - last.at >= NUDGE_GAP_SECS;
                 let quiet = self.last_nudge_at.is_none_or(|t| now - t >= NUDGE_GAP_SECS);
-                if !(old_sync && quiet) {
+                if !(old_sync && quiet && game_running()) {
                     return None;
                 }
                 let place = if is_hideout(area_id) { "은신처에 들어왔어요" } else { "마을에 들어왔어요" };

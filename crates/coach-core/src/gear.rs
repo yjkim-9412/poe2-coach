@@ -808,6 +808,17 @@ impl GearStore {
         std::fs::read_to_string(dir.join(STORE_FILE)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
     }
 
+    /// The sync settings in `dir`'s file, its gear not read into memory; the default ones without a readable file.
+    pub fn load_settings(dir: &Path) -> GearSettings {
+        #[derive(Deserialize)]
+        struct SettingsOnly {
+            #[serde(default)]
+            settings: GearSettings,
+        }
+        let text = std::fs::read_to_string(dir.join(STORE_FILE)).ok();
+        text.and_then(|t| serde_json::from_str::<SettingsOnly>(&t).ok()).map(|s| s.settings).unwrap_or_default()
+    }
+
     /// Writes a temporary file and renames it, so a crash never leaves half a file.
     pub fn save(&self, dir: &Path) -> io::Result<()> {
         std::fs::create_dir_all(dir)?;

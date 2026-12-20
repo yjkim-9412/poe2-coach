@@ -842,7 +842,7 @@ Item Level: 20
             }
             Step::Slot => {
                 let (id, text) = read.borrow_mut().take().expect("read at Step::Read");
-                *synced.borrow_mut() = Some(gear::sync_store(&w.state, &w.gear, &id, SyncSource::File, Ok(text), 1000));
+                *synced.borrow_mut() = Some(gear::sync_store(&w.state, &w.gear, &id, SyncSource::File, Ok(&text), 1000));
             }
             _ => {}
         };
@@ -865,14 +865,14 @@ Item Level: 20
             if step == Step::Roster {
                 let (id, _) = w.state.gear_settings();
                 assert_eq!(id, "c2");
-                gear::sync_store(&w.state, &w.gear, &id, SyncSource::File, Ok(POB_XML.to_string()), 1000);
+                gear::sync_store(&w.state, &w.gear, &id, SyncSource::File, Ok(POB_XML), 1000);
             }
         };
         switch_with(&w.parts(), "c2", SwitchWhy::Manual, 1000, &between).unwrap();
         let level = |store: GearStore| store.current.expect("synced").level;
         assert_eq!(level(GearStore::load(&char_dir(&w.data, "c2"))), Some(45), "PoB's, not A's 20 from the progress");
         let (id, _) = w.state.gear_settings();
-        gear::sync_store(&w.state, &w.gear, &id, SyncSource::File, Ok(POB_XML.to_string()), 1001);
+        gear::sync_store(&w.state, &w.gear, &id, SyncSource::File, Ok(POB_XML), 1001);
         assert_eq!(level(w.state.gear_now()), Some(30), "the log's, once the progress is B's");
     }
 

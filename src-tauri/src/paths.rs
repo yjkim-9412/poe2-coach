@@ -3,6 +3,8 @@
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 const KAKAO_DEFAULT: &str = r"C:\Kakaogames\Path of Exile2";
 const STANDALONE_DEFAULT: &str = r"C:\Program Files (x86)\Grinding Gear Games\Path of Exile 2";
@@ -80,8 +82,31 @@ pub fn log_by_game_window() -> Option<PathBuf> {
     LOG_NAMES.iter().map(|n| logs.join(n)).find(|p| p.is_file())
 }
 
+/// How long the install folders read from the registry are used: while no log is found it is looked for every 2 s.
+const ROOTS_FOR: Duration = Duration::from_secs(60);
+
+/// The install folders last read, with when.
+static ROOTS: Mutex<Option<(Instant, Roots)>> = Mutex::new(None);
+
+/// The newest log under the install folders, as read from the registry within the last minute.
 pub fn log_in_installs() -> Option<PathBuf> {
-    newest(&log_candidates(&roots()))
+    newest(&log_candidates(&kept(&ROOTS, Instant::now(), ROOTS_FOR, roots)))
+}
+
+/// [`log_in_installs`] with the install folders read now ([다시 찾기]).
+pub fn log_in_installs_now() -> Option<PathBuf> {
+    newest(&log_candidates(&kept(&ROOTS, Instant::now(), Duration::ZERO, roots)))
+}
+
+/// The value in `cache` while it is younger than `ttl` at `now`; else one from `read`, kept with `now`.
+fn kept<T: Clone>(cache: &Mutex<Option<(Instant, T)>>, now: Instant, ttl: Duration, read: impl FnOnce() -> T) -> T {
+    let mut cache = cache.lock().unwrap();
+    if let Some((_, value)) = cache.as_ref().filter(|(at, _)| now.saturating_duration_since(*at) < ttl) {
+        return value.clone();
+    }
+    let value = read();
+    *cache = Some((now, value.clone()));
+    value
 }
 
 /// Whether an uninstall-list name is Path of Exile 2's, in English or in the Kakao client's Korean (spacing and case ignored).
@@ -268,7 +293,22 @@ mod registry {
 mod tests {
     use super::*;
     use std::fs::{self, File};
-    use std::time::{Duration, SystemTime};
+    use std::time::SystemTime;
+
+    #[test]
+    fn the_install_folders_are_read_again_after_a_minute() {
+        let cache = Mutex::new(None);
+        let reads = std::cell::Cell::new(0);
+        let read = || {
+            reads.set(reads.get() + 1);
+            reads.get()
+        };
+        let t0 = Instant::now();
+        assert_eq!(kept(&cache, t0, ROOTS_FOR, read), 1);
+        assert_eq!(kept(&cache, t0 + Duration::from_secs(59), ROOTS_FOR, read), 1, "kept");
+        assert_eq!(kept(&cache, t0 + ROOTS_FOR, ROOTS_FOR, read), 2, "a minute on: read again");
+        assert_eq!(kept(&cache, t0 + ROOTS_FOR, Duration::ZERO, read), 3, "read now when asked");
+    }
 
     fn log_at(dir: &Path, rel: &str) -> PathBuf {
         let p = dir.join(rel);

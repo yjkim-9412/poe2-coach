@@ -231,8 +231,11 @@ pub fn run_log(app: AppHandle) {
             if switch::flush_due(&state, switch::now()) {
                 let _ = app.emit("characters-changed", ());
             }
-            let stored = state.settings.lock().unwrap().log_path.clone();
-            if stored != path && stored.is_file() {
+            let other = {
+                let settings = state.settings.lock().unwrap();
+                (settings.log_path != path).then(|| settings.log_path.clone())
+            };
+            if other.is_some_and(|stored| stored.is_file()) {
                 break; // The player chose another log.
             }
             let Ok(lines) = tail.poll() else { break };

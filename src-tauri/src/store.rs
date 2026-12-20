@@ -275,6 +275,16 @@ pub fn list_item_evals(dir: &Path, limit: usize) -> Vec<serde_json::Value> {
     text.lines().rev().filter_map(|l| serde_json::from_str(l).ok()).take(limit).collect()
 }
 
+/// Past item evaluations, newest first and at most `limit`, given to `each` until it says to stop (`false`).
+pub fn scan_item_evals(dir: &Path, limit: usize, mut each: impl FnMut(serde_json::Value) -> bool) {
+    let Ok(text) = std::fs::read_to_string(items_file(dir)) else { return };
+    for eval in text.lines().rev().filter_map(|l| serde_json::from_str(l).ok()).take(limit) {
+        if !each(eval) {
+            return;
+        }
+    }
+}
+
 /// The newest item evaluation saved under `key`, the hash of the question Claude was asked.
 pub fn find_item_eval(dir: &Path, key: &str) -> Option<serde_json::Value> {
     let text = std::fs::read_to_string(items_file(dir)).ok()?;

@@ -136,41 +136,53 @@ fn cache_key(ask: &GearAsk) -> String {
     hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Saved AI answers, newest first: by question key from every folder in `dirs` (the current character's first, spec
-/// 6.2), and by item key from the current character's own records only.
-fn saved_answers(dirs: &[PathBuf]) -> (HashMap<String, Answer>, HashMap<String, Answer>) {
+/// The newest saved AI answers to the questions `keys` and about the items `items`: by question key from every folder
+/// in `dirs` (the current character's first, spec 6.2), by item key from the current character's own records only.
+/// The records are read only until every answer wanted is found, another character's only for questions still open.
+fn saved_answers(dirs: &[PathBuf], keys: &[&str], items: &[&str]) -> (HashMap<String, Answer>, HashMap<String, Answer>) {
     let mut by_key = HashMap::new();
     let mut by_item = HashMap::new();
     for (i, dir) in dirs.iter().enumerate() {
-        for record in store::list_item_evals(dir, SAVED_SCAN) {
-            let Some(answer) = Answer::of(&record) else { continue };
-            if let Some(key) = record["key"].as_str() {
+        let own = i == 0;
+        let open = |by_key: &HashMap<String, Answer>, by_item: &HashMap<String, Answer>| {
+            keys.iter().any(|k| !by_key.contains_key(*k)) || (own && items.iter().any(|k| !by_item.contains_key(*k)))
+        };
+        if !open(&by_key, &by_item) {
+            break;
+        }
+        store::scan_item_evals(dir, SAVED_SCAN, |record| {
+            let Some(answer) = Answer::of(&record) else { return true };
+            if let Some(key) = record["key"].as_str().filter(|k| keys.contains(k)) {
                 by_key.entry(key.to_string()).or_insert_with(|| answer.clone());
             }
-            if i > 0 {
-                continue;
+            if own {
+                let item_key = record["itemKey"].as_str().map(str::to_string).or_else(|| GearItem::from_evaluated(&record["item"]).map(|i| i.key()));
+                if let Some(item_key) = item_key.filter(|k| items.contains(&k.as_str())) {
+                    by_item.entry(item_key).or_insert(answer);
+                }
             }
-            let item_key = record["itemKey"].as_str().map(str::to_string).or_else(|| GearItem::from_evaluated(&record["item"]).map(|i| i.key()));
-            if let Some(item_key) = item_key {
-                by_item.entry(item_key).or_insert(answer);
-            }
-        }
+            open(&by_key, &by_item)
+        });
     }
     (by_key, by_item)
 }
 
 fn reviews(dirs: &[PathBuf], store: &GearStore, plan: &coach_core::plan::ResolvedPlan) -> BTreeMap<GearSlot, Review> {
-    let (by_key, by_item) = saved_answers(dirs);
-    GearSlot::ALL
+    let asks: Vec<(GearSlot, String, String)> = GearSlot::ALL
         .into_iter()
-        .filter_map(|slot| {
-            let ask = review_request(store, plan, slot)?;
-            let review = match (by_key.get(&cache_key(&ask)), by_item.get(&ask.item_key)) {
+        .filter_map(|slot| review_request(store, plan, slot).map(|ask| (slot, cache_key(&ask), ask.item_key)))
+        .collect();
+    let keys: Vec<&str> = asks.iter().map(|(_, key, _)| key.as_str()).collect();
+    let items: Vec<&str> = asks.iter().map(|(_, _, item)| item.as_str()).collect();
+    let (by_key, by_item) = saved_answers(dirs, &keys, &items);
+    asks.into_iter()
+        .map(|(slot, key, item)| {
+            let review = match (by_key.get(&key), by_item.get(&item)) {
                 (Some(a), _) => Review::Saved(a.clone()),
                 (None, Some(a)) => Review::Stale(a.clone()),
                 (None, None) => Review::None,
             };
-            Some((slot, review))
+            (slot, review)
         })
         .collect()
 }
@@ -246,7 +258,7 @@ fn synced_toast(view: &GearView, slots: &[GearSlot]) -> GearToast {
 }
 
 /// Takes what a sync read, saves it, and tells the screens. A failure keeps the gear and is said on the bar.
-fn sync(app: &AppHandle, id: &str, source: SyncSource, text: Result<String, GearError>) -> GearPayload {
+fn sync(app: &AppHandle, id: &str, source: SyncSource, text: Result<&str, GearError>) -> GearPayload {
     let (outcome, after) = sync_store(&app.state::<AppState>(), &app.state::<Gear>(), id, source, text, now());
     announce_sync(app, id, outcome, after)
 }
@@ -294,10 +306,10 @@ pub(crate) fn announce_sync(app: &AppHandle, id: &str, outcome: Option<SyncOutco
 /// is saved into its own folder, and its reminder starts over when it was read. Nothing changes when another
 /// character is current by then: `None`, so no review starts either. The log's level goes with it only while the
 /// progress is that character's; otherwise the snapshot takes PoB's.
-pub(crate) fn sync_store(state: &AppState, gear: &Gear, id: &str, source: SyncSource, text: Result<String, GearError>, now: i64) -> (Option<SyncOutcome>, AfterSync) {
+pub(crate) fn sync_store(state: &AppState, gear: &Gear, id: &str, source: SyncSource, text: Result<&str, GearError>, now: i64) -> (Option<SyncOutcome>, AfterSync) {
     let level = state.progress_if(id).map(|p| p.level).filter(|l| *l > 0);
     let synced = state.change_gear_of(id, |dir, store| {
-        let outcome = match text.and_then(|t| read_gear(&t)) {
+        let outcome = match text.and_then(read_gear) {
             Ok(read) => Some(store.apply(read, source, now, level)),
             Err(e) => {
                 store.fail(&e, source, now);
@@ -364,7 +376,7 @@ async fn review_slot(app: &AppHandle, slot: GearSlot, again: bool, for_id: Optio
     Ok(Review::Answered(Answer { verdict, model: by.label().to_string(), at: chrono::Local::now().to_rfc3339() }))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_gear(app: AppHandle) -> GearPayload {
     payload(&app)
 }
@@ -379,12 +391,12 @@ pub fn gear_sync_now(app: AppHandle) -> GearPayload {
             Some(imported) => announce_import(&app, &id, imported),
             None => {
                 let text = settings.watch_path.as_deref().ok_or(GearError::NoFile).and_then(|p| read_pob_file(Path::new(p)));
-                sync(&app, &id, SyncSource::File, text)
+                sync(&app, &id, SyncSource::File, text.as_deref().map_err(Clone::clone))
             }
         },
         SyncSource::Code | SyncSource::Item => {
             let text = app.clipboard().read_text().unwrap_or_default();
-            sync(&app, &id, SyncSource::Code, Ok(text))
+            sync(&app, &id, SyncSource::Code, Ok(&text))
         }
     }
 }
@@ -453,7 +465,7 @@ pub(crate) fn save_evaluated(state: &AppState, at: &str, now: i64) -> Result<Gea
 
 /// "다시 동기화할 때예요" for a log line of character `id`, the current one, when it is due. Only lines the progress
 /// applied come here (a party member's level-up never does). `level` is the progress's level after the line;
-/// `game_running` is asked only when a reminder could be due. None while another character is current (a switch came
+/// `game_running` is asked only when a reminder is due. None while another character is current (a switch came
 /// after the line was read): the reminder would be worked out with that character's sync.
 pub(crate) fn nudge_for(state: &AppState, gear: &Gear, id: &str, event: &LogEvent, level: u8, now: i64, game_running: &dyn Fn() -> bool) -> Option<Nudge> {
     let held = state.gear_of(id, |store| (store.settings.clone(), last_sync(store)));
@@ -461,12 +473,7 @@ pub(crate) fn nudge_for(state: &AppState, gear: &Gear, id: &str, event: &LogEven
         gear.with_nudger(id, |n| n.set_level(level));
     }
     let (settings, last) = held?;
-    // No reminder before a first sync or with both turned off: no need to look for the game window.
-    if last.is_none() || !(settings.nudge_level || settings.nudge_town) {
-        return None;
-    }
-    let running = game_running();
-    gear.with_nudger(id, |n| n.on_event(event, now, running, &settings, last))
+    gear.with_nudger(id, |n| n.on_event(event, now, game_running, &settings, last))
 }
 
 /// Shows a reminder over the game and on the sync bar.
@@ -488,5 +495,66 @@ pub fn run_watch(app: AppHandle) {
         std::thread::sleep(WATCH_EVERY);
         let id = app.state::<AppState>().current_id();
         import_linked(&app, &id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An evaluation record answered by the AI with `summary`, under question `key` about item `item`.
+    fn answered(key: &str, item: &str, summary: &str) -> serde_json::Value {
+        let verdict = serde_json::json!({
+            "verdict": "fit", "good_mods": [], "weak_mods": [], "orb": "", "orb_reason": "", "summary": summary,
+        });
+        serde_json::json!({ "key": key, "itemKey": item, "verdict": verdict, "model": "AI" })
+    }
+
+    fn summary(answer: Option<&Answer>) -> Option<&str> {
+        answer.map(|a| a.verdict.summary.as_str())
+    }
+
+    /// Spec 6.2: a question asked by any character counts, the current character's own answer first; an answer about
+    /// the same item counts from the current character's records only. Only the answers asked for are kept.
+    #[test]
+    fn saved_answers_are_the_newest_for_what_is_asked() {
+        let (own, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for (dir, record) in [
+            (&own, answered("both", "i-own", "own old")),
+            (&own, answered("both", "i-own", "own new")),
+            (&own, answered("not-asked", "i-not-asked", "-")),
+            (&other, answered("both", "i-other", "other")),
+            (&other, answered("other-only", "i-other", "other only")),
+        ] {
+            store::append_item_eval(dir.path(), &record).unwrap();
+        }
+        let dirs = [own.path().to_path_buf(), other.path().to_path_buf()];
+        let (by_key, by_item) = saved_answers(&dirs, &["both", "other-only", "never"], &["i-own", "i-other"]);
+        assert_eq!(summary(by_key.get("both")), Some("own new"), "the current character's newest first");
+        assert_eq!(summary(by_key.get("other-only")), Some("other only"));
+        assert!(!by_key.contains_key("never") && !by_key.contains_key("not-asked"));
+        assert_eq!(summary(by_item.get("i-own")), Some("own new"));
+        assert!(!by_item.contains_key("i-other"), "another character's item answers do not count");
+    }
+
+    /// The records are read newest first, no further than asked.
+    #[test]
+    fn scanning_item_evaluations_stops_when_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        for n in 1..=4 {
+            store::append_item_eval(dir.path(), &serde_json::json!({ "n": n })).unwrap();
+        }
+        let mut seen = Vec::new();
+        store::scan_item_evals(dir.path(), 10, |record| {
+            seen.push(record["n"].as_i64().unwrap());
+            seen.len() < 2
+        });
+        assert_eq!(seen, [4, 3]);
+        seen.clear();
+        store::scan_item_evals(dir.path(), 3, |record| {
+            seen.push(record["n"].as_i64().unwrap());
+            true
+        });
+        assert_eq!(seen, [4, 3, 2], "at most the limit");
     }
 }
