@@ -1,4 +1,4 @@
-use coach_core::gear::GearSettings;
+use coach_core::gear::{GearSettings, SyncSource};
 use coach_core::gear_sync::{is_town, LastSync, NudgeWhy, Nudger, NUDGE_GAP_SECS};
 use coach_core::log::LogEvent;
 
@@ -95,4 +95,16 @@ fn the_next_reminder_level_is_known() {
     assert_eq!(n.next_level(synced(NOW, 45)), Some(50));
     n.on_event(&level_up(50), NOW, true, &s, synced(NOW - 60, 45)).unwrap();
     assert_eq!(n.next_level(synced(NOW, 45)), Some(55));
+}
+
+#[test]
+fn the_hint_follows_the_sync_method() {
+    let hint = |settings: GearSettings| {
+        let mut n = Nudger::default();
+        n.on_event(&level_up(50), NOW, true, &settings, synced(NOW - 60, 45)).unwrap().hint_ko
+    };
+    let file = GearSettings { method: SyncSource::File, watch_path: Some("a.xml".into()), ..GearSettings::default() };
+    assert_eq!(hint(file.clone()), "Path of Building에서 저장하면 앱이 저절로 다시 읽어요");
+    assert_eq!(hint(GearSettings { watch_auto: false, ..file }), "Path of Building에서 저장하고 보조창에서 '지금 동기화'를 눌러요");
+    assert_eq!(hint(GearSettings { method: SyncSource::Item, ..GearSettings::default() }), "F2로 평가한 아이템을 아이템 평가 탭에서 '내 장비로 저장'해요");
 }

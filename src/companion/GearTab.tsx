@@ -24,10 +24,10 @@ export function GearTab({ onOpenSettings }: { onOpenSettings: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [selected, setSelected] = useState<GearSlot | null>(null);
-  const [asking, setAsking] = useState<Partial<Record<GearSlot, boolean>>>({});
+  // Per slot: an AI review on its way, or the error it ended with.
+  const [asks, setAsks] = useState<Partial<Record<GearSlot, "asking" | { error: string }>>>({});
   // The sync time whose changes the player has looked at.
   const [seenAt, setSeenAt] = useState<number | null>(null);
-  const [reviewErrors, setReviewErrors] = useState<Partial<Record<GearSlot, string>>>({});
   const side = useRef<HTMLDivElement>(null);
 
   const take = (next: GearState) => {
@@ -35,15 +35,15 @@ export function GearTab({ onOpenSettings }: { onOpenSettings: () => void }) {
     setSelected((cur) => (next.view && (cur === null || next.last?.outcome.kind === "changed") ? firstSlot(next.view.slots) : cur));
   };
 
-  useEffect(() => {
-    gearApi.getGear().then(take, (e) => setError(errorText(e)));
+  // The verdicts depend on the chosen build, so both are loaded again when the builds change; that reload
+  // keeps the slot the player picked.
+  const load = (apply: (next: GearState) => void) => {
+    gearApi.getGear().then(apply, (e) => setError(errorText(e)));
     api.getPlan().then(setPlan, () => setPlan(null));
-  }, []);
+  };
+  useEffect(() => load(take), []);
   useEvent<GearState>(GEAR_CHANGED, take);
-  useEvent<unknown>("builds-changed", () => {
-    api.getPlan().then(setPlan, () => setPlan(null));
-    gearApi.getGear().then(setState, (e) => setError(errorText(e)));
-  });
+  useEvent<unknown>("builds-changed", () => load(setState));
 
   if (!state) {
     return error ? <p className="message error">{error}</p> : <p className="muted">불러오는 중…</p>;
@@ -66,21 +66,20 @@ export function GearTab({ onOpenSettings }: { onOpenSettings: () => void }) {
     side.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   };
   const ask = async (slot: GearSlot, again: boolean) => {
-    setAsking((a) => ({ ...a, [slot]: true }));
-    setReviewErrors((r) => ({ ...r, [slot]: undefined }));
+    setAsks((a) => ({ ...a, [slot]: "asking" }));
     try {
       const review = await gearApi.review(slot, again);
       setState((s) => (s ? { ...s, reviews: { ...s.reviews, [slot]: review } } : s));
+      setAsks((a) => ({ ...a, [slot]: undefined }));
     } catch (e) {
-      setReviewErrors((r) => ({ ...r, [slot]: errorText(e) }));
-    } finally {
-      setAsking((a) => ({ ...a, [slot]: false }));
+      setAsks((a) => ({ ...a, [slot]: { error: errorText(e) } }));
     }
   };
 
   const view = state.view;
   const bar = syncBar(state, syncing, Date.now(), seenAt !== null && seenAt === state.last?.at);
   const chosen = view?.slots.find((s) => s.slot === selected) ?? null;
+  const chosenAsk = chosen ? asks[chosen.slot] : undefined;
   const extras = view && extrasLine(view);
 
   return (
@@ -121,8 +120,8 @@ export function GearTab({ onOpenSettings }: { onOpenSettings: () => void }) {
               <SidePanel
                 slot={chosen}
                 review={state.reviews[chosen.slot] ?? { state: "none" }}
-                asking={!!asking[chosen.slot]}
-                error={reviewErrors[chosen.slot] ?? null}
+                asking={chosenAsk === "asking"}
+                error={typeof chosenAsk === "object" ? chosenAsk.error : null}
                 onAsk={(again) => void ask(chosen.slot, again)}
               />
             )}

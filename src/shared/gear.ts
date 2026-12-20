@@ -1,6 +1,7 @@
 // 내 장비 (design 2026-12-20): the types the app sends for the gear tab (coach-core gear.rs, gear_view.rs,
 // gear_sync.rs) and the words the tab shows for them.
 
+import { NO_ORB, verdictOrbText } from "./format";
 import type { Fit, ItemVerdict, Rarity } from "./types";
 
 export type GearSlot =
@@ -68,7 +69,6 @@ export interface SlotView {
   slot: GearSlot;
   partKo: string;
   item: GearItem | null;
-  itemKey: string | null;
   nameKo: string;
   metaKo: string;
   verdict: Verdict;
@@ -250,6 +250,12 @@ export interface SyncBar {
 }
 
 const SYNC: SyncBar["button"] = { label: "지금 동기화", primary: true, action: "sync", disabled: false };
+/** The sync button when something else is the main thing to do. */
+const SYNC_QUIET: SyncBar["button"] = { ...SYNC, primary: false };
+
+function wornCount(view: GearView): number {
+  return view.slots.filter((s) => s.item).length;
+}
 
 function judgedText(changed: SlotView[]): string {
   const who = changed.length === 2 ? "둘 다 " : changed.length > 2 ? "모두 " : "";
@@ -298,18 +304,17 @@ export function syncBar(state: GearState, syncing: boolean, nowMs = Date.now(), 
       tone: "ok",
       title: `${ago} ${did} · 바뀐 장비 ${changed.length}개 (${parts})`,
       sub: judgedText(changed),
-      button: changesSeen ? { ...SYNC, primary: false } : { label: "바뀐 것 보기", primary: true, action: "showChanges", disabled: false },
+      button: changesSeen ? SYNC_QUIET : { label: "바뀐 것 보기", primary: true, action: "showChanges", disabled: false },
     };
   }
   if (outcome?.kind === "unchanged") {
-    return { tone: "ok", title: `${ago} ${did} · 바뀐 장비 없음`, sub: "AI를 부르지 않았어요", button: { ...SYNC, primary: false } };
+    return { tone: "ok", title: `${ago} ${did} · 바뀐 장비 없음`, sub: "AI를 부르지 않았어요", button: SYNC_QUIET };
   }
-  const worn = view.slots.filter((s) => s.item).length;
   return {
     tone: "ok",
-    title: `${ago} ${did} · 장비 ${worn}곳을 가져왔어요`,
+    title: `${ago} ${did} · 장비 ${wornCount(view)}곳을 가져왔어요`,
     sub: "앱이 바로 판단했어요 · 자세한 리뷰는 장비마다 버튼으로",
-    button: { ...SYNC, primary: false },
+    button: SYNC_QUIET,
   };
 }
 
@@ -328,7 +333,7 @@ export function sourceLine(view: GearView, settings: GearSettings): string {
   return [
     source,
     view.level != null && `레벨 ${view.level} 기준`,
-    `장비 ${view.slots.filter((s) => s.item).length}곳`,
+    `장비 ${wornCount(view)}곳`,
     view.flasks.length > 0 && `플라스크 ${view.flasks.length}`,
     view.charms.length > 0 && `부적 ${view.charms.length}`,
   ]
@@ -417,9 +422,9 @@ export function settingsSteps(settings: GearSettings, nextNudgeLevel: number | n
   return steps;
 }
 
-/** "꽉 참" or "2자리 남음". */
+/** "가득 참" or "2자리 남음", as the item tab says it. */
 export function roomText(used: number, max: number): string {
-  return used >= max ? "꽉 참" : `${max - used}자리 남음`;
+  return used >= max ? "가득 참" : `${max - used}자리 남음`;
 }
 
 export function aiHeadline(fit: Fit): string {
@@ -428,7 +433,7 @@ export function aiHeadline(fit: Fit): string {
 
 /** The AI's reasons in one paragraph: its summary, then its orb when it names one. */
 export function aiWhy(v: ItemVerdict): string {
-  const orb = v.orb && v.orb !== "없음" ? ` 추천 오브: ${v.orb} — ${v.orb_reason}` : "";
+  const orb = v.orb && v.orb !== NO_ORB ? ` ${verdictOrbText(v)}` : "";
   return `${v.summary}${orb}`;
 }
 

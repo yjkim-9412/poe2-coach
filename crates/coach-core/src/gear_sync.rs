@@ -2,7 +2,7 @@
 //! the game itself. Every five levels since the last sync, and on entering a town or hideout when the last
 //! sync is old enough. Nothing while the game is off or before a first sync.
 
-use crate::gear::GearSettings;
+use crate::gear::{GearSettings, SyncSource};
 use crate::log::LogEvent;
 use serde::Serialize;
 
@@ -12,7 +12,16 @@ pub const NUDGE_LEVELS: u8 = 5;
 pub const NUDGE_GAP_SECS: i64 = 10 * 60;
 
 const TITLE: &str = "다시 동기화할 때예요";
-const HINT: &str = "빌드 코드를 복사하고 보조창에서 '지금 동기화'를 눌러요";
+/// What to do now, by the chosen way of syncing.
+fn hint(settings: &GearSettings) -> String {
+    match settings.method {
+        SyncSource::Code => "빌드 코드를 복사하고 보조창에서 '지금 동기화'를 눌러요",
+        SyncSource::File if settings.watch_auto => "Path of Building에서 저장하면 앱이 저절로 다시 읽어요",
+        SyncSource::File => "Path of Building에서 저장하고 보조창에서 '지금 동기화'를 눌러요",
+        SyncSource::Item => "F2로 평가한 아이템을 아이템 평가 탭에서 '내 장비로 저장'해요",
+    }
+    .to_string()
+}
 
 /// A town (`G1_town`, `C_G2_town`, `G_Endgame_Town`) or a hideout (`HideoutFelled`).
 pub fn is_town(area_id: &str) -> bool {
@@ -102,7 +111,7 @@ impl Nudger {
                     why: NudgeWhy::Level { gained },
                     title_ko: TITLE.into(),
                     line_ko: format!("레벨 {level} · 동기화한 뒤 {gained} 올랐어요"),
-                    hint_ko: HINT.into(),
+                    hint_ko: hint(settings),
                 }
             }
             LogEvent::AreaEntered { area_id, .. } if settings.nudge_town && is_town(area_id) => {
@@ -116,7 +125,7 @@ impl Nudger {
                     Some(l) => format!("레벨 {l} · {place}"),
                     None => place.to_string(),
                 };
-                Nudge { why: NudgeWhy::Town, title_ko: TITLE.into(), line_ko, hint_ko: HINT.into() }
+                Nudge { why: NudgeWhy::Town, title_ko: TITLE.into(), line_ko, hint_ko: hint(settings) }
             }
             _ => return None,
         };

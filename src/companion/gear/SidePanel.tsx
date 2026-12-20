@@ -42,7 +42,7 @@ function Review({
       <>
         <p className="gr-soft">위 판단은 앱이 바로 낸 거예요. 왜 그런지, 무엇으로 바꿀지 AI에게 자세히 물어볼 수 있어요.</p>
         {error && (
-          <p className="gr-error" role="alert">
+          <p className="message error" role="alert">
             {error}
           </p>
         )}
@@ -90,7 +90,7 @@ export function SidePanel({
 }) {
   const color = slot.item ? RARITY_COLOR[slot.item.rarity] : undefined;
   return (
-    <aside className="gr-side" aria-label="고른 장비와 개별 리뷰">
+    <aside className="panel gr-side" aria-label="고른 장비와 개별 리뷰">
       <div className="gr-side-head">
         <span className="gr-icon" aria-hidden="true">
           <span className="gr-part">{slot.partKo}</span>

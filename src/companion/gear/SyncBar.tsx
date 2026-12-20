@@ -15,7 +15,7 @@ export function SyncBar({
   onOpenSettings: () => void;
 }) {
   return (
-    <section className={`gr-bar ${bar.tone}`} aria-label="장비 동기화">
+    <section className={`panel gr-bar ${bar.tone}`} aria-label="장비 동기화">
       <span className={bar.tone === "busy" ? "gr-dot busy" : "gr-dot"} aria-hidden="true" />
       <div className="gr-bar-text">
         <p className="gr-bar-title" aria-live="polite">

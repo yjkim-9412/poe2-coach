@@ -3,15 +3,15 @@
 //! "이 장비 AI 리뷰 받기" sends. The question carries the item, the build's wanted modifiers and the
 //! resistances: never a character name, an account or the build code.
 
-use crate::gear::{line_resists, Element, GearItem, GearSlot, GearStore, ResistSource, Resists, SyncOutcome, SyncSource};
+use crate::gear::{item_resists, line_resists, Element, GearItem, ELEMENTAL, GearSlot, GearStore, ResistSource, Resists, SyncOutcome, SyncSource};
 use crate::item::{AffixKind, OpenSlots, ParsedItem, Rarity};
 use crate::judge::{app_eval, key_targets, particle, wanted_ranks, AppEval, Strong};
 use crate::mods::ModData;
-use crate::orbs::applicable_orbs;
+use crate::orbs::{applicable_orbs, OrbRule};
 use crate::plan::{KeyKind, ResolvedPlan, SlotKind, SlotPlan};
 use crate::progress::nearest_stage;
 use crate::prompts::{item_eval_request_detailed, ItemEvalRequest};
-use crate::reading::{read_item, ReadMod};
+use crate::reading::{read_item, ReadMod, Reading};
 use serde::Serialize;
 use std::collections::BTreeSet;
 
@@ -52,7 +52,7 @@ impl Verdict {
     }
 
     /// Lower is better; slots without a judgement come last.
-    pub fn rank(self) -> u8 {
+    fn rank(self) -> u8 {
         match self {
             Verdict::Key => 0,
             Verdict::Fit => 1,
@@ -91,8 +91,6 @@ pub struct SlotView {
     pub slot: GearSlot,
     pub part_ko: String,
     pub item: Option<GearItem>,
-    /// The key the item's saved AI review is found by.
-    pub item_key: Option<String>,
     /// "마챠", "희귀 사파이어 반지", "비어 있음".
     pub name_ko: String,
     /// "아이템 레벨 43", "고유 긴 육척봉 · 빌드 파일의 핵심 아이템", "… · 이번 동기화에서 바뀜".
@@ -249,7 +247,17 @@ struct Judged {
     room: Option<Room>,
 }
 
-fn judge(item: &GearItem, plan: Option<(&ResolvedPlan, usize)>, slot: GearSlot) -> Judged {
+/// One item read and judged by the item evaluation's rules: the tab's verdict and the AI question both start here.
+struct Evaluated {
+    parsed: ParsedItem,
+    reading: Reading<'static>,
+    orbs: Vec<&'static OrbRule>,
+    app: AppEval,
+    /// The build has a rule or a key item for this slot at this stage.
+    has_criteria: bool,
+}
+
+fn evaluate(item: &GearItem, plan: Option<(&ResolvedPlan, usize)>, slot: GearSlot) -> Evaluated {
     let data = ModData::bundled();
     let parsed = item.to_parsed();
     let reading = read_item(data, &parsed);
@@ -257,7 +265,13 @@ fn judge(item: &GearItem, plan: Option<(&ResolvedPlan, usize)>, slot: GearSlot) 
     let keys = plan.map(|(p, stage)| key_targets(p, slot.kind(), stage)).unwrap_or_default();
     let wanted = rule.map(|r| wanted_ranks(data, reading.pool.as_ref(), r)).unwrap_or_default();
     let orbs = applicable_orbs(&parsed, &reading.slots);
-    let judged = (rule.is_some() || !keys.is_empty()).then(|| app_eval(&parsed, &reading, &wanted, &keys, &orbs));
+    let app = app_eval(&parsed, &reading, &wanted, &keys, &orbs);
+    Evaluated { has_criteria: rule.is_some() || !keys.is_empty(), parsed, reading, orbs, app }
+}
+
+fn judge(item: &GearItem, plan: Option<(&ResolvedPlan, usize)>, slot: GearSlot) -> Judged {
+    let Evaluated { reading, app, has_criteria, .. } = evaluate(item, plan, slot);
+    let judged = has_criteria.then_some(app);
 
     let lines_wanted: BTreeSet<String> =
         judged.iter().flat_map(|e| e.key_numbers.iter().filter_map(|k| k.line.clone())).collect();
@@ -313,7 +327,7 @@ fn judge(item: &GearItem, plan: Option<(&ResolvedPlan, usize)>, slot: GearSlot) 
 
 /// Elements that are already at their maximum.
 fn full_elements(resists: &Resists) -> Vec<Element> {
-    Element::ALL.into_iter().filter(|&e| e != Element::Chaos && resists.get(e).total >= resists.get(e).max).collect()
+    ELEMENTAL.into_iter().filter(|&e| resists.get(e).total >= resists.get(e).max).collect()
 }
 
 fn reason(j: &Judged, item: &GearItem, resists: &Resists) -> String {
@@ -340,7 +354,7 @@ fn reason(j: &Judged, item: &GearItem, resists: &Resists) -> String {
     if matches!(j.verdict, Verdict::Maybe | Verdict::Poor) {
         let full = full_elements(resists);
         let wasted: BTreeSet<Element> =
-            item.all_lines().flat_map(line_resists).map(|(e, _)| e).filter(|e| full.contains(e)).collect();
+            item_resists(item).into_iter().map(|(e, _)| e).filter(|e| full.contains(e)).collect();
         if !wasted.is_empty() {
             let names: Vec<String> = wasted.iter().map(|e| format!("{} 저항", e.label_ko())).collect();
             let names = joined(&names);
@@ -352,7 +366,7 @@ fn reason(j: &Judged, item: &GearItem, resists: &Resists) -> String {
 
 /// The elemental resistance furthest below its maximum, when one is more than `ALMOST_GAP` short.
 fn most_urgent(resists: &Resists) -> Option<Element> {
-    [Element::Fire, Element::Cold, Element::Lightning]
+    ELEMENTAL
         .into_iter()
         .map(|e| (e, resists.get(e).max - resists.get(e).total))
         .filter(|&(_, gap)| gap > ALMOST_GAP)
@@ -367,17 +381,22 @@ pub fn resist_table(resists: &Resists) -> ResistTable {
         .map(|e| {
             let r = resists.get(e);
             let gap = r.max - r.total;
-            let (gap_ko, mark) = if gap <= 0 {
-                let over = if gap < 0 { format!(" · {}% 넘침", -gap) } else { String::new() };
-                (format!("다 찼어요{over}"), Mark::Enough)
+            let mark = if gap <= 0 {
+                Mark::Enough
             } else if e == Element::Chaos {
-                ("—".to_string(), Mark::Later)
+                Mark::Later
             } else if urgent == Some(e) {
-                (format!("{gap}% 모자라요"), Mark::Urgent)
+                Mark::Urgent
             } else if gap > ALMOST_GAP {
-                (format!("{gap}% 모자라요"), Mark::Short)
+                Mark::Short
             } else {
-                (format!("{gap}% 모자라요"), Mark::Almost)
+                Mark::Almost
+            };
+            let gap_ko = match mark {
+                Mark::Enough if gap < 0 => format!("다 찼어요 · {}% 넘침", -gap),
+                Mark::Enough => "다 찼어요".to_string(),
+                Mark::Later => "—".to_string(),
+                _ => format!("{gap}% 모자라요"),
             };
             ResistRow {
                 element: e,
@@ -474,7 +493,6 @@ pub fn gear_view(store: &GearStore, plan: Option<&ResolvedPlan>) -> Option<GearV
             slot,
             part_ko: part.into(),
             item: item.cloned(),
-            item_key: item.map(GearItem::key),
             name_ko: item.map_or_else(|| "비어 있음".to_string(), item_name_ko),
             meta_ko: String::new(),
             verdict: Verdict::Empty,
@@ -582,6 +600,22 @@ pub fn gear_view(store: &GearStore, plan: Option<&ResolvedPlan>) -> Option<GearV
     })
 }
 
+/// ③ Where an evaluated item goes: the slot already holding it, else an empty one, else the one whose
+/// item fits the build worst (a ring replaces the worse ring). `None` for an item no slot takes.
+pub fn place(store: &GearStore, plan: Option<&ResolvedPlan>, item: &GearItem) -> Option<GearSlot> {
+    let places = GearSlot::for_item(item);
+    let snap = store.current.as_ref();
+    let worn = |s: GearSlot| snap.and_then(|c| c.items.get(&s));
+    let key = item.key();
+    let same = places.iter().copied().find(|&s| worn(s).is_some_and(|w| w.key() == key));
+    let empty = || places.iter().copied().find(|&s| worn(s).is_none());
+    let worst = || {
+        let stage = snap.and_then(|c| plan.and_then(|p| Some((p, nearest_stage(p, c.level.unwrap_or(1))?))));
+        places.iter().copied().max_by_key(|&s| worn(s).map_or(0, |w| judge(w, stage, s).verdict.rank()))
+    };
+    same.or_else(empty).or_else(worst)
+}
+
 /// "지금 저항: 화염 68%, 냉기 41%, 번개 87%(최대 75%), 카오스 0%".
 fn resist_line(resists: &Resists) -> String {
     let parts: Vec<String> = Element::ALL
@@ -606,13 +640,7 @@ pub fn review_request(store: &GearStore, plan: &ResolvedPlan, slot: GearSlot) ->
     let snap = store.current.as_ref()?;
     let item = snap.items.get(&slot)?;
     let stage = nearest_stage(plan, snap.level.unwrap_or(1))?;
-    let data = ModData::bundled();
-    let parsed = item.to_parsed();
-    let reading = read_item(data, &parsed);
-    let keys = key_targets(plan, slot.kind(), stage);
-    let wanted = slot_plan(plan, stage, slot).map(|r| wanted_ranks(data, reading.pool.as_ref(), r)).unwrap_or_default();
-    let orbs = applicable_orbs(&parsed, &reading.slots);
-    let app = app_eval(&parsed, &reading, &wanted, &keys, &orbs);
+    let Evaluated { parsed, reading, orbs, app, .. } = evaluate(item, Some((plan, stage)), slot);
     let mut request = item_eval_request_detailed(plan, stage, &parsed, &reading, &app, &orbs);
 
     let part = slot.label_ko();
