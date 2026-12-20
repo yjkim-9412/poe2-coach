@@ -2,6 +2,16 @@
   "name": "poe2-coach",
   "private": true,
   "version": "0.1.0",
+  "description": "Bilingual (English / Korean) desktop companion and click-through in-game overlay for Path of Exile 2",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/yjkim-9412/poe2-coach.git"
+  },
+  "bugs": {
+    "url": "https://github.com/yjkim-9412/poe2-coach/issues"
+  },
+  "homepage": "https://github.com/yjkim-9412/poe2-coach#readme",
   "type": "module",
   "scripts": {
     "dev": "vite",

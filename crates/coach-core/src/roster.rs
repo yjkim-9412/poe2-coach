@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 const SEEN_LIMIT: usize = 20;
 
 /// Said for an id no character has.
-pub const UNKNOWN: &str = "그런 캐릭터가 없어요.";
+pub fn unknown_character() -> &'static str {
+    tr!("그런 캐릭터가 없어요.", "Character not found.")
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -201,7 +203,7 @@ impl Roster {
 
     pub fn archive(&mut self, id: &str) -> Result<(), &'static str> {
         if self.current.as_deref() == Some(id) {
-            return Err("지금 하는 캐릭터는 보관할 수 없어요. 다른 캐릭터로 바꾼 뒤 보관해 주세요.");
+            return Err(tr!("지금 하는 캐릭터는 보관할 수 없어요. 다른 캐릭터로 바꾼 뒤 보관해 주세요.", "Cannot archive the active character. Switch to another character first."));
         }
         if let Some(c) = self.by_id_mut(id) {
             c.archived = true;
@@ -218,10 +220,10 @@ impl Roster {
     /// Deletes a character. Only an archived one can go. Its id's number stays given (`last_number`).
     pub fn remove(&mut self, id: &str) -> Result<(), &'static str> {
         let Some(index) = self.characters.iter().position(|c| c.id == id) else {
-            return Err(UNKNOWN);
+            return Err(unknown_character());
         };
         if !self.characters[index].archived {
-            return Err("보관한 캐릭터만 지울 수 있어요. 먼저 보관해 주세요.");
+            return Err(tr!("보관한 캐릭터만 지울 수 있어요. 먼저 보관해 주세요.", "Only archived characters can be deleted. Archive this character first."));
         }
         self.settle_last_number();
         self.characters.remove(index);

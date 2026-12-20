@@ -3,14 +3,14 @@
 //! events carry ids only, and nothing here makes a card (cards go into the history and the chat's context).
 
 use crate::characters::{self, FIRST};
-use crate::commands::{emit_progress, from_record, AppState, Slot, SWITCHING};
+use crate::commands::{emit_progress, from_record, AppState, Slot, switching};
 use crate::gear::{self, Gear};
 use crate::overlay::{switch_notice, OverlayNotice};
 use crate::store::{now, CardMode, DeathMark};
 use coach_core::gear_sync::Nudge;
 use coach_core::log::{LogEvent, Restored};
 use coach_core::progress::{ActKey, Card, Progress};
-use coach_core::roster::{decide, CharacterRecord, Decision, Roster, UNKNOWN};
+use coach_core::roster::{decide, CharacterRecord, Decision, Roster, unknown_character};
 use serde::Serialize;
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager};
@@ -21,7 +21,9 @@ use tauri_plugin_notification::NotificationExt;
 const WRITE_EVERY: i64 = 60;
 
 /// Said when a switch is asked for in a run whose move to character folders failed.
-pub const OLD_LAYOUT_SWITCH: &str = "기록을 캐릭터 폴더로 옮기지 못해서 지금은 캐릭터를 바꿀 수 없어요. 앱을 다시 켜 주세요.";
+pub fn old_layout_switch() -> &'static str {
+    tr!("기록을 캐릭터 폴더로 옮기지 못해서 지금은 캐릭터를 바꿀 수 없어요. 앱을 다시 켜 주세요.", "Cannot switch characters right now because record migration to per-character folders failed. Please restart the app.")
+}
 
 /// Why the app follows another character. Sent with `character-switched`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -99,7 +101,7 @@ fn show_notice(app: &AppHandle, notice: &OverlayNotice) {
     let mode = app.state::<AppState>().settings.lock().unwrap().card_mode;
     match mode {
         CardMode::Overlay => {
-            let _ = app.emit_to("overlay", "overlay-notice", notice);
+            let _ = app.emit_to("overlay", "character-switch-notice", notice);
         }
         CardMode::Toast => {
             let _ = app.notification().builder().title(&notice.title_ko).body(&notice.body_ko).show();
@@ -217,15 +219,15 @@ pub(crate) enum Step {
 pub(crate) fn switch_with(p: &Parts, id: &str, why: SwitchWhy, now: i64, between: &dyn Fn(Step)) -> Result<Option<Switched>, String> {
     let state = p.state;
     if state.old_layout() {
-        return Err(OLD_LAYOUT_SWITCH.into());
+        return Err(old_layout_switch().into());
     }
     // Taken first with no other lock held: the one exception to the lock rule (`AppState`).
     let _gate = state.gate();
     {
         let roster = state.roster.lock().unwrap();
-        let target = roster.by_id(id).ok_or(UNKNOWN)?;
+        let target = roster.by_id(id).ok_or(unknown_character())?;
         if target.archived {
-            return Err("보관한 캐릭터예요. 되살린 뒤에 바꿀 수 있어요.".into());
+            return Err(tr!("보관한 캐릭터예요. 되살린 뒤에 바꿀 수 있어요.", "This character is archived. Restore it before switching.").into());
         }
         if roster.current.as_deref() == Some(id) {
             return Ok(None);
@@ -237,7 +239,7 @@ pub(crate) fn switch_with(p: &Parts, id: &str, why: SwitchWhy, now: i64, between
     let old = state.take_slot(slot);
     between(Step::Slot);
     if let Err(e) = characters::save_character_file(&old.dir, &old.character) {
-        eprintln!("떠나는 캐릭터의 기록을 저장하지 못했어요: {e}");
+        eprintln!("{}", tr_format!("떠나는 캐릭터의 기록을 저장하지 못했어요: {e}", "Could not save outgoing character records: {e}"));
     }
 
     // Read inside the gate: no other switch has changed the progress since. Only the leaving character's own
@@ -309,7 +311,7 @@ pub(crate) fn on_line(p: &Parts, event: &LogEvent, now: i64, game_running: &dyn 
         Decision::SwitchTo(id) => match switch(p, &id, SwitchWhy::Log { level: event.level() }, now) {
             Ok(switched) => line.switched = switched,
             Err(e) => {
-                eprintln!("캐릭터를 바꾸지 못했어요: {e}");
+                eprintln!("{}", tr_format!("캐릭터를 바꾸지 못했어요: {e}", "Could not switch characters: {e}"));
                 line.roster_changed = update_only(state, &id, event, now);
                 return line;
             }
@@ -435,7 +437,7 @@ fn apply_with(p: &Parts, event: &LogEvent, now: i64, game_running: &dyn Fn() -> 
             Ok(())
         });
         match added {
-            Err(e) if e != SWITCHING => eprintln!("죽은 기록을 저장하지 못했어요 · {e}"),
+            Err(e) if e != switching() => eprintln!("{}", tr_format!("죽은 기록을 저장하지 못했어요 · {e}", "Could not save death count · {e}")),
             _ => {}
         }
     }
@@ -1120,7 +1122,7 @@ Item Level: 20
         let between = || {
             switch(&w.parts(), "c2", SwitchWhy::Manual, 1000).unwrap();
         };
-        assert_eq!(gear::save_evaluated_with(&w.state, &at, 1000, &between), Err(SWITCHING.to_string()));
+        assert_eq!(gear::save_evaluated_with(&w.state, &at, 1000, &between), Err(switching().to_string()));
         assert_eq!((worn(&w, "c1"), worn(&w, "c2")), (false, false));
         assert!(w.state.gear_now().current.is_none(), "nor B's gear in place");
     }
@@ -1149,7 +1151,7 @@ Item Level: 20
         let code = include_str!("../../crates/coach-core/tests/fixtures/pob/solvedexile-monk-empty.txt");
         let asked = w.state.origin();
         switch(&w.parts(), "c2", SwitchWhy::Manual, 1000).unwrap();
-        assert_eq!(crate::commands::import_tree(&w.state, &asked, code, 1000), Err(crate::commands::SWITCHING.to_string()));
+        assert_eq!(crate::commands::import_tree(&w.state, &asked, code, 1000), Err(crate::commands::switching().to_string()));
         let tree = |id: &str, build: &str| store::load_state(&char_dir(&w.data, id)).marks.get(build).is_some_and(|m| m.character.is_some());
         assert_eq!((tree("c1", "a.json"), tree("c2", "b.json")), (false, false));
         assert!(w.state.selected_marks().character.is_none(), "nor B's checks in memory");
@@ -1227,7 +1229,9 @@ Item Level: 20
             charms: Vec::new(),
             pob: None,
         };
-        GearStore { current: Some(snapshot), ..GearStore::default() }
+        let mut store = GearStore::default();
+        store.current = Some(snapshot);
+        store
     }
 
     /// Spec 6.4 #6: until a name is registered, the unnamed first character follows the log as the app did before
@@ -1421,6 +1425,19 @@ Item Level: 20
     }
 
     #[test]
+    fn refusals_to_switch_are_localized() {
+        let w = World::new(&[(A, 40), (B, 20)]);
+        w.state.roster.lock().unwrap().archive("c2").unwrap();
+        coach_core::Lang::En.with(|| {
+            assert_eq!(switch(&w.parts(), "c2", SwitchWhy::Manual, 1000),
+                Err("This character is archived. Restore it before switching.".into()));
+            assert_eq!(switch(&w.parts(), "c9", SwitchWhy::Manual, 1000), Err("Character not found.".into()));
+            assert_eq!(old_layout_switch(), "Cannot switch characters right now because record migration to per-character folders failed. Please restart the app.");
+            assert_eq!(switching(), "A character switch was in progress. Please try again.");
+        });
+    }
+
+    #[test]
     fn old_layout_never_switches_registers_or_makes_character_folders() {
         let dir = tempfile::tempdir().unwrap();
         let data = dir.path().to_path_buf();
@@ -1430,7 +1447,7 @@ Item Level: 20
         let parts = Parts { state: &state, gear: &gear };
         let start = on_restore(&state, &restored(A, 10, "G1_2", &[(B, 30), (A, 10)], B), 1000);
         assert_eq!(start, Start::default());
-        assert_eq!(switch(&parts, "c2", SwitchWhy::Manual, 1001), Err(OLD_LAYOUT_SWITCH.to_string()));
+        assert_eq!(switch(&parts, "c2", SwitchWhy::Manual, 1001), Err(old_layout_switch().to_string()));
         let line = on_line(&parts, &level_up(B, 31), 1002, &|| true);
         assert!(line.switched.is_none());
         on_line(&parts, &level_up(A, 11), 1003, &|| true);
@@ -1448,11 +1465,11 @@ Item Level: 20
     /// id it was rendered for and is refused with the switching text, and B stays as it was.
     #[test]
     fn a_page_for_a_writes_nothing_into_b_once_b_is_current() {
-        use crate::commands::{import_tree_for, mark, set_level_of, SWITCHING};
+        use crate::commands::{import_tree_for, mark, set_level_of, switching};
         let w = World::build(&[(A, 20), (B, 30)], two_builds);
         with_plans(&w);
         switch(&w.parts(), "c2", SwitchWhy::Manual, 1000).unwrap();
-        let refused = Err(SWITCHING.to_string());
+        let refused = Err(switching().to_string());
         assert_eq!(mark(&w.state, "c1", |m| { m.targets_done.insert("n-x".into()); }), refused, "mark_target / mark_gem");
         assert_eq!(mark(&w.state, "c1", |m| m.character = None), refused, "clear_character_tree");
         let code = include_str!("../../crates/coach-core/tests/fixtures/pob/solvedexile-monk-empty.txt");

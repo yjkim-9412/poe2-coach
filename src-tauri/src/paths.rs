@@ -1,6 +1,7 @@
 //! Finding the game log and the Path of Building folder on this PC (design 2026-12-20 6.6). Read only: install
 //! folders are checked for a log's existence and modified time, never opened.
 
+use coach_core::Lang;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -9,7 +10,16 @@ use std::time::{Duration, Instant};
 const KAKAO_DEFAULT: &str = r"C:\Kakaogames\Path of Exile2";
 const STANDALONE_DEFAULT: &str = r"C:\Program Files (x86)\Grinding Gear Games\Path of Exile 2";
 const GAME_FOLDER: &str = "Path of Exile 2";
-const LOG_NAMES: [&str; 2] = ["KakaoClient.txt", "Client.txt"];
+
+pub(crate) fn log_names(language: Lang) -> [&'static str; 2] {
+    language.pick(["KakaoClient.txt", "Client.txt"], ["Client.txt", "KakaoClient.txt"])
+}
+
+/// Initial location only. A path the player already saved wins in either language.
+pub(crate) fn default_log(language: Lang) -> PathBuf {
+    let root = language.pick(KAKAO_DEFAULT, STANDALONE_DEFAULT);
+    Path::new(root).join("logs").join(log_names(language)[0])
+}
 
 /// Where the game may be installed, as far as this PC says.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -46,8 +56,8 @@ pub fn log_candidates(r: &Roots) -> Vec<PathBuf> {
     let steam = r.steam_libraries.iter().map(|l| l.join("steamapps").join("common").join(GAME_FOLDER));
     let installs = r.fixed.iter().cloned().chain(r.uninstall_locations.iter().cloned()).chain(steam);
     let mut found: Vec<PathBuf> = Vec::new();
-    for install in installs {
-        for name in LOG_NAMES {
+    for name in log_names(Lang::current()) {
+        for install in installs.clone() {
             let log = install.join("logs").join(name);
             if log.is_file() && !found.contains(&log) {
                 found.push(log);
@@ -57,9 +67,13 @@ pub fn log_candidates(r: &Roots) -> Vec<PathBuf> {
     found
 }
 
-/// The path modified most recently.
+/// Prefer the UI language's client, then the most recently updated log for that client.
 pub fn newest(paths: &[PathBuf]) -> Option<PathBuf> {
-    paths.iter().max_by_key(|p| coach_core::modified_ms(p).unwrap_or(0)).cloned()
+    let preferred = log_names(Lang::current())[0];
+    paths.iter().max_by_key(|p| {
+        let matches = p.file_name().is_some_and(|file| file.eq_ignore_ascii_case(std::ffi::OsStr::new(preferred)));
+        (matches, coach_core::modified_ms(p).unwrap_or(0))
+    }).cloned()
 }
 
 /// The log to follow. A stored path that exists is kept as it is (the player may have chosen it); only without
@@ -79,7 +93,7 @@ pub fn pick_log(
 pub fn log_by_game_window() -> Option<PathBuf> {
     let game = crate::gamewin::find_game_window()?;
     let logs = game.exe_path.parent()?.join("logs");
-    LOG_NAMES.iter().map(|n| logs.join(n)).find(|p| p.is_file())
+    log_names(Lang::current()).iter().map(|n| logs.join(n)).find(|p| p.is_file())
 }
 
 /// How long the install folders read from the registry are used: while no log is found it is looked for every 2 s.
@@ -88,7 +102,7 @@ const ROOTS_FOR: Duration = Duration::from_secs(60);
 /// The install folders last read, with when.
 static ROOTS: Mutex<Option<(Instant, Roots)>> = Mutex::new(None);
 
-/// The newest log under the install folders, as read from the registry within the last minute.
+/// The preferred client's newest available log, using installs read within the last minute.
 pub fn log_in_installs() -> Option<PathBuf> {
     newest(&log_candidates(&kept(&ROOTS, Instant::now(), ROOTS_FOR, roots)))
 }
@@ -344,6 +358,25 @@ mod tests {
             assert!(found.contains(&p), "missing {}", p.display());
         }
         assert!(log_candidates(&Roots::default()).is_empty());
+    }
+
+    #[test]
+    fn auto_detection_prefers_the_locale_and_keeps_the_other_client_as_a_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let kakao = log_at(dir.path(), "game/logs/KakaoClient.txt");
+        let ggg = log_at(dir.path(), "game/logs/Client.txt");
+        let roots = Roots { fixed: vec![dir.path().join("game")], ..Roots::default() };
+        for (lang, first, second) in [(Lang::En, &ggg, &kakao), (Lang::Ko, &kakao, &ggg)] {
+            lang.with(|| {
+                touch(first, 1000);
+                touch(second, 2000);
+                let candidates = log_candidates(&roots);
+                assert_eq!(candidates, [first.clone(), second.clone()]);
+                assert_eq!(newest(&candidates), Some(first.clone()));
+                assert_eq!(newest(&candidates[1..]), Some(second.clone()));
+                assert_eq!(pick_log(second, || None, || newest(&candidates)), Some(second.clone()));
+            });
+        }
     }
 
     #[test]

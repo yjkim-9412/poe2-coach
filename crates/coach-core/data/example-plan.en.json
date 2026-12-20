@@ -1,0 +1,70 @@
+{
+  "format": "poe2-coach/build-plan@2",
+  "name": "Acolyte of Chayula Lightning Leveling (Example)",
+  "researched_by": "Example",
+  "sources": ["https://maxroll.gg/poe2/build-guides/"],
+  "patch": "0.4",
+  "ascendancy": "Acolyte of Chayula",
+  "summary": "A Monk build clearing with Falling Thunder. This is only a sample to illustrate the build plan format, not an actual recommended build.",
+  "stages": [
+    {
+      "title": "Acts 1–3",
+      "levels": [1, 30],
+      "passives": [
+        { "node": "Mystic Stance", "note": "Speeds up Energy Shield recovery." },
+        { "node": "Lightning Quick", "note": "Increases Attack Speed." },
+        { "node": "Order of the Keepers", "note": "First Ascendancy notable." }
+      ],
+      "skills": [
+        { "gem": "Falling Thunder", "supports": ["Momentum"], "from_level": 1, "note": "Main clearing skill." },
+        { "gem": "Tempest Flurry", "supports": ["Concentrated Area"], "from_level": 8, "note": "Used for single-target boss fights." }
+      ],
+      "slots": [
+        {
+          "slot": "weapon",
+          "base_types": ["Quarterstaff"],
+          "wanted_mods": ["Increased Physical Damage", "Added Lightning Damage", "Increased Attack Speed"],
+          "wanted_stats": [{ "stats": [1509134228] }, { "stats": [3336890334] }, { "stats": [210067635] }],
+          "avoid": ["Spell Damage"],
+          "note": "Upgrade frequently to the highest-damage Quarterstaff you find."
+        },
+        {
+          "slot": "body",
+          "base_types": ["Evasion / Energy Shield Body Armour"],
+          "wanted_mods": ["Maximum Life", "Elemental Resistances"],
+          "wanted_stats": [{ "stats": [3299347043] }, { "stats": [3372524247, 4220027924, 1671376347] }]
+        }
+      ],
+      "tips": ["Check your elemental resistances before entering Act 3."]
+    },
+    {
+      "title": "Act 4–End",
+      "levels": [31, 60],
+      "passives": [
+        { "node": "Lightning Rod" },
+        { "node": "Archon of Chayula" }
+      ],
+      "skills": [
+        { "gem": "Tempest Flurry", "supports": ["Concentrated Area", "Momentum"] }
+      ],
+      "slots": [
+        {
+          "slot": "weapon",
+          "base_types": ["Quarterstaff"],
+          "wanted_mods": ["Added Lightning Damage", "Increased Attack Speed", "Critical Hit Chance"],
+          "wanted_stats": [{ "stats": [3336890334] }, { "stats": [210067635] }, { "stats": [2375316951] }]
+        }
+      ]
+    }
+  ],
+  "key_items": [
+    {
+      "slot": "weapon",
+      "kind": "base",
+      "ref": "Long Quarterstaff",
+      "why": "Fast base attack speed — a strong leveling base throughout the campaign.",
+      "from_stage": 2,
+      "min_item_level": 30
+    }
+  ]
+}

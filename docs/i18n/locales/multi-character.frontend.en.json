@@ -1,0 +1,149 @@
+{
+  "$comment": "English localization addendum for the multi-character feature (feat/multi-character @ 0afe9e2). Merge these keys into docs/i18n/locales/frontend.en.json and src/shared/locales/en.json (with Korean counterparts in src/shared/locales/ko.json) once feat/multi-character is merged into main.",
+  "app": {
+    "characterButton": {
+      "switchAction": "Switch",
+      "addCharacter": "Add Character",
+      "newNames": "{count} new"
+    },
+    "noticeLine": {
+      "switchNow": "Switch Now",
+      "switchBack": "Switch back to {name}",
+      "switchedStartup": "Switched to {name} — most recently played in your game log.",
+      "switchedLevelUp": "Switched to {name} after seeing a level-up (Lv. {level}) in the game log.",
+      "switchedDeath": "Switched to {name} after seeing a death in the game log.",
+      "startedWithLast": "Started with your previous character, {name}. If you log in on another character, Coach will switch automatically on their first level-up."
+    }
+  },
+  "chat": {
+    "characterSwitchedNote": "Switched to this character's chat history."
+  },
+  "characters": {
+    "unknownName": "Unnamed Character",
+    "classUnknown": "Class Unknown",
+    "level": "Lv. {level}",
+    "levelUnknown": "Level Unknown",
+    "activeNow": "Active now",
+    "noRecord": "No record",
+    "lastPlayed": "Last played {when}",
+    "activeBadge": "Active Character",
+    "currentlyActive": "Currently Active",
+    "startWithThis": "Start with This Character",
+    "switchButton": "Switch",
+    "noBuildSelected": "No build selected",
+    "metrics": {
+      "roadmapLabel": "Passive Roadmap",
+      "roadmapValue": "{taken} / {total} allocated",
+      "gemsLabel": "Skill Gems",
+      "gemsValue": "{have} / {total} equipped",
+      "gearFitLabel": "Build-Fit Gear",
+      "gearFitValue": "{fit} / {total} slots",
+      "noneAria": "{label}: None",
+      "progressAria": "{label}: {current} of {total}"
+    },
+    "syncMethods": {
+      "code": "Build Code Sync",
+      "file": "Watch PoB File",
+      "item": "Save Individual Items"
+    },
+    "select": {
+      "dialogAria": "Select Character",
+      "viewGroupAria": "View mode",
+      "viewCards": "Card View",
+      "viewTable": "Compare Table",
+      "listAria": "My Characters",
+      "previewAria": "Selected Character",
+      "title": "Select Character",
+      "cardsSubtitle": "Switch to view that character's build, roadmap, gear, and history.",
+      "tableSubtitle": "Compare your registered characters side by side. Archived characters are excluded.",
+      "partyNote": "Names seen in the log aren't added automatically because they may belong to party members.",
+      "manageLink": "Manage Characters",
+      "archivedCount": "{count, plural, one {# archived character} other {# archived characters}}",
+      "archivedHiddenNote": "{count, plural, one {# archived character is hidden from this table.} other {# archived characters are hidden from this table.}}",
+      "seenHeading": "Seen in Game Log · Register if it's yours",
+      "registerShort": "+ Register",
+      "deathsThisStage": "{count, plural, one {# death this stage} other {# deaths this stage}}",
+      "selectedBuild": "Selected Build",
+      "nextTarget": "Next Target: {target}",
+      "autoSwitchHint": "Coach can also switch automatically when this character levels up in game.",
+      "tableColMetric": "Metric",
+      "tableColAction": "Action",
+      "rows": {
+        "classLevel": "Class & Level",
+        "currentAct": "Current Act",
+        "build": "Build",
+        "nextTarget": "Next Target",
+        "deathsThisStage": "Deaths (This Stage)",
+        "gearSync": "Gear Sync",
+        "lastPlayed": "Last Played"
+      },
+      "deathsCount": "{count}"
+    },
+    "settings": {
+      "heading": "Characters",
+      "intro": "Builds, PoB files, and progress history are stored separately per character. Character names never leave your PC.",
+      "colCharacter": "Character",
+      "colBuild": "Build",
+      "colPobFile": "PoB File",
+      "colLastPlayed": "Last Played",
+      "colActions": "Actions",
+      "activeDotAria": "Active character",
+      "buildSelectAria": "Build for {name}",
+      "chooseBuildPlaceholder": "Select a build",
+      "archiveButton": "Archive",
+      "archivedNotice": "Archived {name}.",
+      "autoSwitchHeading": "Auto-Switch",
+      "autoSwitchLabel": "Automatically switch when another character appears in the game log",
+      "autoSwitchOverlayLabel": "Show a brief in-game overlay notice on automatic switch",
+      "autoSwitchNoteOn": "Switches automatically on another character's first level-up or death. Before that, switch manually from the top bar.",
+      "autoSwitchNoteOff": "Switches only when you pick a character from the top bar. Other characters' level-ups won't be added to your progress.",
+      "archivedHeading": "Archived Characters",
+      "restoreButton": "Restore",
+      "restoredNotice": "Restored {name}.",
+      "deleteRecordsButton": "Delete Records",
+      "deleteConfirm": "Delete all records for {name}? This cannot be undone.",
+      "deletedNotice": "Deleted records for {name}. The folder was moved to the Recycle Bin.",
+      "seenHeading": "Seen in Game Log",
+      "registerButton": "+ Add as My Character",
+      "registeredNotice": "Added {name} as your character.",
+      "hideButton": "Hide",
+      "noSeenNames": "No new character names seen in the log.",
+      "hiddenCount": "{count, plural, one {# hidden name} other {# hidden names}}",
+      "showHiddenButton": "Show Again",
+      "manualNameLabel": "Name",
+      "manualClassLabel": "Class",
+      "manualLevelLabel": "Level",
+      "manualSubmitButton": "Add Manually",
+      "manualAddedNotice": "Added {name}.",
+      "foundHeading": "Auto-Detected Paths on This PC",
+      "foundLabels": {
+        "log": "Game Log",
+        "pobBuilds": "PoB Builds Folder",
+        "buildPlanner": "Build Planner",
+        "builds": "Agent Builds Folder"
+      },
+      "foundYes": "Found",
+      "foundNo": "Not Found",
+      "refindButton": "Re-scan",
+      "browseButton": "Browse…",
+      "pobBuildsHint": "Use \"Choose File\" on each character row"
+    },
+    "pob": {
+      "confirmGroupAria": "Confirm PoB File",
+      "askTitle": "Is this the right PoB file?",
+      "pobClass": "PoB {className}",
+      "savedAgo": "saved {ago}",
+      "similarFiles": "{count, plural, one {# similar file} other {# similar files}}",
+      "changeLink": "Change",
+      "confirmButton": "Yes, Link It",
+      "otherFileButton": "Choose Another",
+      "linkedConfirmed": "Linked this PoB file.",
+      "linkedChosen": "Linked selected file · {name}",
+      "cellActions": {
+        "linked": "Change",
+        "none": "Choose File",
+        "notFound": "Choose Another"
+      }
+    }
+  }
+}

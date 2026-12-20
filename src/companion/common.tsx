@@ -1,3 +1,4 @@
+import { tx } from "../shared/i18n";
 // Pieces several companion tabs share: the selected build's data, the line an action leaves under its button, and
 // pasting the player's own PoB code.
 
@@ -144,8 +145,8 @@ export function StatusLine({ status }: { status: Status | null }) {
 }
 
 export function sentText({ path, copy }: GuideExport): string {
-  const result = copy ? "기존 파일을 보존하고 별도 가이드로 보냈어요." : "게임에 보냈어요.";
-  return `${result} ${path}${BUILD_NEEDS_RESTART ? " · 게임을 다시 시작하면 반영돼요" : ""}`;
+  const result = copy ? tx("common.guideSentCopy") : tx("common.guideSent");
+  return `${result} ${path}${BUILD_NEEDS_RESTART ? " · " + tx("common.guideNeedsRestart") : ""}`;
 }
 
 /**
@@ -166,8 +167,8 @@ export function useCharacterImport(id: string | null, onChanged: () => void) {
     code,
     setCode,
     result,
-    importCode: () => run((id) => api.importCharacterTree(id, code), "캐릭터 트리를 불러왔어요."),
-    clearTree: () => run((id) => api.clearCharacterTree(id), "비교 트리를 초기화했어요. 이후 로그부터 반영해요."),
+    importCode: () => run((id) => api.importCharacterTree(id, code), tx("common.characterTreeImported")),
+    clearTree: () => run((id) => api.clearCharacterTree(id), tx("common.characterTreeCleared")),
   };
 }
 
@@ -180,7 +181,7 @@ export function XmlFileButton({ onText }: { onText: (text: string) => void }) {
   };
   return (
     <label className="file-button">
-      .xml 열기
+      {tx("common.openXml")}
       <input type="file" accept=".xml,.txt" onChange={(e) => void open(e.target)} />
     </label>
   );

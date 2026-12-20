@@ -3,8 +3,9 @@
 //! sync, and the file that keeps them (`gear.json`). Nothing here reads the game: gear comes from a code the
 //! player copied, an XML file they chose, or an item they evaluated.
 
+use crate::Lang;
 use crate::item::{AffixKind, ModLine, ParsedItem, Rarity};
-use crate::mods::{stat_key, BaseDef, ModData};
+use crate::mods::{BaseDef, ModData};
 use crate::orbs::slots_for_item_class;
 use crate::plan::SlotKind;
 use crate::pob::{clean_code, xml_of, PobError};
@@ -14,7 +15,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::io;
 use std::path::Path;
-use std::sync::{LazyLock, OnceLock};
+use std::sync::LazyLock;
 
 /// The resistance cap without anything that raises it.
 pub const RESIST_CAP: i32 = 75;
@@ -50,17 +51,21 @@ impl GearSlot {
     ];
 
     pub fn label_ko(self) -> &'static str {
+        self.label(Lang::Ko)
+    }
+
+    pub fn label(self, lang: Lang) -> &'static str {
         match self {
-            GearSlot::Weapon => "무기",
-            GearSlot::Offhand => "보조",
-            GearSlot::Helmet => "투구",
-            GearSlot::Body => "갑옷",
-            GearSlot::Gloves => "장갑",
-            GearSlot::Boots => "신발",
-            GearSlot::Amulet => "목걸이",
-            GearSlot::RingLeft => "반지 왼쪽",
-            GearSlot::RingRight => "반지 오른쪽",
-            GearSlot::Belt => "허리띠",
+            GearSlot::Weapon => lang.pick("무기", "Weapon"),
+            GearSlot::Offhand => lang.pick("보조", "Off-hand"),
+            GearSlot::Helmet => lang.pick("투구", "Helmet"),
+            GearSlot::Body => lang.pick("갑옷", "Body Armour"),
+            GearSlot::Gloves => lang.pick("장갑", "Gloves"),
+            GearSlot::Boots => lang.pick("신발", "Boots"),
+            GearSlot::Amulet => lang.pick("목걸이", "Amulet"),
+            GearSlot::RingLeft => lang.pick("반지 왼쪽", "Left Ring"),
+            GearSlot::RingRight => lang.pick("반지 오른쪽", "Right Ring"),
+            GearSlot::Belt => lang.pick("허리띠", "Belt"),
         }
     }
 
@@ -162,6 +167,25 @@ fn fnv(text: &str) -> String {
 }
 
 impl GearItem {
+    /// Render old snapshots without rewriting saved history. Unknown lines and
+    /// player-generated rare names are always kept as copied.
+    pub fn localized(&self, lang: Lang) -> Self {
+        let mut result = self.clone();
+        let data = ModData::bundled();
+        if let Some(b) = data.find_base(&self.base, self.rarity) {
+            result.base = lang.pick(&b.ko, &b.en).clone();
+        }
+        if let (Rarity::Unique, Some(name)) = (self.rarity, &self.name) {
+            if let Some(u) = data.uniques.iter().find(|u| u.ko == *name || u.en.eq_ignore_ascii_case(name)) {
+                result.name = Some(lang.pick(&u.ko, &u.en).clone());
+            }
+        }
+        for line in result.implicits.iter_mut().chain(&mut result.added).chain(result.explicits.iter_mut().map(|m| &mut m.text)) {
+            *line = localized_line(line, lang);
+        }
+        result
+    }
+
     /// The same item, however it was read: rarity, base and the sorted modifier lines without roll ranges.
     /// Its saved AI review is found by this.
     pub fn key(&self) -> String {
@@ -170,9 +194,13 @@ impl GearItem {
             lines.sort();
             lines.join("\n")
         };
-        let implicits = sorted(self.implicits.iter().map(|l| plain(l)).collect());
-        let explicits = sorted(self.explicits.iter().map(|m| plain(&m.text)).collect());
-        fnv(&format!("{:?}\n{}\n{}\n{implicits}\n{explicits}", self.rarity, self.base, self.corrupted))
+        // Persist the original Korean key across UI and game-client language changes.
+        let data = ModData::bundled();
+        let base = data.find_base(&self.base, self.rarity).map_or(&self.base, |b| &b.ko);
+        let canonical = |line: &str| localized_line(&plain(line), Lang::Ko);
+        let implicits = sorted(self.implicits.iter().map(|l| canonical(l)).collect());
+        let explicits = sorted(self.explicits.iter().map(|m| canonical(&m.text)).collect());
+        fnv(&format!("{:?}\n{}\n{}\n{implicits}\n{explicits}", self.rarity, base, self.corrupted))
     }
 
     /// The item as the item evaluation reads a copy of it.
@@ -211,11 +239,11 @@ impl GearItem {
         }
         let s: Saved = serde_json::from_value(json.clone()).ok()?;
         let data = ModData::bundled();
-        let base = find_base(data, &s.base, s.rarity);
+        let base = data.find_base(&s.base, s.rarity);
         Some(GearItem {
             rarity: s.rarity,
             name: if matches!(s.rarity, Rarity::Rare | Rarity::Unique) { s.name } else { None },
-            base: base.map_or(s.base, |b| b.ko.clone()),
+            base: base.map_or(s.base, |b| Lang::current().pick(&b.ko, &b.en).clone()),
             item_class: Some(base.map_or(s.item_class, item_class_of)),
             item_level: s.item_level,
             quality: s.quality,
@@ -225,7 +253,7 @@ impl GearItem {
             added: Vec::new(),
             advanced: s.advanced,
             two_handed: base.is_some_and(two_handed),
-        })
+        }.localized(Lang::current()))
     }
 
     /// Implicits, the item's own modifiers, then runes and enchantments.
@@ -253,36 +281,19 @@ fn is_korean(text: &str) -> bool {
     text.chars().any(|c| ('가'..='힣').contains(&c))
 }
 
-/// A base by a name line: the exact name, or for magic and normal items the longest base name inside it.
-fn find_base<'a>(data: &'a ModData, line: &str, rarity: Rarity) -> Option<&'a BaseDef> {
-    let line = line.trim();
-    let name = |b: &'a BaseDef| if is_korean(line) { b.ko.as_str() } else { b.en.as_str() };
-    let exact = data.bases.iter().find(|b| name(b) == line);
-    if exact.is_some() || !matches!(rarity, Rarity::Magic | Rarity::Normal) {
-        return exact;
+/// Render known stat templates in the UI language. Preserve unknown and custom lines.
+pub(crate) fn localized_line(line: &str, lang: Lang) -> String {
+    if line.contains('\n') {
+        return line.lines().map(|part| localized_line(part, lang)).collect::<Vec<_>>().join("\n");
     }
-    data.bases.iter().filter(|b| line.contains(name(b))).max_by_key(|b| name(b).chars().count())
-}
-
-/// The English stat texts of the modifier data, keyed like the Korean ones.
-fn english_stats() -> &'static HashMap<String, usize> {
-    static INDEX: OnceLock<HashMap<String, usize>> = OnceLock::new();
-    INDEX.get_or_init(|| {
-        let mut by = HashMap::new();
-        for (i, s) in ModData::bundled().stats.iter().enumerate() {
-            by.entry(stat_key(&s.en)).or_insert(i);
-        }
-        by
-    })
-}
-
-/// An English modifier line in the Korean game's words, when the data knows the line; otherwise as written.
-fn korean_line(line: &str) -> String {
-    if is_korean(line) {
-        return line.to_string();
+    if is_korean(line) == (lang == Lang::Ko) {
+        return line.to_owned();
     }
-    let Some(&i) = english_stats().get(&stat_key(line)) else { return line.to_string() };
-    let template = &ModData::bundled().stats[i].ko[0];
+    let data = ModData::bundled();
+    let Some(stat) = data.stats_for(line).first().and_then(|&hash| data.stat(hash)) else {
+        return line.to_owned();
+    };
+    let template = lang.pick(stat.ko.first().unwrap_or(&stat.en), &stat.en);
     let rolls = ROLL_RANGE.replace_all(line, "");
     let numbers: Vec<&str> = NUMBER.find_iter(&rolls).map(|m| m.as_str()).collect();
     if template.matches('#').count() != numbers.len() {
@@ -386,7 +397,7 @@ fn parse_pob_item(text: &str) -> Option<(GearItem, String)> {
         if rest.is_empty() || other_variant {
             continue;
         }
-        let text = korean_line(rest);
+        let text = localized_line(rest, Lang::current());
         if marks.iter().any(|m| *m == "rune" || *m == "enchant") {
             added.push(text);
         } else if implicit || marks.contains(&"implicit") {
@@ -397,16 +408,16 @@ fn parse_pob_item(text: &str) -> Option<(GearItem, String)> {
     }
 
     let data = ModData::bundled();
-    let base = find_base(data, base_line, rarity);
+    let base = data.find_base(base_line, rarity);
     let name = match (rarity, title) {
-        (Rarity::Unique, Some(t)) => Some(data.unique_by_en(t).map_or(t.to_string(), |u| u.ko.clone())),
+        (Rarity::Unique, Some(t)) => Some(data.unique_by_en(t).map_or(t.to_string(), |u| Lang::current().pick(&u.ko, &u.en).clone())),
         (_, Some(t)) => Some(t.to_string()),
         _ => None,
     };
     let item = GearItem {
         rarity,
         name,
-        base: base.map_or(base_line.to_string(), |b| b.ko.clone()),
+        base: base.map_or(base_line.to_string(), |b| Lang::current().pick(&b.ko, &b.en).clone()),
         item_class: base.map(item_class_of),
         item_level,
         quality,
@@ -459,11 +470,15 @@ impl Element {
     pub const ALL: [Element; 4] = [Element::Fire, Element::Cold, Element::Lightning, Element::Chaos];
 
     pub fn label_ko(self) -> &'static str {
+        self.label(Lang::Ko)
+    }
+
+    pub fn label(self, lang: Lang) -> &'static str {
         match self {
-            Element::Fire => "화염",
-            Element::Cold => "냉기",
-            Element::Lightning => "번개",
-            Element::Chaos => "카오스",
+            Element::Fire => lang.pick("화염", "Fire"),
+            Element::Cold => lang.pick("냉기", "Cold"),
+            Element::Lightning => lang.pick("번개", "Lightning"),
+            Element::Chaos => lang.pick("카오스", "Chaos"),
         }
     }
 
@@ -562,7 +577,7 @@ fn pob_resists(doc: &roxmltree::Document) -> Option<Resists> {
     Some(Resists { source: ResistSource::Pob, fire: read(Element::Fire), cold: read(Element::Cold), lightning: read(Element::Lightning), chaos: read(Element::Chaos) })
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum GearError {
     /// What was read is not a PoB code or XML.
     NotCode,
@@ -576,6 +591,7 @@ pub enum GearError {
     Missing,
     /// "지금 동기화" with the file method but no file chosen.
     NoFile,
+    Save(String),
 }
 
 impl fmt::Display for GearError {
@@ -594,15 +610,16 @@ impl GearError {
     pub fn title_ko(&self, source: SyncSource) -> String {
         let file = source == SyncSource::File;
         match self {
-            GearError::NotCode if file => "이 파일은 PoB 빌드 파일이 아니에요".into(),
-            GearError::NotCode => "클립보드에 빌드 코드가 없어요".into(),
-            GearError::Broken(_) if file => "XML 파일을 읽지 못했어요".into(),
-            GearError::Broken(_) => "빌드 코드를 읽지 못했어요".into(),
-            GearError::NoItems if file => "XML 파일에 장비가 없어요".into(),
-            GearError::NoItems => "빌드 코드에 장비가 없어요".into(),
-            GearError::File(_) => "XML 파일을 읽지 못했어요".into(),
-            GearError::Missing => "파일을 못 찾았어요".into(),
-            GearError::NoFile => "지켜볼 XML 파일을 아직 고르지 않았어요".into(),
+            GearError::NotCode if file => tr!("이 파일은 PoB 빌드 파일이 아니에요", "This file is not a PoB build file").into(),
+            GearError::NotCode => tr!("클립보드에 빌드 코드가 없어요", "No build code found on clipboard").into(),
+            GearError::Broken(_) if file => tr!("XML 파일을 읽지 못했어요", "Could not read the XML file").into(),
+            GearError::Broken(_) => tr!("빌드 코드를 읽지 못했어요", "Could not decode the build code").into(),
+            GearError::NoItems if file => tr!("XML 파일에 장비가 없어요", "No equipped items found in the XML file").into(),
+            GearError::NoItems => tr!("빌드 코드에 장비가 없어요", "No equipped items found in the build code").into(),
+            GearError::File(_) => tr!("XML 파일을 읽지 못했어요", "Could not read the XML file").into(),
+            GearError::Save(_) => tr!("내 장비를 저장하지 못했어요", "Could not save My Gear").into(),
+            GearError::NoFile => tr!("지켜볼 XML 파일을 아직 고르지 않았어요", "No XML file selected to watch yet").into(),
+            GearError::Missing => tr!("파일을 못 찾았어요", "File not found").into(),
         }
     }
 
@@ -610,17 +627,18 @@ impl GearError {
     pub fn hint_ko(&self, source: SyncSource) -> String {
         let file = source == SyncSource::File;
         let what = match self {
-            GearError::NotCode if file => "Path of Building에서 저장한 .xml 파일을 골라 주세요".to_string(),
-            GearError::NotCode => "pob.co.kr에서 '코드 복사'를 누른 뒤 다시 해 주세요".to_string(),
-            GearError::Broken(_) if file => "Path of Building에서 다시 저장해 보세요".to_string(),
-            GearError::Broken(e) => format!("코드가 잘렸을 수 있어요. 다시 복사해 주세요 ({e})"),
-            GearError::NoItems if file => "Path of Building에서 캐릭터를 불러온 뒤 저장해 주세요".to_string(),
-            GearError::NoItems => "pob.co.kr에서 내 캐릭터를 불러온 뒤 코드를 복사해 주세요".to_string(),
+            GearError::NotCode if file => tr!("Path of Building에서 저장한 .xml 파일을 골라 주세요", "Choose a .xml file saved from Path of Building").to_string(),
+            GearError::NotCode => tr!("pob.co.kr에서 '코드 복사'를 누른 뒤 다시 해 주세요", "Copy your character build code from Path of Building 2 or Solved Exile, then try again").to_string(),
+            GearError::Broken(_) if file => tr!("Path of Building에서 다시 저장해 보세요", "Try saving the build again in Path of Building").to_string(),
+            GearError::Broken(e) => tr_format!("코드가 잘렸을 수 있어요. 다시 복사해 주세요 ({e})", "The code may be truncated. Please copy it again ({e})"),
+            GearError::NoItems if file => tr!("Path of Building에서 캐릭터를 불러온 뒤 저장해 주세요", "Import your character in Path of Building, then save the file").to_string(),
+            GearError::NoItems => tr!("pob.co.kr에서 내 캐릭터를 불러온 뒤 코드를 복사해 주세요", "Import your character first before copying the build code").to_string(),
             GearError::File(e) => e.clone(),
-            GearError::Missing => "PoB에서 이름을 바꾸거나 옮겼다면 다른 파일을 골라 주세요".to_string(),
-            GearError::NoFile => return "설정 › 장비 동기화에서 파일을 골라 주세요".into(),
+            GearError::Save(e) => return e.clone(),
+            GearError::NoFile => return tr!("설정 › 장비 동기화에서 파일을 골라 주세요", "Select a file under Settings › Gear Sync").into(),
+            GearError::Missing => tr!("PoB에서 이름을 바꾸거나 옮겼다면 다른 파일을 골라 주세요", "If you renamed or moved it in Path of Building, please choose another file").to_string(),
         };
-        format!("{what} · {KEPT}")
+        format!("{what} · {}", tr!(KEPT, "Your previous gear list was kept intact"))
     }
 }
 
@@ -801,11 +819,33 @@ pub struct GearStore {
     /// The slots the latest sync with changes changed, with what was there before (`None`: it was empty).
     pub before: BTreeMap<GearSlot, Option<GearItem>>,
     pub last: Option<SyncResult>,
+    /// Stored separately so older gear.json files and the frontend wire format stay valid.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_error: Option<GearError>,
 }
 
 const STORE_FILE: &str = "gear.json";
 
 impl GearStore {
+    pub fn last_result(&self) -> Option<SyncResult> {
+        let mut last = self.last.clone()?;
+        if let (SyncOutcome::Failed { .. }, Some(error)) = (&last.outcome, &self.last_error) {
+            last.outcome = SyncOutcome::Failed {
+                reason_ko: error.title_ko(last.source),
+                hint_ko: error.hint_ko(last.source),
+            };
+        }
+        Some(last)
+    }
+
+    pub fn localized(&self, lang: Lang) -> Self {
+        let mut copy = self.clone();
+        for item in copy.current.iter_mut().flat_map(|s| s.items.values_mut()).chain(copy.before.values_mut().flatten()) {
+            *item = item.localized(lang);
+        }
+        copy
+    }
+
     /// A missing or unreadable file gives an empty store.
     pub fn load(dir: &Path) -> GearStore {
         std::fs::read_to_string(dir.join(STORE_FILE)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
@@ -850,6 +890,7 @@ impl GearStore {
             }
         };
         self.current = Some(next);
+        self.last_error = None;
         self.last = Some(SyncResult { at: now, source, outcome: outcome.clone() });
         outcome
     }
@@ -873,6 +914,7 @@ impl GearStore {
             current.items.insert(slot, item);
             SyncOutcome::Changed { slots: vec![slot] }
         };
+        self.last_error = None;
         self.last = Some(SyncResult { at: now, source: SyncSource::Item, outcome: outcome.clone() });
         outcome
     }
@@ -880,6 +922,7 @@ impl GearStore {
     /// A failed sync: said on the sync bar, the gear stays as it was.
     pub fn fail(&mut self, error: &GearError, source: SyncSource, now: i64) {
         let outcome = SyncOutcome::Failed { reason_ko: error.title_ko(source), hint_ko: error.hint_ko(source) };
+        self.last_error = Some(error.clone());
         self.last = Some(SyncResult { at: now, source, outcome });
     }
 }

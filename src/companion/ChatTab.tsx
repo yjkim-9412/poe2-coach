@@ -1,3 +1,4 @@
+import { tx, examples } from "../shared/i18n";
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { api, errorText } from "../shared/api";
 import { AiLogo } from "../shared/AiLogo";
@@ -13,9 +14,8 @@ type Turn =
   | { role: "coach"; text: string; sources: Source[]; model: string; provider: Provider; note: string | null }
   | { role: "error"; text: string; skips: Skip[]; retryWith: Provider | null; question: string }
   /** A line only the screen shows, such as "이제부터 Codex가 답해요". */
-  | { role: "note"; text: string };
-
-const EXAMPLES = ["2막 보스 패턴 알려 주세요", "카오스 오브 써도 될까요?", "현재 레벨에서 뭘 준비해야 할까요?"];
+  | { role: "note"; text: string }
+  | { role: "characterSwitch" };
 
 function restoredTurns(exchanges: ChatExchange[]): Turn[] {
   return exchanges.flatMap<Turn>(({ question, ...answer }) => [
@@ -29,7 +29,7 @@ function Sources({ sources }: { sources: Source[] }) {
   if (sources.length === 0) return null;
   return (
     <div className="sources">
-      <span>출처</span>
+      <span>{tx("chat.sources")}</span>
       {sources.map((s) => (
         <button key={s.url} type="button" className="link" title={s.url}
           onClick={() => api.openLink(s.url).then(() => setProblem(null), (e) => setProblem(errorText(e)))}>
@@ -44,7 +44,7 @@ function Sources({ sources }: { sources: Source[] }) {
 /** The chosen AI's state under the picker, so a signed-out pick shows before a question is sent. */
 function ChosenLine({ ai, accounts }: { ai: ChatAi | null; accounts: AccountView[] }) {
   if (ai === null) return null;
-  if (ai === "auto") return <p className="chat-ai-line small muted">자동: 쓸 수 있는 AI에게 Claude → Codex → agy 순서로 물어요.</p>;
+  if (ai === "auto") return <p className="chat-ai-line small muted">{tx("chat.autoLine")}</p>;
   const a = accounts.find((x) => x.provider === ai);
   if (!a) return null;
   const state = accountState(a);
@@ -101,7 +101,7 @@ export function ChatTab({ active }: { active: boolean }) {
       const restored = restoredTurns(view.exchanges);
       if (switched.current) {
         switched.current = false;
-        restored.push({ role: "note", text: "캐릭터가 바뀌어서 이 캐릭터와의 대화로 넘어왔어요." });
+        restored.push({ role: "characterSwitch" });
       }
       setTurns(restored);
     }, (e) => { if (!cancelled) setProblem(errorText(e)); });
@@ -131,7 +131,7 @@ export function ChatTab({ active }: { active: boolean }) {
     setAi(next);
     setTurns((t) => [
       ...t,
-      { role: "note", text: next === "auto" ? "이제부터 자동으로 골라요" : `이제부터 ${shortName(next)}가 답해요` },
+      { role: "note", text: next === "auto" ? tx("chat.switchedAuto") : tx("chat.switchedProvider", { provider: shortName(next) }) },
     ]);
     api.setChatAi(next).catch((e) => setTurns((t) => [...t, { role: "note", text: errorText(e) }]));
   };
@@ -182,14 +182,14 @@ export function ChatTab({ active }: { active: boolean }) {
   return (
     <section className="section chat">
       <div className="chat-head">
-        <h2>코치에게 묻기</h2>
+        <h2>{tx("chat.heading")}</h2>
         <div className="row">
-          <div className="ai-picker" role="radiogroup" aria-label="답할 AI">
-            <label className="ai-chip" title="쓸 수 있는 AI를 Claude → Codex → agy 순서로 물어요">
+          <div className="ai-picker" role="radiogroup" aria-label={tx("chat.aiPickerAria")}>
+            <label className="ai-chip" title={tx("chat.autoTooltip")}>
               <input type="radio" name="chat-ai" checked={ai === "auto"} disabled={ai === null || locked}
                 onChange={() => choose("auto")} />
               <CompassIcon size={15} color="var(--accent)" />
-              자동
+              {tx("chat.auto")}
             </label>
             {accounts.map((a) => {
               const state = accountState(a);
@@ -215,18 +215,18 @@ export function ChatTab({ active }: { active: boolean }) {
       {problem && (
         <div role="alert" className="message error">
           {problem}
-          {!index && <button type="button" onClick={() => setReload((n) => n + 1)}>다시 불러오기</button>}
+          {!index && <button type="button" onClick={() => setReload((n) => n + 1)}>{tx("chat.reload")}</button>}
         </div>
       )}
       <p className="muted small">
-        {index && !index.warning && "답변이 완료되면 이 PC에 자동 저장해요. "}
-        현재 대화와 선택한 빌드, 레벨·지역, 오늘의 진행 기록, 최근 아이템 평가를 참고해요. AI에 POE2 자료 사이트에서만 검색하도록 요청해요.
+        {index && !index.warning && tx("chat.autoSavePrefix")}
+        {tx("chat.contextNote")}
       </p>
       <div key={index?.active ?? "new"} className="chat-log" ref={log} aria-live="polite">
-        {!index && !problem && <p className="muted">대화 기록을 불러오는 중…</p>}
+        {!index && !problem && <p className="muted">{tx("chat.loadingHistory")}</p>}
         {index && turns.length === 0 && !pending && (
           <div className="examples">
-            {EXAMPLES.map((e) => (
+            {examples().map((e) => (
               <button key={e} type="button" disabled={locked} onClick={() => send(e)}>
                 {e}
               </button>
@@ -242,7 +242,7 @@ export function ChatTab({ active }: { active: boolean }) {
                   <Sources sources={t.sources} />
                   <p className="model small muted">
                     <AiLogo provider={t.provider} size={12} />
-                    모델: {t.model}
+                    {tx("chat.modelLabel", { model: t.model })}
                   </p>
                   {t.note && <p className="model small muted">{t.note}</p>}
                 </div>
@@ -257,15 +257,16 @@ export function ChatTab({ active }: { active: boolean }) {
                   {t.retryWith && (
                     <button type="button" className="retry" disabled={locked} onClick={() => send(t.question, t.retryWith)}>
                       <AiLogo provider={t.retryWith} size={14} />
-                      {shortName(t.retryWith)}로 다시 묻기
+                      {tx("chat.retryWith", { provider: shortName(t.retryWith) })}
                     </button>
                   )}
                 </div>
               );
+            case "characterSwitch":
             case "note":
               return (
                 <p key={i} className="chat-note small muted">
-                  {t.text}
+                  {t.role === "characterSwitch" ? tx("chat.characterSwitchedNote") : t.text}
                 </p>
               );
             case "user":
@@ -278,18 +279,18 @@ export function ChatTab({ active }: { active: boolean }) {
         })}
         {pending && (
           <div className="bubble coach">
-            <p className={live ? undefined : "muted"}>{live || "답변을 작성하는 중…"}</p>
+            <p className={live ? undefined : "muted"}>{live || tx("chat.thinking")}</p>
           </div>
         )}
       </div>
       <form className="chat-input" onSubmit={submit}>
         <label htmlFor="question" className="visually-hidden">
-          질문
+          {tx("chat.inputLabel")}
         </label>
-        <textarea id="question" rows={2} disabled={changing || confirming || !index} value={draft} placeholder="무엇이든 물어보세요. Enter로 보내고 Shift+Enter로 줄을 바꿔요."
+        <textarea id="question" rows={2} disabled={changing || confirming || !index} value={draft} placeholder={tx("chat.inputPlaceholder")}
           onChange={(e) => setDraft(e.target.value)} onKeyDown={onKey} />
         <button type="submit" className="primary" disabled={locked || !draft.trim()}>
-          보내기
+          {tx("chat.send")}
         </button>
       </form>
     </section>

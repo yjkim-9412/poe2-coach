@@ -1,3 +1,4 @@
+import { tx } from "../../shared/i18n";
 import {
   aiHeadline, aiWhy, lookForText, RARITY_COLOR, reviewFoot, roomText, verdictTone, type GearReview, type SlotView,
 } from "../../shared/gear";
@@ -33,23 +34,23 @@ function Review({
       <>
         <p className="gr-asking">
           <span className="gr-dot busy" aria-hidden="true" />
-          AI가 이 장비를 보는 중이에요…
+          {tx("gear.sidePanel.asking")}
         </p>
-        <p className="gr-note">보내는 것: 아이템 옵션, 빌드가 원하는 옵션, 지금 저항 값. 캐릭터 이름은 보내지 않아요.</p>
+        <p className="gr-note">{tx("gear.sidePanel.askingPrivacy")}</p>
       </>
     );
   }
   if (review.state === "none") {
     return (
       <>
-        <p className="gr-soft">위 판단은 앱이 바로 낸 거예요. 왜 그런지, 무엇으로 바꿀지 AI에게 자세히 물어볼 수 있어요.</p>
+        <p className="gr-soft">{tx("gear.sidePanel.noneIntro")}</p>
         {error && (
           <p className="message error" role="alert">
             {error}
           </p>
         )}
         <button type="button" className="gr-ask" onClick={() => onAsk(false)}>
-          {error ? "다시 묻기" : "이 장비 AI 리뷰 받기"}
+          {error ? tx("gear.sidePanel.retryButton") : tx("gear.sidePanel.askButton")}
         </button>
         <p className="gr-note">{reviewFoot(review)}</p>
       </>
@@ -60,16 +61,16 @@ function Review({
     <>
       <p className={`gr-ai-head ${v.verdict === "fit" ? "good" : v.verdict === "poor" ? "bad" : "plain"}`}>
         {aiHeadline(v.verdict)}
-        {review.state === "stale" && <span className="gr-badge warn">예전 기준</span>}
+        {review.state === "stale" && <span className="gr-badge warn">{tx("gear.sidePanel.staleBadge")}</span>}
       </p>
       <p className="gr-soft">{aiWhy(v)}</p>
       <p className="gr-look">
-        바꿀 때 찾을 옵션: <span>{lookFor}</span>
+        {tx("gear.sidePanel.lookFor")} <span>{lookFor}</span>
       </p>
       <p className="gr-note">{reviewFoot(review)}</p>
       {review.state === "stale" && (
         <button type="button" className="gr-ask" onClick={() => onAsk(true)}>
-          빌드가 바뀌었으면 다시 묻기
+          {tx("gear.sidePanel.askStaleAgain")}
         </button>
       )}
     </>
@@ -93,7 +94,7 @@ export function SidePanel({
   const color = slot.item ? RARITY_COLOR[slot.item.rarity] : undefined;
   const icons = useIcons();
   return (
-    <aside className="panel gr-side" aria-label="고른 장비와 개별 리뷰">
+    <aside className="panel gr-side" aria-label={tx("gear.sidePanel.ariaLabel")}>
       <div className="gr-side-head">
         <SlotIcon slot={slot} icons={icons} />
         <div className="gr-min">
@@ -109,9 +110,9 @@ export function SidePanel({
       </div>
       {slot.room && (
         <p className="gr-note">
-          접두
+          {tx("gear.sidePanel.prefix")}
           <Pips used={slot.room.prefixUsed} max={slot.room.prefixMax} />
-          {roomText(slot.room.prefixUsed, slot.room.prefixMax)} · 접미
+          {roomText(slot.room.prefixUsed, slot.room.prefixMax)} · <span>{tx("gear.sidePanel.suffix")}</span>
           <Pips used={slot.room.suffixUsed} max={slot.room.suffixMax} />
           {roomText(slot.room.suffixUsed, slot.room.suffixMax)}
         </p>
@@ -121,10 +122,10 @@ export function SidePanel({
           <thead>
             <tr>
               <th scope="col" style={{ width: "60%" }}>
-                옵션
+                {tx("gear.sidePanel.colMod")}
               </th>
-              <th scope="col">자리</th>
-              <th scope="col">등급</th>
+              <th scope="col">{tx("gear.sidePanel.colSide")}</th>
+              <th scope="col">{tx("gear.sidePanel.colTier")}</th>
             </tr>
           </thead>
           <tbody>
@@ -139,10 +140,10 @@ export function SidePanel({
         </table>
       )}
       <p className="gr-reason">{slot.reasonKo}</p>
-      {slot.previousKo && <p className="gr-prev">동기화 전에 끼던 것 — {slot.previousKo}</p>}
+      {slot.previousKo && <p className="gr-prev">{tx("gear.sidePanel.previous", { text: slot.previousKo })}</p>}
       {slot.canReview && (
-        <section className="gr-review" aria-label="AI 개별 리뷰">
-          <h2>AI 개별 리뷰</h2>
+        <section className="gr-review" aria-label={tx("gear.sidePanel.reviewAria")}>
+          <h2>{tx("gear.sidePanel.reviewHeading")}</h2>
           <Review review={review} lookFor={lookForText(slot)} asking={asking} error={error} onAsk={onAsk} />
         </section>
       )}

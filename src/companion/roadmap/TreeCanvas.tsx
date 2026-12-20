@@ -1,3 +1,4 @@
+import { tx } from "../../shared/i18n";
 // Draws the main passive tree on a canvas: the whole tree dim, then the recommended tree in blue and the
 // player's tree in gold (off-plan nodes red), split by the compare slider.
 
@@ -38,7 +39,7 @@ function loadSheets(): Promise<Sheets> {
     new Promise<HTMLImageElement>((resolve, reject) => {
       const img = new Image();
       img.onload = () => resolve(img);
-      img.onerror = () => reject(new Error(`트리 이미지(${name})를 불러오지 못했어요.`));
+      img.onerror = () => reject(new Error(tx("roadmap.tree.imageLoadError", { name })));
       img.src = sheetUrl(name);
     });
   sheets ??= Promise.all([one("skills"), one("skillsDisabled"), one("frame")]).then(([skills, skillsDisabled, frame]) => ({

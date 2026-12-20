@@ -59,7 +59,7 @@
 - Windows 11. 카카오 POE2 설치 경로 `C:\Kakaogames\Path of Exile2`.
   - 로그: `logs\KakaoClient.txt` (해외판의 `Client.txt`가 아님).
   - 실행 파일: `PathOfExile_KG.exe`, `PathOfExile_x64_KG.exe`.
-- 문서 폴더가 `%USERPROFILE%\문서`처럼 한글 이름이다. 경로를 하드코딩하지 말고 Windows Known Folder(Documents)로 찾는다.
+- 문서 폴더가 `C:\Users\<user>\문서`처럼 한글 이름일 수 있다. 경로를 하드코딩하지 말고 Windows Known Folder(Documents)로 찾는다.
   - BuildPlanner 위치: `<문서>\My Games\Path of Exile 2\BuildPlanner` (2026-12-19에 테스트 파일을 넣으며 폴더를 만들어 둠).
 - 오버레이가 보이려면 게임을 "창 모드 전체 화면(테두리 없음)"으로 해야 한다.
 - 개발 도구: Rust stable(2026-12-19 업데이트), Visual Studio Build Tools 2022, WebView2 런타임 설치됨. Node 24 설치됨.

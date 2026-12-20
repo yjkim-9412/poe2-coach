@@ -139,9 +139,9 @@ impl History {
             })
             .collect();
         let warning = if self.read_only {
-            Some("저장된 대화 파일을 읽을 수 없어 원본을 보존했어요. 이번 대화는 앱을 종료하면 사라져요.")
+            Some(tr!("저장된 대화 파일을 읽을 수 없어 원본을 보존했어요. 이번 대화는 앱을 종료하면 사라져요.", "Could not read the saved chat file, so the original file was preserved. This chat will not persist after closing the app."))
         } else if self.unsaved {
-            Some("대화가 이 PC에 저장되지 않았어요. 다음 답변을 받거나 대화를 전환할 때 다시 저장해요.")
+            Some(tr!("대화가 이 PC에 저장되지 않았어요. 다음 답변을 받거나 대화를 전환할 때 다시 저장해요.", "This chat was not saved to your PC. Saving will retry on the next reply or when switching chats."))
         } else {
             None
         };
@@ -195,26 +195,26 @@ impl History {
 
     pub fn select(&mut self, id: Option<u32>) -> Result<ChatView, String> {
         if id.is_some_and(|id| !self.archive.sessions.iter().any(|s| s.id == id)) {
-            return Err("선택한 대화를 찾을 수 없어요.".into());
+            return Err(tr!("선택한 대화를 찾을 수 없어요.", "Could not find the selected chat.").into());
         }
         let previous = self.archive.active;
         self.archive.active = id;
         if !self.read_only && self.save().is_err() {
             self.archive.active = previous;
-            return Err(SAVE_ERROR.into());
+            return Err(tr!(SAVE_ERROR, "Could not save chat history. Check available disk space and folder permissions.").into());
         }
         self.unsaved = false;
         Ok(self.view())
     }
 
     pub fn delete(&mut self, id: u32) -> Result<ChatView, String> {
-        let i = self.archive.current().filter(|_| self.archive.active == Some(id)).ok_or("삭제할 대화를 다시 선택해 주세요.")?;
+        let i = self.archive.current().filter(|_| self.archive.active == Some(id)).ok_or(tr!("삭제할 대화를 다시 선택해 주세요.", "Please re-select the chat to delete."))?;
         let removed = self.archive.sessions.remove(i);
         self.archive.active = None;
         if !self.read_only && self.save().is_err() {
             self.archive.sessions.insert(i, removed);
             self.archive.active = Some(id);
-            return Err(SAVE_ERROR.into());
+            return Err(tr!(SAVE_ERROR, "Could not save chat history. Check available disk space and folder permissions.").into());
         }
         self.unsaved = false;
         Ok(self.view())

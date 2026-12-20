@@ -12,7 +12,7 @@ const MAX_COLUMN_H: f64 = 960.0;
 /// Gap between the column and the game window's edge, in logical pixels.
 const MARGIN: f64 = 16.0;
 
-/// `overlay-notice` (spec 6.3): four seconds over the game, nothing to press. Not a card: it goes into no history
+/// `character-switch-notice` (spec 6.3): four seconds over the game, nothing to press. Not a card: it goes into no history
 /// and no AI request. The character name is shown on this computer only (spec 6.9).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,17 +25,18 @@ pub struct OverlayNotice {
 /// key as the settings have it.
 pub fn switch_notice(name: &str, build: Option<&str>, key: &str) -> OverlayNotice {
     let body_ko = match build {
-        Some(build) => format!("{key} 평가는 이 캐릭터의 빌드({build})로 해요"),
-        None => format!("{key} 평가는 이 캐릭터의 빌드로 해요 · 아직 고른 빌드가 없어요"),
+        Some(build) => tr_format!("{key} 평가는 이 캐릭터의 빌드({build})로 해요", "{key} evaluations will use this character's build ({build})"),
+        None => tr_format!("{key} 평가는 이 캐릭터의 빌드로 해요 · 아직 고른 빌드가 없어요", "{key} evaluations will use this character's build · No build selected yet"),
     };
-    OverlayNotice { title_ko: format!("캐릭터: {name}"), body_ko }
+    OverlayNotice { title_ko: tr_format!("캐릭터: {name}", "Character: {name}"), body_ko }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Corner {
-    #[default]
     TopRight,
+    /// Below the minimap and clear of the globes: the default since key layout 2.
+    #[default]
     MiddleRight,
     TopLeft,
 }
@@ -98,6 +99,17 @@ mod tests {
     #[test]
     fn corner_names_in_settings() {
         assert_eq!(serde_json::to_string(&Corner::MiddleRight).unwrap(), "\"middle_right\"");
+    }
+
+    #[test]
+    fn switch_notices_use_the_active_language_and_evaluation_key() {
+        coach_core::Lang::En.with(|| {
+            let notice = switch_notice("Ash", Some("Spark"), "F6");
+            assert_eq!(notice.title_ko, "Character: Ash");
+            assert_eq!(notice.body_ko, "F6 evaluations will use this character's build (Spark)");
+            assert_eq!(switch_notice("Ash", None, "F6").body_ko,
+                "F6 evaluations will use this character's build · No build selected yet");
+        });
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import { tx } from "../shared/i18n";
 // 패시브 로드맵: the selected build's passive tree, target nodes as achievements, gems by level, and the steps
 // from build file to in-game cards. Everything here is worked out from the plan, the marks and GGG's tree export.
 
@@ -10,17 +11,17 @@ import { PassiveStatus } from "./PassiveStatus";
 import { Achievements } from "./roadmap/Achievements";
 import { GemsView } from "./roadmap/GemsView";
 import { Pipeline, type SendResult } from "./roadmap/Pipeline";
-import { POINTS_NOTE } from "./roadmap/shared";
+import { pointsNote } from "./roadmap/shared";
 import { TreeView, type Focus } from "./roadmap/TreeView";
 import "./roadmap/roadmap.css";
 
-const VIEWS = [
-  ["tree", "트리"],
-  ["ach", "도전과제"],
-  ["gems", "스킬 젬"],
-  ["pipe", "진행 순서"],
+const viewOptions = () => [
+  ["tree", tx("roadmap.views.tree")],
+  ["ach", tx("roadmap.views.ach")],
+  ["gems", tx("roadmap.views.gems")],
+  ["pipe", tx("roadmap.views.pipe")],
 ] as const;
-type View = (typeof VIEWS)[number][0];
+type View = (ReturnType<typeof viewOptions>)[number][0];
 
 export function RoadmapTab({ progress, onOpenBuilds }: { progress: ProgressView | null; onOpenBuilds: () => void }) {
   const level = progress?.level ?? 0;
@@ -53,20 +54,20 @@ export function RoadmapTab({ progress, onOpenBuilds }: { progress: ProgressView 
     }
   };
 
-  if (!loaded) return <p className="muted">불러오는 중…</p>;
+  if (!loaded) return <p className="muted">{tx("app.loading")}</p>;
   if (!plan) {
     return (
       <div className="panel">
-        <p className="head">빌드를 먼저 골라 주세요</p>
-        <p className="line">패시브 로드맵은 고른 빌드의 목표 노드와 젬 계획으로 만들어요.</p>
+        <p className="head">{tx("roadmap.noBuildTitle")}</p>
+        <p className="line">{tx("roadmap.noBuildBody")}</p>
         <button type="button" onClick={onOpenBuilds}>
-          빌드 가이드로 가기
+          {tx("roadmap.goToBuilds")}
         </button>
       </div>
     );
   }
   if (treeError) return <p className="message error">{treeError}</p>;
-  if (!tree || !model) return <p className="muted">패시브 트리를 그리는 중…</p>;
+  if (!tree || !model) return <p className="muted">{tx("roadmap.drawingTree")}</p>;
 
   const entry = builds.find((b) => b.file === selected) ?? null;
   const buildKey = entry?.file ?? plan.plan.name;
@@ -76,38 +77,38 @@ export function RoadmapTab({ progress, onOpenBuilds }: { progress: ProgressView 
       <div className="rm-head">
         <div className="grow">
           <p className="kicker">
-            목표 빌드 · {plan.plan.name} · 기준 패치 {plan.plan.patch}
+            {tx("roadmap.kicker", { name: plan.plan.name, patch: plan.plan.patch })}
           </p>
-          <h1 className="page-title">패시브 로드맵</h1>
+          <h1 className="page-title">{tx("roadmap.title")}</h1>
         </div>
-        <div className="rm-points-box" aria-label="찍은 포인트" title={model.hasTree ? POINTS_NOTE : undefined}>
+        <div className="rm-points-box" aria-label={tx("roadmap.pointsBoxAria")} title={model.hasTree ? pointsNote() : undefined}>
           {model.hasTree ? (
             <>
-              <span className="small muted">{marks.passive?.imported === false ? "확인된 포인트" : "찍은 포인트"}</span>
+              <span className="small muted">{marks.passive?.imported === false ? tx("roadmap.confirmedPoints") : tx("roadmap.allocatedPoints")}</span>
               <strong>{model.points}</strong>
               <span className="muted">
-                / 추천 {model.planPoints}
-                {model.estimated && " (추정)"}
+                {tx("roadmap.recommendedPoints", { points: model.planPoints })}
+                {model.estimated && tx("roadmap.estimatedSuffix")}
               </span>
-              {model.off.length > 0 && <span className="tone-off small">· 계획 밖 {model.off.length}</span>}
+              {model.off.length > 0 && <span className="tone-off small">· <span>{tx("roadmap.offPlanCount", { count: model.off.length })}</span></span>}
             </>
           ) : (
             <>
-              <span className="small muted">목표 노드</span>
+              <span className="small muted">{tx("roadmap.targetNodesLabel")}</span>
               <strong>{model.targetsDone}</strong>
               <span className="muted">/ {model.targets.length}</span>
             </>
           )}
         </div>
         <button type="button" className="primary" onClick={() => void send()}>
-          게임에 가이드 보내기
+          {tx("build.sendToGame")}
         </button>
       </div>
       <PassiveStatus marks={marks} />
       {view !== "pipe" && <StatusLine status={sent} />}
 
-      <nav className="rm-tabs" aria-label="패시브 로드맵 보기">
-        {VIEWS.map(([k, label]) => (
+      <nav className="rm-tabs" aria-label={tx("roadmap.viewsAriaLabel")}>
+        {viewOptions().map(([k, label]) => (
           <button key={k} type="button" aria-current={view === k ? "page" : undefined} onClick={() => setView(k)}>
             {label}
           </button>

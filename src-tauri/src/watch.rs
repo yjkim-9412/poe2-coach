@@ -1,5 +1,6 @@
 //! Following the agent folder's `builds` and the game's log, and delivering the cards log events raise.
 
+use coach_core::Lang;
 use crate::account_check;
 use crate::commands::{emit_progress, AppState};
 use crate::paths;
@@ -11,7 +12,9 @@ use crate::ai;
 use coach_core::judge::NO_SHORT_ORB;
 use crate::switch::{self, Startup, SwitchWhy};
 use coach_core::progress::{nearest_stage, ActKey, AiPart, Card, ItemCard};
-use coach_core::prompts::{death_advice_request, Fit, SwapChoice, NO_ORB};
+use coach_core::prompts::{death_advice_request, Fit, SwapChoice};
+#[cfg(test)]
+use coach_core::prompts::NO_ORB;
 use notify::{RecursiveMode, Watcher};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
@@ -94,7 +97,7 @@ impl Catalog {
             let parsed = std::fs::read(&path)
                 .ok()
                 .and_then(|b| String::from_utf8(b).ok())
-                .ok_or_else(|| Issue::new("", "파일을 읽지 못했어요. UTF-8 JSON 파일이어야 해요."))
+                .ok_or_else(|| Issue::new("", tr!("파일을 읽지 못했어요. UTF-8 JSON 파일이어야 해요.", "Could not read file. It must be a valid UTF-8 JSON file.")))
                 .and_then(|text| load_plan(&text));
             let loaded = match parsed {
                 Ok(plan) => {
@@ -151,7 +154,7 @@ pub fn run_builds(app: AppHandle) {
     })
     .and_then(|mut w| w.watch(&dir, RecursiveMode::NonRecursive).map(|()| w));
     if let Err(e) = &watcher {
-        eprintln!("빌드 폴더를 감시하지 못해서 {}초마다 다시 읽어요: {e}", RESCAN_EVERY.as_secs());
+        eprintln!("{}", tr_format!("빌드 폴더를 감시하지 못해서 {}초마다 다시 읽어요: {e}", "Could not watch builds folder; rescanning every {}s: {e}", RESCAN_EVERY.as_secs()));
     }
     let data = GameData::bundled();
     let mut due = true;
@@ -187,7 +190,7 @@ fn find_log(app: &AppHandle) -> Option<PathBuf> {
         let mut settings = state.settings.lock().unwrap();
         settings.log_path = found.clone();
         if let Err(e) = store::save_settings(&state.data_dir, &settings) {
-            eprintln!("설정을 저장하지 못했어요: {e}");
+            eprintln!("{}", tr_format!("설정을 저장하지 못했어요: {e}", "Could not save settings: {e}"));
         }
         Some(found)
     };
@@ -233,7 +236,7 @@ pub fn run_log(app: AppHandle) {
                         switch::announce(&app, &switched);
                     }
                     Ok(None) => {}
-                    Err(e) => eprintln!("지난번에 한 캐릭터로 바꾸지 못했어요: {e}"),
+                    Err(e) => eprintln!("{}", tr_format!("지난번에 한 캐릭터로 바꾸지 못했어요: {e}", "Could not restore the last played character: {e}")),
                 },
                 (None, Some(notice)) => {
                     switch::keep_startup(&state, Startup { notice: Some(notice.clone()), switched: None });
@@ -319,7 +322,7 @@ fn deliver(app: &AppHandle, dir: &Path, card: &Card) {
         Ok(()) => {
             let _ = app.emit("history-changed", ());
         }
-        Err(e) => eprintln!("이벤트 기록을 저장하지 못했어요: {e}"),
+        Err(e) => eprintln!("{}", tr_format!("이벤트 기록을 저장하지 못했어요: {e}", "Could not save event history: {e}")),
     }
     if let Card::RepeatedDeath { area_id, count, advice: None } = card {
         add_death_advice(app, area_id.clone(), *count);
@@ -335,17 +338,19 @@ fn add_death_advice(app: &AppHandle, area_id: String, count: u32) {
     let Some((_, plan)) = origin.plan(&state) else { return };
     let level = origin.progress(&state).level;
     let Some(stage) = nearest_stage(&plan, level) else { return };
+    let language = Lang::current();
     let request = death_advice_request(&plan, stage, &area_id, count);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         match ai::death_advice(request, &account_check::order(&app, None).0).await {
             Ok((advice, skips)) => {
                 account_check::refresh(&app, &ai::failed(&skips));
+                if Lang::current() != language { return; }
                 show_card(&app, &Card::RepeatedDeath { area_id, count, advice: Some(advice) })
             }
             Err(e) => {
                 account_check::refresh(&app, &e.failed());
-                eprintln!("사망 조언을 받지 못했어요: {e:?}")
+                eprintln!("{}", tr_format!("사망 조언을 받지 못했어요: {e:?}", "Could not fetch death advice: {e:?}"))
             }
         }
     });
@@ -353,9 +358,9 @@ fn add_death_advice(app: &AppHandle, area_id: String, count: u32) {
 
 pub fn act_label(act: ActKey) -> String {
     match act {
-        ActKey::Act(n) => format!("{n}막"),
-        ActKey::Interlude(n) => format!("막간 {n}"),
-        ActKey::Endgame => "엔드게임".to_string(),
+        ActKey::Act(n) => tr_format!("{n}막", "Act {n}"),
+        ActKey::Interlude(n) => tr_format!("막간 {n}", "Interlude {n}"),
+        ActKey::Endgame => tr!("엔드게임", "Endgame").to_string(),
     }
 }
 
@@ -364,35 +369,35 @@ const REUSED_NOTE: &str = "같은 아이템의 이전 평가 결과예요. AI를
 
 /// A card as a Windows notification: title and body.
 pub fn card_text(card: &Card) -> (String, String) {
-    let name = |ko: &Option<String>, en: &str| ko.clone().unwrap_or_else(|| en.to_string());
+    let name = |ko: &Option<String>, en: &str| coach_core::Lang::current().display(ko.as_deref(), en).to_string();
     match card {
         Card::LevelUp { level, next_target, gems } => {
-            let mut lines = vec!["패시브 포인트 +1".to_string()];
+            let mut lines = vec![tr!("패시브 포인트 +1", "Passive Point +1").to_string()];
             if let Some(t) = next_target {
-                lines.push(format!("다음 목표: {}", name(&t.name_ko, &t.name_en)));
+                lines.push(tr_format!("다음 목표: {}", "Next Target: {}", name(&t.name_ko, &t.name_en)));
             }
             if !gems.is_empty() {
                 let names: Vec<_> = gems.iter().map(|g| name(&g.name_ko, &g.name_en)).collect();
-                lines.push(format!("젬: {}", names.join(", ")));
+                lines.push(tr_format!("젬: {}", "Gems: {}", names.join(", ")));
             }
-            (format!("레벨 {level}"), lines.join("\n"))
+            (tr_format!("레벨 {level}", "Level {level}"), lines.join("\n"))
         }
         Card::ActChanged { act, stage_title, tips } => {
-            let mut lines: Vec<String> = stage_title.iter().map(|t| format!("현재 단계: {t}")).collect();
+            let mut lines: Vec<String> = stage_title.iter().map(|t| tr_format!("현재 단계: {t}", "Current Stage: {t}")).collect();
             lines.extend(tips.iter().cloned());
-            lines.push("저항과 생명력을 점검할 때예요.".to_string());
-            (format!("{} 시작", act_label(*act)), lines.join("\n"))
+            lines.push(tr!("저항과 생명력을 점검할 때예요.", "Good time to check your resistances and life.").to_string());
+            (tr_format!("{} 시작", "Entered {}", act_label(*act)), lines.join("\n"))
         }
         Card::RepeatedDeath { count, advice, .. } => (
-            format!("같은 지역에서 {count}번째 사망"),
-            advice.clone().unwrap_or_else(|| "장비의 저항과 생명력을 점검해 보세요.".to_string()),
+            tr_format!("같은 지역에서 {count}번째 사망", "Death #{count} in Same Area"),
+            advice.clone().unwrap_or_else(|| tr!("장비의 저항과 생명력을 점검해 보세요.", "Check your gear's resistances and life.").to_string()),
         ),
         Card::ItemResult(card) => item_text(card),
         Card::NoItem => (
-            "복사된 아이템이 없어요".to_string(),
-            "아이템에 마우스를 올리고 Ctrl+Alt+C를 누른 뒤 평가 키를 눌러 주세요.".to_string(),
+            tr!("복사된 아이템이 없어요", "No Copied Item").to_string(),
+            tr!("아이템에 마우스를 올리고 Ctrl+Alt+C를 누른 뒤 평가 키를 눌러 주세요.", "Hover over an item, press Ctrl+Alt+C, then press the Evaluate key.").to_string(),
         ),
-        Card::Error { message_ko } => ("코치가 답하지 못했어요".to_string(), message_ko.clone()),
+        Card::Error { message_ko } => (tr!("코치가 답하지 못했어요", "Coach Couldn't Answer").to_string(), message_ko.clone()),
     }
 }
 
@@ -402,32 +407,32 @@ fn item_text(card: &ItemCard) -> (String, String) {
     if let AiPart::Answered { verdict, .. } = &card.ai {
         if let Some(advice) = &verdict.swap {
             let title = match advice.choice {
-                SwapChoice::Equip => "교체 추천",
-                SwapChoice::Keep => "장착 유지",
-                SwapChoice::Check => "판단 보류",
+                SwapChoice::Equip => tr!("교체 추천", "Equip New"),
+                SwapChoice::Keep => tr!("장착 유지", "Keep Equipped"),
+                SwapChoice::Check => tr!("판단 보류", "Undecided"),
             };
-            return (format!("장비 비교 · {title}"), format!("{}\n{}", advice.reason, verdict.summary));
+            return (tr_format!("장비 비교 · {title}", "Gear Compare · {title}"), format!("{}\n{}", advice.reason, verdict.summary));
         }
     }
     let title = match (&app.strong, &card.ai) {
-        (Some(_), _) => "★ 강력 추천".to_string(),
-        (None, AiPart::Answered { verdict, .. }) => format!("아이템 평가: {}", fit_label(verdict.verdict)),
+        (Some(_), _) => tr!("★ 강력 추천", "★ Strong Pick").to_string(),
+        (None, AiPart::Answered { verdict, .. }) => tr_format!("아이템 평가: {}", "Item Eval: {}", fit_label(verdict.verdict)),
         (None, _) => quick_label(app.fit).to_string(),
     };
     let body = match &card.ai {
         AiPart::Answered { verdict, reused } => {
             let mut body = verdict.summary.clone();
-            if verdict.orb != NO_ORB {
-                body.push_str(&format!("\n추천 오브: {}", verdict.orb));
+            if !coach_core::prompts::is_no_orb(&verdict.orb) {
+                body.push_str(&tr_format!("\n추천 오브: {}", "\nRecommended Orb: {}", verdict.orb));
             }
             if *reused {
-                body.push_str(&format!("\n{REUSED_NOTE}"));
+                body.push_str(&format!("\n{}", tr!(REUSED_NOTE, "Cached result for this item. AI was not called again.")));
             }
             body
         }
         AiPart::Failed { message_ko } => format!("{}\n{message_ko}", app.line_ko),
         AiPart::Off | AiPart::Waiting => {
-            format!("{}\n{}", app.line_ko, app.short_orb.as_ref().map_or(NO_SHORT_ORB, |o| o.line_ko.as_str()))
+            format!("{}\n{}", app.line_ko, app.short_orb.as_ref().map_or(tr!(NO_SHORT_ORB, "No basic orb recommended."), |o| o.line_ko.as_str()))
         }
     };
     (title, body)
@@ -436,17 +441,17 @@ fn item_text(card: &ItemCard) -> (String, String) {
 /// The quick mode's verdict (design 5.2).
 pub fn quick_label(fit: Fit) -> &'static str {
     match fit {
-        Fit::Fit => "✓ 쓸 만해요",
-        Fit::Maybe => "△ 애매해요",
-        Fit::Poor => "✕ 패스해요",
+        Fit::Fit => tr!("✓ 쓸 만해요", "✓ Usable"),
+        Fit::Maybe => tr!("△ 애매해요", "△ Maybe"),
+        Fit::Poor => tr!("✕ 패스해요", "✕ Skip"),
     }
 }
 
 pub fn fit_label(fit: Fit) -> &'static str {
     match fit {
-        Fit::Fit => "맞음",
-        Fit::Maybe => "애매함",
-        Fit::Poor => "안 맞음",
+        Fit::Fit => tr!("맞음", "Good Fit"),
+        Fit::Maybe => tr!("애매함", "Maybe"),
+        Fit::Poor => tr!("안 맞음", "Poor Fit"),
     }
 }
 
@@ -456,6 +461,12 @@ mod tests {
     use coach_core::plan::ResolvedTarget;
 
     const EXAMPLE: &str = coach_core::agents::EXAMPLE_PLAN;
+
+    #[test]
+    fn log_search_keeps_both_clients_in_locale_order() {
+        assert_eq!(paths::log_names(Lang::En), ["Client.txt", "KakaoClient.txt"]);
+        assert_eq!(paths::log_names(Lang::Ko), ["KakaoClient.txt", "Client.txt"]);
+    }
 
     #[test]
     fn half_written_file_is_retried_then_shown_as_an_error() {

@@ -1,19 +1,20 @@
+import { tx } from "../../shared/i18n";
 import { markTone, type Priority, type ResistTable as Table } from "../../shared/gear";
 
 export function ResistTable({ table }: { table: Table }) {
   return (
     <section className="gr-half">
       <div className="gr-h-row">
-        <h2>저항</h2>
+        <h2>{tx("gear.resistTable.heading")}</h2>
         <span className={`gr-badge ${table.source === "pob" ? "good" : "warn"}`}>{table.sourceKo}</span>
       </div>
       <table className="gr-table">
         <thead>
           <tr>
-            <th scope="col">원소</th>
-            <th scope="col">지금 값</th>
-            <th scope="col">최대 75%까지</th>
-            <th scope="col">판단</th>
+            <th scope="col">{tx("gear.resistTable.colElement")}</th>
+            <th scope="col">{tx("gear.resistTable.colCurrent")}</th>
+            <th scope="col">{tx("gear.resistTable.colToCap")}</th>
+            <th scope="col">{tx("gear.resistTable.colStatus")}</th>
           </tr>
         </thead>
         <tbody>
@@ -28,7 +29,7 @@ export function ResistTable({ table }: { table: Table }) {
         </tbody>
       </table>
       <p className="gr-note">
-        빌드 코드에 PoB가 계산한 값이 있으면 그 값을 써요. 없으면 장비 옵션만 더하고, 표시를 '장비만 · 패시브 빠짐'으로 바꿔요.
+        {tx("gear.resistTable.note")}
       </p>
     </section>
   );
@@ -38,9 +39,9 @@ export function ResistTable({ table }: { table: Table }) {
 export function Priorities({ priorities, keyItems, onPick }: { priorities: Priority[]; keyItems: string | null; onPick: (p: Priority) => void }) {
   return (
     <section className="gr-half">
-      <h2>먼저 바꿀 곳</h2>
+      <h2>{tx("gear.priorities.heading")}</h2>
       {priorities.length === 0 ? (
-        <p className="gr-note">지금 단계에서 급하게 바꿀 장비가 없어요.</p>
+        <p className="gr-note">{tx("gear.priorities.empty")}</p>
       ) : (
         <ol className="gr-first">
           {priorities.map((p) => (

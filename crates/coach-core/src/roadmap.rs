@@ -24,22 +24,54 @@ pub struct CharacterTree {
     pub at: Option<i64>,
 }
 
-/// Reads the tree in use from a PoB code of the player's character, or from the XML of its PoB file (a code packs
-/// that XML: both read the same). Refused, with the reason in Korean, when it is not a PoB code or XML or is for
-/// another class or ascendancy than the plan.
+/// Keep the cause of a file import failure so changing languages needs no file access.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TreeError {
+    Decode(crate::pob::PobError),
+    Class { actual: String, expected: String },
+    Ascendancy(String),
+    NoTree,
+}
+
+impl std::fmt::Display for TreeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::classes::localize_class;
+        let lang = crate::Lang::current();
+        match self {
+            Self::Decode(error) => error.fmt(f),
+            Self::Class { actual, expected } => f.write_str(&tr_format!(
+                "이 코드의 직업({})이 빌드의 직업({})과 달라요.",
+                "This code's class ({}) does not match the build's class ({}).",
+                localize_class(actual, lang), localize_class(expected, lang),
+            )),
+            Self::Ascendancy(name) => {
+                let name = localize_class(name, lang);
+                f.write_str(&tr_format!("이 코드의 전직({name})이 빌드의 전직과 달라요.", "This code's Ascendancy ({name}) does not match the build's Ascendancy."))
+            }
+            Self::NoTree => f.write_str(tr!("이 코드에는 패시브 트리가 없어요.", "This code does not contain a passive tree.")),
+        }
+    }
+}
+
+/// A pasted code reports its error immediately, in the current language.
 pub fn character_tree(code: &str, plan: &ResolvedPlan, data: &GameData) -> Result<CharacterTree, String> {
-    let build = decode(code).map_err(|e| e.to_string())?;
+    read_character_tree(code, plan, data).map_err(|error| error.to_string())
+}
+
+/// Reads the active tree from either a PoB code or the XML of the character's PoB file.
+pub fn read_character_tree(code: &str, plan: &ResolvedPlan, data: &GameData) -> Result<CharacterTree, TreeError> {
+    let build = decode(code).map_err(TreeError::Decode)?;
     if let Some(asc) = data.ascendancy(&plan.ascendancy_id) {
         if !build.class_name.eq_ignore_ascii_case(&asc.class) {
-            return Err(format!("이 코드의 직업({})이 빌드의 직업({})과 달라요.", build.class_name, asc.class));
+            return Err(TreeError::Class { actual: build.class_name, expected: asc.class.clone() });
         }
     }
     if let Some(name) = &build.ascendancy_name {
         if data.ascendancy(name).map(|a| a.id.as_str()) != Some(plan.ascendancy_id.as_str()) {
-            return Err(format!("이 코드의 전직({name})이 빌드의 전직과 달라요."));
+            return Err(TreeError::Ascendancy(name.clone()));
         }
     }
-    let tree = build.trees.get(build.active_tree).ok_or("이 코드에는 패시브 트리가 없어요.")?;
+    let tree = build.trees.get(build.active_tree).ok_or(TreeError::NoTree)?;
     let known: Vec<String> =
         tree.node_hashes.iter().filter_map(|h| data.passive_by_hash(*h)).map(|n| n.id.clone()).collect();
     Ok(CharacterTree {

@@ -1,7 +1,8 @@
+import { tx, language } from "./i18n";
 // 내 장비 (design 2026-12-20): the types the app sends for the gear tab (coach-core gear.rs, gear_view.rs,
 // gear_sync.rs) and the words the tab shows for them.
 
-import { NO_ORB, verdictOrbText } from "./format";
+import { isNoOrb, verdictOrbText } from "./format";
 import type { Fit, GemSync, ItemVerdict, PobLine, Rarity } from "./types";
 
 export type GearSlot =
@@ -221,11 +222,11 @@ export function markTone(m: Mark): "good" | "plain" | "bad" | "none" {
 /** "방금", "5분 전", "2시간 전", "어제", "3일 전". `at` in unix seconds. */
 export function agoText(at: number, nowMs = Date.now()): string {
   const s = Math.max(0, Math.floor(nowMs / 1000 - at));
-  if (s < 60) return "방금";
-  if (s < 3600) return `${Math.floor(s / 60)}분 전`;
-  if (s < 86400) return `${Math.floor(s / 3600)}시간 전`;
-  if (s < 2 * 86400) return "어제";
-  return `${Math.floor(s / 86400)}일 전`;
+  if (s < 60) return tx("time.justNow");
+  if (s < 3600) return tx("time.minutesAgo", { count: Math.floor(s / 60) });
+  if (s < 86400) return tx("time.hoursAgo", { count: Math.floor(s / 3600) });
+  if (s < 2 * 86400) return tx("time.yesterday");
+  return tx("time.daysAgo", { count: Math.floor(s / 86400) });
 }
 
 /** `은`/`는` after a Korean word, by its last syllable (as coach-core judge::particle). */
@@ -254,18 +255,18 @@ export interface SyncBar {
   button: { label: string; primary: boolean; action: "sync" | "showChanges"; disabled: boolean };
 }
 
-const SYNC: SyncBar["button"] = { label: "지금 동기화", primary: true, action: "sync", disabled: false };
+const syncButton = (): SyncBar["button"] => ({ label: tx("gear.syncBar.syncNow"), primary: true, action: "sync", disabled: false });
 /** The sync button when something else is the main thing to do. */
-const SYNC_QUIET: SyncBar["button"] = { ...SYNC, primary: false };
+const syncQuiet = (): SyncBar["button"] => ({ ...syncButton(), primary: false });
 
 function wornCount(view: GearView): number {
   return view.slots.filter((s) => s.item).length;
 }
 
 function judgedText(changed: SlotView[]): string {
-  const who = changed.length === 2 ? "둘 다 " : changed.length > 2 ? "모두 " : "";
-  const worse = changed.filter((s) => s.betterBefore).map((s) => `${s.partKo}${particle(s.partKo, "은", "는")} 이전 것이 더 나아요`);
-  return [`${who}앱이 바로 판단했어요`, ...worse].join(" · ");
+  const who = tx(changed.length === 2 ? "gear.syncBar.changedSubBoth" : changed.length > 2 ? "gear.syncBar.changedSubMany" : "gear.syncBar.changedSubAll");
+  const worse = changed.filter((s) => s.betterBefore).map(({ partKo: part }) => tx("gear.syncBar.changedSubWorse", { part, particle: language() === "ko" ? particle(part, "은", "는") : "" }));
+  return [who, ...worse].join(" · ");
 }
 
 /** The line at the top of the tab (SyncStates canvas): one of five states, and its one button. Once the
@@ -275,51 +276,51 @@ export function syncBar(state: GearState, syncing: boolean, nowMs = Date.now(), 
   if (syncing) {
     return {
       tone: "busy",
-      title: "동기화하는 중이에요…",
-      sub: settings.method === "file" ? "XML 파일을 읽고 있어요" : "클립보드의 빌드 코드를 읽고 있어요",
-      button: { label: "동기화 중…", primary: true, action: "sync", disabled: true },
+      title: tx("gear.syncBar.busyTitle"),
+      sub: settings.method === "file" ? tx("gear.syncBar.busySubFile") : tx("gear.syncBar.busySubCode"),
+      button: { label: tx("gear.syncBar.syncing"), primary: true, action: "sync", disabled: true },
     };
   }
   if (last?.outcome.kind === "failed") {
-    return { tone: "error", title: last.outcome.reasonKo, sub: last.outcome.hintKo, button: { ...SYNC, label: "다시 동기화" } };
+    return { tone: "error", title: last.outcome.reasonKo, sub: last.outcome.hintKo, button: { ...syncButton(), label: tx("gear.syncBar.syncAgain") } };
   }
   if (!view) {
     return {
       tone: "idle",
-      title: "아직 동기화하지 않았어요",
+      title: tx("gear.syncBar.idleTitle"),
       sub:
         settings.method === "file"
-          ? "설정 › 장비 동기화에서 지켜볼 XML 파일을 골라 주세요"
-          : "pob.co.kr에서 '코드 복사'를 누른 뒤 '지금 동기화'를 눌러요",
-      button: SYNC,
+          ? tx("gear.syncBar.idleSubFile")
+          : tx("gear.syncBar.idleSubCode"),
+      button: syncButton(),
     };
   }
   const ago = agoText(view.syncedAt, nowMs);
   if (nudge) {
-    const head = nudge.why.kind === "level" ? `레벨이 ${nudge.why.gained} 올랐어요` : "다시 동기화할 때예요";
-    return { tone: "due", title: `${head} · ${ago} 동기화`, sub: "장비를 바꿨다면 다시 동기화해 주세요", button: SYNC };
+    const head = nudge.why.kind === "level" ? tx("gear.syncBar.dueLevelHead", { gained: nudge.why.gained }) : tx("gear.syncBar.dueDefaultHead");
+    return { tone: "due", title: tx("gear.syncBar.dueTitle", { head, ago }), sub: tx("gear.syncBar.dueSub"), button: syncButton() };
   }
   // The list keeps where it came from; the verb follows what happened last.
-  const did = last?.source === "item" ? "저장했어요" : "동기화했어요";
+  const did = last?.source === "item" ? tx("gear.syncBar.didSaved") : tx("gear.syncBar.didSynced");
   const outcome = last?.outcome;
   if (outcome?.kind === "changed") {
     const changed = view.slots.filter((s) => s.changed);
     const parts = changed.map((s) => s.partKo).join(", ");
     return {
       tone: "ok",
-      title: `${ago} ${did} · 바뀐 장비 ${changed.length}개 (${parts})`,
+      title: tx("gear.syncBar.changedTitle", { ago, did, count: changed.length, parts }),
       sub: judgedText(changed),
-      button: changesSeen ? SYNC_QUIET : { label: "바뀐 것 보기", primary: true, action: "showChanges", disabled: false },
+      button: changesSeen ? syncQuiet() : { label: tx("gear.syncBar.showChanges"), primary: true, action: "showChanges", disabled: false },
     };
   }
   if (outcome?.kind === "unchanged") {
-    return { tone: "ok", title: `${ago} ${did} · 바뀐 장비 없음`, sub: "AI를 부르지 않았어요", button: SYNC_QUIET };
+    return { tone: "ok", title: tx("gear.syncBar.unchangedTitle", { ago, did }), sub: tx("gear.syncBar.unchangedSub"), button: syncQuiet() };
   }
   return {
     tone: "ok",
-    title: `${ago} ${did} · 장비 ${wornCount(view)}곳을 가져왔어요`,
-    sub: "앱이 바로 판단했어요 · 자세한 리뷰는 장비마다 버튼으로",
-    button: SYNC_QUIET,
+    title: tx("gear.syncBar.firstTitle", { ago, did, count: wornCount(view) }),
+    sub: tx("gear.syncBar.firstSub"),
+    button: syncQuiet(),
   };
 }
 
@@ -331,16 +332,16 @@ function fileName(path: string): string {
 export function sourceLine(view: GearView, settings: GearSettings): string {
   const source =
     view.source === "code"
-      ? "빌드 코드 (pob.co.kr)"
+      ? tx("gear.syncBar.sourceCode")
       : view.source === "file"
-        ? `XML 파일${settings.watchPath ? ` (${fileName(settings.watchPath)})` : ""}`
-        : "아이템 평가에서 저장";
+        ? settings.watchPath ? tx("gear.syncBar.sourceFileNamed", { file: fileName(settings.watchPath) }) : tx("gear.syncBar.sourceFile")
+        : tx("gear.syncBar.sourceItem");
   return [
     source,
-    view.level != null && `레벨 ${view.level} 기준`,
-    `장비 ${wornCount(view)}곳`,
-    view.flasks.length > 0 && `플라스크 ${view.flasks.length}`,
-    view.charms.length > 0 && `부적 ${view.charms.length}`,
+    view.level != null && tx("gear.syncBar.sourceLevel", { level: view.level }),
+    tx("gear.syncBar.sourceSlots", { count: wornCount(view) }),
+    view.flasks.length > 0 && tx("gear.syncBar.sourceFlasks", { count: view.flasks.length }),
+    view.charms.length > 0 && tx("gear.syncBar.sourceCharms", { count: view.charms.length }),
   ]
     .filter(Boolean)
     .join(" · ");
@@ -348,15 +349,18 @@ export function sourceLine(view: GearView, settings: GearSettings): string {
 
 /** "자동 동기화: XML 파일이 바뀌면 바로". */
 export function autoLine(settings: GearSettings): string {
-  if (settings.method === "file" && settings.watchAuto && settings.watchPath) return "자동 동기화: XML 파일이 바뀌면 바로";
-  const nudges = [settings.nudgeLevel && "레벨 5마다", settings.nudgeTown && "마을·은신처에서"].filter(Boolean);
-  return nudges.length > 0 ? `자동 동기화: 없음 · ${nudges.join(", ")} 알려 드려요` : "자동 동기화: 없음";
+  if (settings.method === "file" && settings.watchAuto && settings.watchPath) return tx("gear.syncBar.autoWatch");
+  const nudges = [settings.nudgeLevel && tx("gear.syncBar.remindLevel"), settings.nudgeTown && tx("gear.syncBar.remindTown")].filter(Boolean);
+  return nudges.length > 0 ? tx("gear.syncBar.autoReminders", { when: nudges.join(", ") }) : tx("gear.syncBar.autoNone");
 }
 
 /** The flasks and charms note under the grid. */
 export function extrasLine(view: GearView): string | null {
-  const parts = [view.flasks.length > 0 && `플라스크 ${view.flasks.length}개`, view.charms.length > 0 && `부적 ${view.charms.length}개`].filter(Boolean);
-  return parts.length > 0 ? `${parts.join(" · ")}는 목록에만 있고 판단하지 않아요` : null;
+  const parts = [
+    view.flasks.length > 0 && tx("gear.syncBar.extraFlasks", { count: view.flasks.length }),
+    view.charms.length > 0 && tx("gear.syncBar.extraCharms", { count: view.charms.length }),
+  ].filter(Boolean);
+  return parts.length > 0 ? tx("gear.syncBar.extrasNote", { parts: parts.join(" · ") }) : null;
 }
 
 export interface MethodOption {
@@ -368,33 +372,33 @@ export interface MethodOption {
 }
 
 /** 설정 › 장비 동기화's four ways (④ cannot be built: GGG is not registering new apps). */
-export const METHODS: MethodOption[] = [
+export const methodOptions = (): MethodOption[] => [
   {
     id: "code",
-    title: "① 빌드 코드로 동기화",
-    state: "✓ 지금 가능 · 추천",
-    text: "pob.co.kr(확장 설치 후 카카오 로그인)에서 내 캐릭터를 불러와 빌드 코드를 복사한 뒤, 내 장비 탭의 '지금 동기화'를 누르세요. 앱은 그때 클립보드를 한 번만 읽어요.",
+    title: tx("gear.settings.methods.code.title"),
+    state: tx("gear.settings.methods.code.state"),
+    text: tx("gear.settings.methods.code.text"),
     off: false,
   },
   {
     id: "file",
-    title: "② XML 파일 지켜보기",
-    state: "✓ 지금 가능 · 자동",
-    text: "고른 .xml 파일이 바뀌면 바로 다시 읽어요. Path of Building에서 저장만 하면 돼요.",
+    title: tx("gear.settings.methods.file.title"),
+    state: tx("gear.settings.methods.file.state"),
+    text: tx("gear.settings.methods.file.text"),
     off: false,
   },
   {
     id: "item",
-    title: "③ 아이템 하나씩",
-    state: "✓ 지금 가능",
-    text: "게임에서 F2로 평가한 아이템을 아이템 평가 탭에서 '내 장비로 저장'해요. 부위는 앱이 아이템 종류로 정해요.",
+    title: tx("gear.settings.methods.item.title"),
+    state: tx("gear.settings.methods.item.state"),
+    text: tx("gear.settings.methods.item.text"),
     off: false,
   },
   {
     id: "account",
-    title: "④ 카카오 계정 연결",
-    state: "✕ 지금은 못 만들어요",
-    text: "공식 API로 10분마다 저절로 동기화하는 방법이에요. GGG가 지금 새 앱 등록을 받지 않아서 만들 수 없어요. 등록이 다시 열리면 붙여요.",
+    title: tx("gear.settings.methods.account.title"),
+    state: tx("gear.settings.methods.account.state"),
+    text: tx("gear.settings.methods.account.text"),
     off: true,
   },
 ];
@@ -402,57 +406,62 @@ export const METHODS: MethodOption[] = [
 /** 지금 설정으로는: what happens with these settings, step by step. */
 export function settingsSteps(settings: GearSettings, nextNudgeLevel: number | null): string[] {
   const steps: string[] = [];
-  if (settings.method === "code") steps.push("pob.co.kr에서 내 캐릭터 코드를 복사하고, 내 장비 탭에서 '지금 동기화'를 눌러요.");
+  if (settings.method === "code") steps.push(tx("gear.settings.summaryCode"));
   if (settings.method === "file") {
     steps.push(
       !settings.watchPath
-        ? "지켜볼 XML 파일을 먼저 골라 주세요."
+        ? tx("gear.settings.summaryFilePick")
         : settings.watchAuto
-          ? "고른 XML 파일이 저장될 때마다 앱이 저절로 다시 읽어요."
-          : "고른 XML 파일을 '지금 동기화'를 누를 때만 읽어요.",
+          ? tx("gear.settings.summaryFileAuto")
+          : tx("gear.settings.summaryFileManual"),
     );
   }
-  if (settings.method === "item") steps.push("F2로 평가한 아이템을 아이템 평가 탭에서 하나씩 내 장비로 저장해요.");
-  const town = "마을·은신처에 들어가면";
-  const next = nextNudgeLevel != null ? `레벨 ${nextNudgeLevel}${particle(String(nextNudgeLevel), "이", "가")} 되` : null;
-  const levelOnly = next ? `${next}면` : "레벨이 5 오를 때마다";
-  const both = `${next ?? "레벨이 5 오르"}거나 ${town}`;
-  const when = settings.nudgeLevel ? (settings.nudgeTown ? both : levelOnly) : settings.nudgeTown ? town : null;
-  steps.push(when ? `${when} '다시 동기화할 때예요'라고 알려 드려요.` : "다시 동기화하라는 알림은 보내지 않아요.");
+  if (settings.method === "item") steps.push(tx("gear.settings.summaryItem"));
+  const town = tx("gear.settings.summaryRemindTown");
+  const levelPart = nextNudgeLevel != null
+    ? tx(settings.nudgeTown ? "gear.settings.combinedAtLevel" : "gear.settings.summaryRemindAtLevel", {
+        level: nextNudgeLevel,
+        particle: language() === "ko" ? particle(String(nextNudgeLevel), "이", "가") : "",
+      })
+    : tx(settings.nudgeTown ? "gear.settings.combinedEvery5" : "gear.settings.summaryRemindEvery5");
+  const when = settings.nudgeLevel && settings.nudgeTown
+    ? tx("gear.settings.summaryRemindBoth", { levelPart, townPart: town })
+    : settings.nudgeLevel ? levelPart : settings.nudgeTown ? town : null;
+  steps.push(when ? tx("gear.settings.summaryRemindLine", { when }) : tx("gear.settings.summaryRemindOff"));
   steps.push(
     settings.after === "app"
-      ? "동기화 뒤 바뀐 장비는 앱이 바로 판단하고, AI 리뷰는 누른 장비만 받아요."
-      : "동기화 뒤 바뀐 장비마다 AI 리뷰까지 받아요.",
+      ? tx("gear.settings.summaryAfterApp")
+      : tx("gear.settings.summaryAfterAi"),
   );
   return steps;
 }
 
 /** "가득 참" or "2자리 남음", as the item tab says it. */
 export function roomText(used: number, max: number): string {
-  return used >= max ? "가득 참" : `${max - used}자리 남음`;
+  return used >= max ? tx("gear.sidePanel.roomFull") : tx("gear.sidePanel.roomOpen", { count: max - used });
 }
 
 export function aiHeadline(fit: Fit): string {
-  return fit === "fit" ? "✓ 맞아요" : fit === "maybe" ? "△ 애매해요" : "✕ 바꾸세요";
+  return fit === "fit" ? tx("gear.sidePanel.headline.fit") : fit === "maybe" ? tx("gear.sidePanel.headline.maybe") : tx("gear.sidePanel.headline.poor");
 }
 
 /** The AI's reasons in one paragraph: its summary, then its orb when it names one. */
 export function aiWhy(v: ItemVerdict): string {
-  const orb = v.orb && v.orb !== NO_ORB ? ` ${verdictOrbText(v)}` : "";
+  const orb = v.orb && !isNoOrb(v.orb) ? ` ${verdictOrbText(v)}` : "";
   return `${v.summary}${orb}`;
 }
 
 /** 바꿀 때 찾을 옵션: the build's wishes this item lacks. */
 export function lookForText(slot: SlotView): string {
-  return slot.lookForKo.length > 0 ? slot.lookForKo.join(", ") : "없음 — 이 장비를 유지하세요";
+  return slot.lookForKo.length > 0 ? slot.lookForKo.join(", ") : tx("gear.sidePanel.lookForNone");
 }
 
 /** The small line under a review. */
 export function reviewFoot(review: GearReview, nowMs = Date.now()): string {
-  if (review.state === "none") return "10초 안팎 · 이 아이템은 아직 저장된 리뷰가 없어요";
+  if (review.state === "none") return tx("gear.sidePanel.footNone");
   const at = Date.parse(review.at);
   const ago = Number.isNaN(at) ? "" : agoText(Math.floor(at / 1000), nowMs);
-  if (review.state === "answered") return `판단: ${review.model} · ${ago} · 다음에 이 아이템을 보면 저장된 리뷰를 보여 드려요`;
-  if (review.state === "saved") return `저장된 리뷰 · ${ago} · 같은 아이템이라 AI를 다시 부르지 않았어요`;
-  return `예전 기준 · ${ago} · 빌드나 단계가 바뀌기 전의 리뷰예요`;
+  if (review.state === "answered") return tx("gear.sidePanel.footAnswered", { model: review.model, ago });
+  if (review.state === "saved") return tx("gear.sidePanel.footSaved", { ago });
+  return tx("gear.sidePanel.footStale", { ago });
 }

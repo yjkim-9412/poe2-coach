@@ -1,3 +1,4 @@
+import { tx } from "../../shared/i18n";
 import type { ReactNode } from "react";
 import type { SyncBar as Bar } from "../../shared/gear";
 
@@ -21,7 +22,7 @@ export function SyncBar({
   children?: ReactNode;
 }) {
   return (
-    <section className={`panel gr-bar ${bar.tone}`} aria-label="장비 동기화">
+    <section className={`panel gr-bar ${bar.tone}`} aria-label={tx("gear.syncBar.ariaLabel")}>
       <span className={bar.tone === "busy" ? "gr-dot busy" : "gr-dot"} aria-hidden="true" />
       <div className="gr-bar-text">
         <p className="gr-bar-title" aria-live="polite">
@@ -33,7 +34,7 @@ export function SyncBar({
       <p className="gr-bar-auto">
         {auto} ·{" "}
         <button type="button" className="gr-link" onClick={onOpenSettings}>
-          바꾸기
+          {tx("app.change")}
         </button>
       </p>
       <button type="button" className={bar.button.primary ? "primary" : undefined} disabled={bar.button.disabled} onClick={onButton}>

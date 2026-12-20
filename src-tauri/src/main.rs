@@ -1,5 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[macro_use]
+extern crate coach_core;
+
 mod account_check;
 mod accounts;
 mod ai;
@@ -22,7 +25,7 @@ use commands::AppState;
 use overlay::{overlay_rect, Corner, Rect};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, RunEvent, WindowEvent};
@@ -33,9 +36,9 @@ const FOLLOW_EVERY: Duration = Duration::from_millis(500);
 
 /// Overlay settings shared by the follower thread, the tray menu and the shortcut.
 struct OverlayState {
-    /// Hidden by the player (F3 by default, or the tray menu).
+    /// Hidden by the player (F4 by default, or the tray menu). The window stays over the game and
+    /// shows only a small "hidden" chip, so a forgotten hide never looks like a broken coach.
     user_hidden: AtomicBool,
-    hide_after: Mutex<Option<Instant>>,
     corner: Mutex<Corner>,
 }
 
@@ -110,6 +113,7 @@ fn main() {
             commands::get_settings,
             commands::get_selected_build,
             commands::save_settings,
+            commands::set_language,
             commands::set_chat_ai,
             commands::list_events,
             commands::list_item_evals,
@@ -148,24 +152,21 @@ fn main() {
         .setup(|app| {
             let handle = app.handle().clone();
             let agent_dir = coach_core::agents::agent_dir();
-            if let Some(dir) = &agent_dir {
-                // The checker ships next to the app (bundle.externalBin).
-                let cli = std::env::current_exe()?.with_file_name("poe2-coach-cli.exe");
-                if let Err(e) = coach_core::agents::write_agent_files(dir, &cli) {
-                    eprintln!("에이전트 안내 파일을 생성하지 못했어요({}): {e}", dir.display());
-                }
-            }
             let data_dir = app.path().app_data_dir()?;
+            // Load once so the one-shot moved_keys flag survives the record migration.
+            let mut settings = store::load_settings(&data_dir);
+            settings.language.activate();
             // The old single-character records move into the first character before anything reads them (spec 6.8).
-            let records = characters::prepare(&data_dir);
-            let state = AppState::new(data_dir, agent_dir.map(|d| d.join("builds")), records);
-            let settings = state.settings.lock().unwrap().clone();
+            let records = characters::prepare_records(&data_dir, &mut settings);
+            let state = AppState::from_settings(data_dir, agent_dir.map(|d| d.join("builds")), records, settings.clone());
+            if let Err(message) = state.write_agent_files() {
+                eprintln!("{message}");
+            }
             app.manage(gear::Gear::load(&state.data_dir, &state.slot.lock().unwrap().gear.clone()));
             app.manage(chat::ChatState::default());
             app.manage(state);
             app.manage(OverlayState {
                 user_hidden: AtomicBool::new(false),
-                hide_after: Mutex::default(),
                 corner: Mutex::new(settings.corner),
             });
             app.manage(hotkeys::EvalState::default());
@@ -180,10 +181,13 @@ fn main() {
             tauri::WebviewWindowBuilder::from_config(&handle, companion)?.build()?;
             account_check::refresh(&handle, &ai::CHAIN);
 
-            let overlay = app.get_webview_window("overlay").expect("overlay window is in tauri.conf.json");
+            let overlay_config = app.config().app.windows.iter().find(|w| w.label == "overlay")
+                .expect("overlay window is in tauri.conf.json");
+            let overlay = tauri::WebviewWindowBuilder::from_config(&handle, overlay_config)?.build()?;
             // Clicks go through to the game; cards are handled with shortcuts only.
             overlay.set_ignore_cursor_events(true)?;
             build_tray(&handle)?;
+            localize_shell(&handle)?;
             for run in [follow_game, watch::run_builds, watch::run_log, gear::run_watch, characters::at_start] {
                 let handle = handle.clone();
                 std::thread::spawn(move || run(handle));
@@ -204,7 +208,7 @@ fn main() {
             }
         })
         .build(tauri::generate_context!())
-        .expect("POE2 AI 코치를 시작하지 못했어요")
+        .unwrap_or_else(|e| panic!("{}: {e}", tr!("POE2 AI 코치를 시작하지 못했어요", "Failed to start POE2 AI Coach")))
         .run(|app, event| {
             // The current character's level and last play, held back for up to a minute, are written now (spec 6.3).
             if let RunEvent::Exit = event {
@@ -213,12 +217,45 @@ fn main() {
         });
 }
 
+struct TrayItems {
+    open: MenuItem<tauri::Wry>,
+    toggle: MenuItem<tauri::Wry>,
+    quit: MenuItem<tauri::Wry>,
+}
+
+fn tray_labels() -> [&'static str; 3] {
+    [
+        tr!("코치 창 열기", "Open Coach Window"),
+        tr!("오버레이 보이기/숨기기", "Show / Hide Overlay"),
+        tr!("종료", "Quit"),
+    ]
+}
+
+fn localize_shell(app: &AppHandle) -> tauri::Result<()> {
+    let title = tr!("POE2 AI 코치", "POE2 AI Coach");
+    if let Some(window) = app.get_webview_window("companion") {
+        window.set_title(title)?;
+    }
+    if let Some(window) = app.get_webview_window("overlay") {
+        window.set_title(tr!("POE2 AI 코치 알림", "POE2 AI Coach Alerts"))?;
+    }
+    if let Some(tray) = app.tray_by_id("main") {
+        tray.set_tooltip(Some(title))?;
+    }
+    let items = app.state::<TrayItems>();
+    let [open, toggle, quit] = tray_labels();
+    items.open.set_text(open)?;
+    items.toggle.set_text(toggle)?;
+    items.quit.set_text(quit)?;
+    Ok(())
+}
+
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "코치 창 열기", true, None::<&str>)?;
-    let toggle = MenuItem::with_id(app, "toggle", "오버레이 보이기/숨기기", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "종료", true, None::<&str>)?;
+    let [open, toggle, quit] = tray_labels();
+    let open = MenuItem::with_id(app, "open", open, true, None::<&str>)?;
+    let toggle = MenuItem::with_id(app, "toggle", toggle, true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", quit, true, None::<&str>)?;
     let mut tray = TrayIconBuilder::with_id("main")
-        .tooltip("POE2 AI 코치")
         .menu(&Menu::with_items(app, &[&open, &toggle, &quit])?)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => show_companion(app),
@@ -230,6 +267,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         tray = tray.icon(icon.clone());
     }
     tray.build(app)?;
+    app.manage(TrayItems { open, toggle, quit });
     Ok(())
 }
 
@@ -244,9 +282,10 @@ fn show_companion(app: &AppHandle) {
 fn toggle_overlay(app: &AppHandle) {
     let state = app.state::<OverlayState>();
     let hidden = !state.user_hidden.fetch_xor(true, Ordering::Relaxed);
-    // Without a card the entire window is transparent. Acknowledge both directions.
-    *state.hide_after.lock().unwrap() = hidden.then(|| Instant::now() + Duration::from_millis(1200));
-    let _ = app.emit_to("overlay", "overlay-feedback", hidden);
+    // Without a card the entire window is transparent. Acknowledge both directions; while hidden
+    // the chip names the key that shows the overlay again.
+    let key = app.state::<AppState>().settings.lock().unwrap().hotkey_toggle.trim().to_string();
+    let _ = app.emit_to("overlay", "overlay-feedback", serde_json::json!({ "hidden": hidden, "key": key }));
 }
 
 /// Keeps the overlay over the game window's chosen corner, shown only while the game is in front
@@ -267,8 +306,6 @@ fn follow_game(app: AppHandle) {
         let window = in_front.clone();
         let _ = app.run_on_main_thread(move || hotkeys::gate_hotkeys(&handle, window));
         let target = in_front
-            .filter(|_| !state.user_hidden.load(Ordering::Relaxed)
-                || state.hide_after.lock().unwrap().is_some_and(|until| Instant::now() < until))
             .map(|g| overlay_rect(g.rect, *state.corner.lock().unwrap(), g.scale()));
         match target {
             Some(r) => {

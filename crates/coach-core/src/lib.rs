@@ -1,3 +1,7 @@
+#[macro_use]
+pub mod i18n;
+pub use i18n::Lang;
+
 pub mod agents;
 pub mod buildfile;
 pub mod classes;

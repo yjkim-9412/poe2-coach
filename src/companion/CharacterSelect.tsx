@@ -2,6 +2,7 @@
 // 카드로 고르기 picks a card for the preview only; [이 캐릭터로 시작] switches. 표로 비교 is the same screen's second view.
 
 import { useEffect, useRef, useState } from "react";
+import { tx, useLanguage } from "../shared/i18n";
 import { api, errorText } from "../shared/api";
 import { activeCharacters, compareRows, selectView, type CardView } from "../shared/characters";
 import { ClassArt } from "../shared/ClassArt";
@@ -23,6 +24,7 @@ export function CharacterSelect({
   /** 캐릭터 관리: settings › 캐릭터. */
   onOpenSettings: () => void;
 }) {
+  const language = useLanguage();
   const [view, setView] = useState<View>("cards");
   const [pick, setPick] = useState<string | null>(null);
   const [status, setStatus] = useState<Status | null>(null);
@@ -30,6 +32,7 @@ export function CharacterSelect({
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => root.current?.focus(), []);
 
+  useEffect(() => setStatus(null), [language]);
   const select = selectView(roster, pick);
   const archived = roster.characters.length - activeCharacters(roster).length;
 
@@ -60,32 +63,32 @@ export function CharacterSelect({
       className="select-screen"
       role="dialog"
       aria-modal="true"
-      aria-label="캐릭터 선택"
+      aria-label={tx("characters.select.dialogAria")}
       tabIndex={-1}
       ref={root}
       onKeyDown={(e) => e.key === "Escape" && onClose()}
     >
       <div className="select-bar">
         <CompassIcon size={22} color="#E0B05A" />
-        <span className="title">POE2 AI 코치</span>
-        <div role="group" aria-label="보기" className="seg-group">
+        <span className="title">{tx("app.title")}</span>
+        <div role="group" aria-label={tx("characters.select.viewGroupAria")} className="seg-group">
           <button type="button" aria-pressed={view === "cards"} onClick={() => setView("cards")}>
-            카드로 고르기
+            {tx("characters.select.viewCards")}
           </button>
           <button type="button" aria-pressed={view === "table"} onClick={() => setView("table")}>
-            표로 비교
+            {tx("characters.select.viewTable")}
           </button>
         </div>
         <button type="button" className="select-close" onClick={onClose}>
-          닫기
+          {tx("app.close")}
         </button>
       </div>
 
       {view === "cards" ? (
         <div className="select-body">
-          <section aria-label="내 캐릭터" className="select-list">
-            <h1 className="select-title">캐릭터 선택</h1>
-            <p className="muted">고른 캐릭터의 빌드, 로드맵, 장비, 기록으로 바뀌어요.</p>
+          <section aria-label={tx("characters.select.listAria")} className="select-list">
+            <h1 className="select-title">{tx("characters.select.title")}</h1>
+            <p className="muted">{tx("characters.select.cardsSubtitle")}</p>
             {select.cards.map((c) => (
               <button
                 key={c.id}
@@ -101,17 +104,17 @@ export function CharacterSelect({
                   <span className="small muted">{c.build}</span>
                 </span>
                 <span className="plate-side">
-                  {c.isCurrent ? <span className="badge-now">지금 하는 캐릭터</span> : <span>{c.lastLine}</span>}
+                  {c.isCurrent ? <span className="badge-now">{tx("characters.activeBadge")}</span> : <span>{c.lastLine}</span>}
                 </span>
               </button>
             ))}
             <SeenNames roster={roster} busy={busy} onRegister={register} />
             <p className="small dim">
-              파티원 이름일 수 있어서 저절로 등록하지 않아요. ·{" "}
+              {tx("characters.select.partyNote")} ·{" "}
               <button type="button" className="link" onClick={onOpenSettings}>
-                캐릭터 관리
+                {tx("characters.select.manageLink")}
               </button>
-              {archived > 0 && ` · 보관한 캐릭터 ${archived}개`}
+              {archived > 0 && " · " + tx("characters.select.archivedCount", { count: archived })}
             </p>
           </section>
 
@@ -127,14 +130,14 @@ export function CharacterSelect({
         </div>
       ) : (
         <main className="select-compare">
-          <h1 className="select-title">캐릭터 선택</h1>
-          <p className="muted">등록한 캐릭터를 나란히 봐요. 보관한 캐릭터는 표에 넣지 않아요.</p>
+          <h1 className="select-title">{tx("characters.select.title")}</h1>
+          <p className="muted">{tx("characters.select.tableSubtitle")}</p>
           <CompareTable roster={roster} cards={select.cards} busy={busy} onStart={(id) => void start(id)} />
           {archived > 0 && (
             <p className="small muted">
-              보관한 캐릭터 {archived}개는 표에서 빠져요. ·{" "}
+              {tx("characters.select.archivedHiddenNote", { count: archived })} ·{" "}
               <button type="button" className="link" onClick={onOpenSettings}>
-                캐릭터 관리
+                {tx("characters.select.manageLink")}
               </button>
             </p>
           )}
@@ -151,7 +154,7 @@ function SeenNames({ roster, busy, onRegister }: { roster: RosterView; busy: boo
   if (roster.seen.length === 0) return null;
   return (
     <div className="seen">
-      <p className="small muted">로그에서 본 이름 · 내 캐릭터면 등록해요</p>
+      <p className="small muted">{tx("characters.select.seenHeading")}</p>
       {roster.seen.map((s) => (
         <div key={s.name} className="seen-row">
           <span className="class-art emblem seen-plus" style={{ width: 44, height: 44 }} aria-hidden="true">
@@ -162,11 +165,11 @@ function SeenNames({ roster, busy, onRegister }: { roster: RosterView; busy: boo
           <span className="grow">
             <b>{s.name}</b>{" "}
             <span className="muted">
-              · {[s.class ?? "직업 미확인", s.level > 0 ? `레벨 ${s.level}` : null, agoText(s.at)].filter(Boolean).join(" · ")}
+              · {[s.class ?? tx("characters.classUnknown"), s.level > 0 ? tx("characters.level", { level: s.level }) : null, agoText(s.at)].filter(Boolean).join(" · ")}
             </span>
           </span>
           <button type="button" className="accent" disabled={busy} onClick={() => onRegister(s.name)}>
-            + 등록
+            {tx("characters.select.registerShort")}
           </button>
         </div>
       ))}
@@ -189,22 +192,22 @@ function Preview({
   onStart: () => void;
 }) {
   return (
-    <section aria-label="고른 캐릭터" className="preview">
+    <section aria-label={tx("characters.select.previewAria")} className="preview">
       <div className="preview-head">
         <ClassArt art={card.art} size={144} whole />
         <div className="grow">
           <h2 className="preview-name">{card.name}</h2>
           <p className="preview-line">{card.line}</p>
           <p className="small muted">
-            {[card.lastLine, card.deaths !== null && `이번 구간 죽음 ${card.deaths}번`].filter(Boolean).join(" · ")}
+            {[card.lastLine, card.deaths !== null && tx("characters.select.deathsThisStage", { count: card.deaths })].filter(Boolean).join(" · ")}
           </p>
         </div>
       </div>
 
       <div className="preview-card">
-        <span className="small muted">고른 빌드</span>
+        <span className="small muted">{tx("characters.select.selectedBuild")}</span>
         <span className="preview-build">{card.build}</span>
-        {card.next && <span className="muted">다음 목표: {card.next}</span>}
+        {card.next && <span className="muted">{tx("characters.select.nextTarget", { target: card.next })}</span>}
       </div>
 
       <div className="preview-bars">
@@ -227,7 +230,7 @@ function Preview({
         <button type="button" className="primary start" disabled={!canStart} onClick={onStart}>
           {startLabel}
         </button>
-        <span className="small muted">게임에서 이 캐릭터로 레벨업하면 저절로 바뀌기도 해요.</span>
+        <span className="small muted">{tx("characters.select.autoSwitchHint")}</span>
       </div>
     </section>
   );
@@ -251,7 +254,7 @@ function CompareTable({
         <thead>
           <tr>
             <th scope="col">
-              <span className="visually-hidden">항목</span>
+              <span className="visually-hidden">{tx("characters.select.tableColMetric")}</span>
             </th>
             {cards.map((c) => (
               <th key={c.id} scope="col">
@@ -259,7 +262,7 @@ function CompareTable({
                   <ClassArt art={c.art} size={48} />
                   <div className="compare-name">
                     <span>{c.name}</span>
-                    {c.isCurrent && <span className="badge-now">지금 하는 캐릭터</span>}
+                    {c.isCurrent && <span className="badge-now">{tx("characters.activeBadge")}</span>}
                   </div>
                 </div>
               </th>
@@ -291,17 +294,17 @@ function CompareTable({
           ))}
           <tr>
             <th scope="row">
-              <span className="visually-hidden">바꾸기</span>
+              <span className="visually-hidden">{tx("characters.select.tableColAction")}</span>
             </th>
             {cards.map((c) => (
               <td key={c.id}>
                 {c.isCurrent ? (
                   <button type="button" className="start-now" disabled>
-                    지금 하는 캐릭터예요
+                    {tx("characters.currentlyActive")}
                   </button>
                 ) : (
                   <button type="button" className="primary" disabled={busy} onClick={() => onStart(c.id)}>
-                    이 캐릭터로
+                    {tx("characters.switchButton")}
                   </button>
                 )}
               </td>

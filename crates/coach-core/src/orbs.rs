@@ -1,5 +1,6 @@
 //! Which basic orbs can go on an item (spec 6.6.1). The rules are data: `data/orbs.json`.
 
+use crate::Lang;
 use crate::item::{OpenSlots, ParsedItem, Rarity};
 use crate::plan::SlotKind;
 use crate::text::squash;
@@ -29,6 +30,16 @@ pub struct OrbRule {
     pub effect_ko: String,
     pub risk_ko: String,
     pub source_url: String,
+    pub effect_en: String,
+    pub risk_en: String,
+    pub source_url_en: String,
+}
+
+impl OrbRule {
+    pub fn name(&self, lang: Lang) -> &str { lang.pick(&self.name_ko, &self.name_en) }
+    pub fn effect(&self, lang: Lang) -> &str { lang.pick(&self.effect_ko, &self.effect_en) }
+    pub fn risk(&self, lang: Lang) -> &str { lang.pick(&self.risk_ko, &self.risk_en) }
+    pub fn source_url(&self, lang: Lang) -> &str { lang.pick(&self.source_url, &self.source_url_en) }
 }
 
 pub fn orb_rules() -> &'static [OrbRule] {

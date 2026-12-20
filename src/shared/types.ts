@@ -357,7 +357,7 @@ export interface Startup {
   switched: CharacterSwitched | null;
 }
 
-/** `overlay-notice` (spec 6.3): four seconds over the game after a switch from the log, nothing to press. */
+/** `character-switch-notice` (spec 6.3): four seconds over the game after a switch from the log, nothing to press. */
 export interface OverlayNotice {
   titleKo: string;
   bodyKo: string;
@@ -370,6 +370,7 @@ export type CardMode = "overlay" | "toast";
 export type ItemEvalMode = "auto" | "level" | "short" | "detailed";
 
 export interface Settings {
+  language: import("./i18n").Language;
   log_path: string;
   corner: Corner;
   hotkey_eval: string;

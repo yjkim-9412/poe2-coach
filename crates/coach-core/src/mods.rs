@@ -120,8 +120,8 @@ impl ModData {
             let items: ItemFile = serde_json::from_str(include_str!("../data/items.json")).expect("data/items.json");
             let mut by_key: HashMap<String, Vec<u32>> = HashMap::new();
             for s in &mods.stats {
-                for ko in &s.ko {
-                    let hashes = by_key.entry(stat_key(ko)).or_default();
+                for text in s.ko.iter().chain([&s.en]) {
+                    let hashes = by_key.entry(stat_key(text).to_ascii_lowercase()).or_default();
                     if !hashes.contains(&s.hash) {
                         hashes.push(s.hash);
                     }
@@ -133,7 +133,7 @@ impl ModData {
 
     /// The stat numbers a line of item text can be. Several when the same text is a local and a global stat.
     pub fn stats_for(&self, line: &str) -> &[u32] {
-        self.by_key.get(&stat_key(line)).map_or(&[], Vec::as_slice)
+        self.by_key.get(&stat_key(line).to_ascii_lowercase()).map_or(&[], Vec::as_slice)
     }
 
     pub fn stat(&self, hash: u32) -> Option<&StatText> {
@@ -144,12 +144,21 @@ impl ModData {
     /// so for magic and normal items the longest base name inside the line wins; a rare or unique
     /// copy has the base on a line of its own.
     pub fn base_of(&self, item: &ParsedItem) -> Option<&BaseDef> {
-        let line = item.base.trim();
-        let exact = self.bases.iter().find(|b| b.ko == line);
-        if exact.is_some() || !matches!(item.rarity, Rarity::Magic | Rarity::Normal) {
+        self.find_base(&item.base, item.rarity)
+    }
+
+    pub(crate) fn find_base(&self, line: &str, rarity: Rarity) -> Option<&BaseDef> {
+        let line = line.trim();
+        let exact = self.bases.iter().find(|b| b.ko == line || b.en.eq_ignore_ascii_case(line));
+        if exact.is_some() || !matches!(rarity, Rarity::Magic | Rarity::Normal) {
             return exact;
         }
-        self.bases.iter().filter(|b| line.contains(b.ko.as_str())).max_by_key(|b| b.ko.chars().count())
+        let lower = line.to_ascii_lowercase();
+        self.bases.iter()
+            .flat_map(|b| [(&b.ko, b), (&b.en, b)])
+            .filter(|(name, _)| !name.is_empty() && lower.contains(&name.to_ascii_lowercase()))
+            .max_by_key(|(name, _)| name.chars().count())
+            .map(|(_, base)| base)
     }
 
     pub fn base_by_en(&self, en: &str) -> Option<&BaseDef> {

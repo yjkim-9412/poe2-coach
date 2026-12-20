@@ -11,12 +11,12 @@ const verdict = (fit: ItemVerdict["verdict"]): ItemVerdict => ({
 });
 
 test("gem status follows level and marks", () => {
-  expect(gemStatus(10, 8, false, 10)).toBe("완료"); // past levels count as done
-  expect(gemStatus(10, 10, false, 10)).toBe("다음"); // this level
-  expect(gemStatus(10, 12, false, 10)).toBe("예정"); // with a gem at this level, later ones wait
-  expect(gemStatus(9, 12, false, 12)).toBe("다음"); // otherwise the nearest later level
-  expect(gemStatus(5, 12, true, 12)).toBe("완료"); // marked by hand
-  expect(gemStatus(70, 12, false, null)).toBe("완료");
+  expect(gemStatus(10, 8, false, 10)).toBe("done"); // past levels count as done
+  expect(gemStatus(10, 10, false, 10)).toBe("next"); // this level
+  expect(gemStatus(10, 12, false, 10)).toBe("later"); // with a gem at this level, later ones wait
+  expect(gemStatus(9, 12, false, 12)).toBe("next"); // otherwise the nearest later level
+  expect(gemStatus(5, 12, true, 12)).toBe("done"); // marked by hand
+  expect(gemStatus(70, 12, false, null)).toBe("done");
 });
 
 test("next gem level is the smallest planned level at or above the current one", () => {

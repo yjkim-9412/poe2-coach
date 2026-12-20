@@ -1,10 +1,11 @@
 //! What the app's pages can ask for (Tauri commands) and the state behind it.
 
 use crate::paths::{self, FoundPaths};
+use coach_core::Lang;
 use crate::hotkeys::EvalModeNow;
 use crate::characters::{self, Records, FIRST};
 use crate::passives::Tracker;
-use crate::store::{self, CharacterFile, ItemEvalMode, Settings, State as Stored};
+use crate::store::{self, CharacterFile, ItemEvalMode, Settings, State as Stored, TreeFailure};
 use crate::switch::{RosterWrites, Startup};
 use crate::watch::{BuildEntry, Catalog};
 use coach_core::buildfile::{build_planner_dir, export_guide, to_build_file, GuideExport};
@@ -43,14 +44,16 @@ pub struct MarksView {
 }
 
 /// Said when what is changed is no longer the current character's: a switch came in between.
-pub(crate) const SWITCHING: &str = "캐릭터가 바뀌는 중이었어요. 다시 해 주세요.";
+pub(crate) fn switching() -> &'static str {
+    tr!("캐릭터가 바뀌는 중이었어요. 다시 해 주세요.", "A character switch was in progress. Please try again.")
+}
 
-/// Refuses with [`SWITCHING`] when the character a page asked for (`asked`) is not the one in place (`held`).
+/// Refuses with [`switching`] when the character a page asked for (`asked`) is not the one in place (`held`).
 pub(crate) fn same_character(held: &str, asked: &str) -> Result<(), String> {
     if held == asked {
         Ok(())
     } else {
-        Err(SWITCHING.into())
+        Err(switching().into())
     }
 }
 
@@ -152,14 +155,38 @@ pub struct AppState {
 }
 
 impl AppState {
+    pub(crate) fn write_agent_files(&self) -> Result<(), String> {
+        let Some(dir) = self.builds_dir.as_deref().and_then(std::path::Path::parent) else { return Ok(()) };
+        std::env::current_exe()
+            .and_then(|exe| coach_core::agents::write_agent_files(dir, &exe.with_file_name("poe2-coach-cli.exe")))
+            .map_err(|e| tr_format!("에이전트 안내 파일을 생성하지 못했어요({}): {e}", "Failed to generate agent instruction files ({}): {e}", dir.display()))
+    }
+
+    // The catalog caches by file timestamp. Discard those entries on a locale
+    // change, including errors for invalid JSON (normally retried by the watcher).
+    fn reload_builds(&self) {
+        let Some(dir) = &self.builds_dir else { return };
+        let mut builds = self.builds.lock().unwrap();
+        *builds = Catalog::default();
+        let data = GameData::bundled();
+        if builds.scan(dir, data).retry {
+            builds.scan(dir, data);
+        }
+    }
+
+    #[cfg(test)]
     pub fn new(data_dir: PathBuf, builds_dir: Option<PathBuf>, records: Records) -> Self {
+        let settings = store::load_settings(&data_dir);
+        Self::from_settings(data_dir, builds_dir, records, settings)
+    }
+
+    pub fn from_settings(data_dir: PathBuf, builds_dir: Option<PathBuf>, records: Records, settings: Settings) -> Self {
         let (roster, old_layout, roster_read_only) = match records {
             Records::Characters { roster, read_only } => (roster, false, read_only),
             Records::OldLayout => (Roster::default(), true, false),
         };
         let id = roster.current.clone().filter(|_| !old_layout).unwrap_or_else(|| FIRST.to_string());
         let dir = if old_layout { data_dir.clone() } else { characters::char_dir(&data_dir, &id) };
-        let settings = store::load_settings(&data_dir);
         let mut slot = Slot::read(&id, dir);
         if old_layout && !slot.dir.join("character.json").is_file() {
             slot.character = CharacterFile { selected_build: settings.selected_build.clone(), ..CharacterFile::default() };
@@ -242,7 +269,7 @@ impl AppState {
         self.change_gear_of(id, |dir, gear| {
             let mut next = gear.clone();
             let out = change(&mut next.settings);
-            next.save(dir).map_err(|e| format!("장비 동기화 설정을 저장하지 못했어요: {e}"))?;
+            next.save(dir).map_err(|e| tr_format!("장비 동기화 설정을 저장하지 못했어요: {e}", "Could not save gear sync settings: {e}"))?;
             *gear = next;
             Ok(out)
         })
@@ -313,7 +340,7 @@ impl AppState {
         let mut next = slot.character.clone();
         let out = change(&mut next)?;
         if next != slot.character {
-            characters::save_character_file(&slot.dir, &next).map_err(|e| format!("캐릭터 기록을 저장하지 못했어요: {e}"))?;
+            characters::save_character_file(&slot.dir, &next).map_err(|e| tr_format!("캐릭터 기록을 저장하지 못했어요: {e}", "Could not save character records: {e}"))?;
             slot.character = next;
         }
         Ok(out)
@@ -344,7 +371,7 @@ impl AppState {
             return Ok(());
         }
         let roster = self.roster.lock().unwrap();
-        characters::save_roster(&self.data_dir, &roster).map_err(|e| format!("캐릭터 목록을 저장하지 못했어요: {e}"))
+        characters::save_roster(&self.data_dir, &roster).map_err(|e| tr_format!("캐릭터 목록을 저장하지 못했어요: {e}", "Could not save character roster: {e}"))
     }
 
     /// Changes the roster and writes it, both under the roster's lock: the change is kept only once written, with every
@@ -352,15 +379,15 @@ impl AppState {
     /// switch still happens, in memory).
     pub fn change_roster<R>(&self, change: impl FnOnce(&mut Roster) -> Result<R, String>) -> Result<R, String> {
         if self.old_layout {
-            return Err(characters::OLD_LAYOUT_ROSTER.into());
+            return Err(characters::old_layout_roster().into());
         }
         if self.roster_read_only {
-            return Err(characters::READ_ONLY_ROSTER.into());
+            return Err(characters::read_only_roster().into());
         }
         let mut roster = self.roster.lock().unwrap();
         let mut next = roster.clone();
         let out = change(&mut next)?;
-        characters::save_roster(&self.data_dir, &next).map_err(|e| format!("캐릭터 목록을 저장하지 못했어요: {e}"))?;
+        characters::save_roster(&self.data_dir, &next).map_err(|e| tr_format!("캐릭터 목록을 저장하지 못했어요: {e}", "Could not save character roster: {e}"))?;
         *roster = next;
         Ok(out)
     }
@@ -429,10 +456,11 @@ impl AppState {
 
     /// Changes the settings and saves them; they become current only once saved.
     pub fn update_settings(&self, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
-        let mut s = self.settings.lock().unwrap().clone();
+        let mut current = self.settings.lock().unwrap();
+        let mut s = current.clone();
         change(&mut s);
-        store::save_settings(&self.data_dir, &s).map_err(|e| format!("설정을 저장하지 못했어요: {e}"))?;
-        *self.settings.lock().unwrap() = s;
+        store::save_settings(&self.data_dir, &s).map_err(|e| tr_format!("설정을 저장하지 못했어요: {e}", "Could not save settings: {e}"))?;
+        *current = s;
         Ok(())
     }
 }
@@ -509,9 +537,9 @@ pub fn get_plan(state: State<'_, AppState>) -> Option<ResolvedPlan> {
 /// Returns the actual Build Planner path and whether we used a separate copy.
 #[tauri::command]
 pub fn send_to_game(state: State<'_, AppState>) -> Result<GuideExport, String> {
-    let (_, plan) = state.selected_plan().ok_or("오류 없는 빌드를 먼저 골라 주세요.")?;
+    let (_, plan) = state.selected_plan().ok_or(tr!("오류 없는 빌드를 먼저 골라 주세요.", "Select a valid build with no errors first."))?;
     let dir = build_planner_dir()
-        .ok_or("게임 폴더(문서\\My Games\\Path of Exile 2)를 찾지 못했어요. 게임을 한 번 켠 뒤 다시 해 보세요.")?;
+        .ok_or(tr!("게임 폴더(문서\\My Games\\Path of Exile 2)를 찾지 못했어요. 게임을 한 번 켠 뒤 다시 해 보세요.", "Could not find the game folder (Documents\\My Games\\Path of Exile 2). Launch the game once and try again."))?;
     export_guide(&dir, to_build_file(&plan)).map_err(|e| e.to_string())
 }
 
@@ -536,7 +564,7 @@ pub async fn found_paths(app: AppHandle) -> Result<FoundPaths, String> {
 pub async fn choose_log_file(app: AppHandle) -> Result<Option<String>, String> {
     let dialog = app.clone();
     let picked = tauri::async_runtime::spawn_blocking(move || {
-        dialog.dialog().file().set_title("게임 로그 파일 (Client.txt 또는 KakaoClient.txt)").add_filter("게임 로그", &["txt"]).blocking_pick_file()
+        dialog.dialog().file().set_title(tr!("게임 로그 파일 (Client.txt 또는 KakaoClient.txt)", "Select Game Log File (Client.txt or KakaoClient.txt)")).add_filter(tr!("게임 로그", "Game Log"), &["txt"]).blocking_pick_file()
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -574,7 +602,7 @@ pub fn set_level(app: AppHandle, state: State<'_, AppState>, id: String, level: 
 /// Sets the level of character `id` while the progress is its: refused once another character's is in place.
 pub(crate) fn set_level_of(state: &AppState, id: &str, level: u8) -> Result<(), String> {
     if !(1..=100).contains(&level) {
-        return Err("레벨은 1부터 100까지예요.".into());
+        return Err(tr!("레벨은 1부터 100까지예요.", "Level must be between 1 and 100.").into());
     }
     let mut t = state.tracking.lock().unwrap();
     same_character(&t.id, id)?;
@@ -606,9 +634,9 @@ enum MarkError {
 impl MarkError {
     fn message(self) -> String {
         match self {
-            MarkError::Moved => SWITCHING.into(),
-            MarkError::NoBuild => "빌드를 먼저 골라 주세요.".into(),
-            MarkError::Save(e) => format!("완료 표시를 저장하지 못했어요: {e}"),
+            MarkError::Moved => switching().into(),
+            MarkError::NoBuild => tr!("빌드를 먼저 골라 주세요.", "Select a build first.").into(),
+            MarkError::Save(e) => tr_format!("완료 표시를 저장하지 못했어요: {e}", "Could not save completion marks: {e}"),
         }
     }
 }
@@ -701,12 +729,12 @@ const SOLVED_EXILE_URL: &str = "https://app.solvedexile.com/poe2";
 /// An explicit, single clipboard read. Leave the saved gear and tree alone.
 #[tauri::command]
 pub fn sync_character_gems(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    let key = crate::gear::owner(&state).ok_or("빌드와 게임 로그의 추적 캐릭터를 먼저 확인해 주세요.")?;
-    let code = app.clipboard().read_text().map_err(|_| "내 캐릭터의 PoB 코드를 복사해 주세요.")?;
-    let read = coach_core::gear::read_gear(&code).map_err(|_| "장비와 젬이 포함된 내 캐릭터의 PoB 코드를 복사해 주세요.")?;
+    let key = crate::gear::owner(&state).ok_or(tr!("빌드와 게임 로그의 추적 캐릭터를 먼저 확인해 주세요.", "Select a build and verify the tracked character from the game log first."))?;
+    let code = app.clipboard().read_text().map_err(|_| tr!("내 캐릭터의 PoB 코드를 복사해 주세요.", "Copy your character's PoB code first."))?;
+    let read = coach_core::gear::read_gear(&code).map_err(|_| tr!("장비와 젬이 포함된 내 캐릭터의 PoB 코드를 복사해 주세요.", "Copy a character PoB code that includes equipped gear and gems."))?;
     crate::gem_sync::sync(&state, Some(&key), read.gems);
     emit_progress(&app);
-    if crate::gear::owner(&state).as_ref() != Some(&key) { return Err("추적 캐릭터나 빌드가 바뀌었어요.".into()); }
+    if crate::gear::owner(&state).as_ref() != Some(&key) { return Err(tr!("추적 캐릭터나 빌드가 바뀌었어요.", "The tracked character or selected build changed.").into()); }
     if let Some(reason) = state.marks_view().gem_sync.warning { return Err(reason.into()); }
     Ok(())
 }
@@ -715,7 +743,7 @@ pub fn sync_character_gems(app: AppHandle, state: State<'_, AppState>) -> Result
 fn code_to_export(plan: &ResolvedPlan) -> Result<String, String> {
     let code = coach_core::pob::clean_code(plan.plan.pob_code.as_deref().unwrap_or_default());
     if code.is_empty() {
-        return Err("이 빌드에는 PoB 코드(pob_code)가 없어요. 빌드를 조사한 에이전트에게 넣어 달라고 해 보세요.".into());
+        return Err(tr!("이 빌드에는 PoB 코드(pob_code)가 없어요. 빌드를 조사한 에이전트에게 넣어 달라고 해 보세요.", "This build has no PoB code (pob_code). Ask the research agent to add one.").into());
     }
     Ok(code)
 }
@@ -723,12 +751,12 @@ fn code_to_export(plan: &ResolvedPlan) -> Result<String, String> {
 /// Copies the selected build's PoB2 code and opens Solved Exile, to paste it into Import there.
 #[tauri::command]
 pub fn open_in_solved_exile(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    let (_, plan) = state.selected_plan().ok_or("빌드를 먼저 골라 주세요.")?;
+    let (_, plan) = state.selected_plan().ok_or(tr!("빌드를 먼저 골라 주세요.", "Select a build first."))?;
     let code = code_to_export(&plan)?;
-    app.clipboard().write_text(code).map_err(|e| format!("빌드 코드를 복사하지 못했어요: {e}"))?;
+    app.clipboard().write_text(code).map_err(|e| tr_format!("빌드 코드를 복사하지 못했어요: {e}", "Could not copy build code: {e}"))?;
     app.opener()
         .open_url(SOLVED_EXILE_URL, None::<&str>)
-        .map_err(|e| format!("빌드 코드는 복사했지만 Solved Exile을 열지 못했어요: {e}"))
+        .map_err(|e| tr_format!("빌드 코드는 복사했지만 Solved Exile을 열지 못했어요: {e}", "Build code copied, but Solved Exile could not be opened: {e}"))
 }
 
 /// Keeps the tree of a pasted PoB code of the player's character with the selected build (spec 6.7.1).
@@ -761,23 +789,11 @@ pub(crate) fn now_ms() -> i64 {
 /// with that character's build: refused when another character or build is in place by the time it is kept. A paste
 /// always takes the place of the tree kept: it is the newest.
 pub(crate) fn import_tree(state: &AppState, asked: &Origin, code: &str, at: i64) -> Result<(), String> {
-    let (_, plan) = asked.plan(state).ok_or("빌드를 먼저 골라 주세요.")?;
+    let (_, plan) = asked.plan(state).ok_or(tr!("빌드를 먼저 골라 주세요.", "Select a build first."))?;
     let tree = CharacterTree { at: Some(at), ..character_tree(code, &plan, GameData::bundled())? };
     let base = passive_base(state);
     try_change(state, Asked { id: &asked.id, build: Some(&asked.build) }, |file, s| set_tree(s, file, Some(tree), base))
         .map_err(MarkError::message)
-}
-
-/// Why the tree in a character's PoB file was not kept.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum TreeFailure {
-    /// Nothing to keep it with: no build selected, or another character or build in place by then.
-    Skipped,
-    /// It does not fit the selected build (the reason a paste gets), or the file holds no tree. Reading the same file
-    /// again cannot help.
-    Unfit(String),
-    /// `state.json` could not be saved; nothing changed, in memory either. Trying again may help.
-    Unsaved(String),
 }
 
 /// Keeps the tree PoB had open in the character's confirmed PoB file (its XML, saved at `saved`, Unix milliseconds),
@@ -785,7 +801,8 @@ pub(crate) enum TreeFailure {
 /// recent stays (spec 6.6 "내 패시브 트리"): a tree pasted after the file was saved is kept. Whether it was kept.
 pub(crate) fn import_file_tree(state: &AppState, asked: &Origin, xml: &str, saved: i64) -> Result<bool, TreeFailure> {
     let Some((_, plan)) = asked.plan(state) else { return Err(TreeFailure::Skipped) };
-    let tree = CharacterTree { at: Some(saved), ..character_tree(xml, &plan, GameData::bundled()).map_err(TreeFailure::Unfit)? };
+    let tree = coach_core::roadmap::read_character_tree(xml, &plan, GameData::bundled()).map_err(TreeFailure::Unfit)?;
+    let tree = CharacterTree { at: Some(saved), ..tree };
     let mut kept = false;
     let base = passive_base(state);
     let marked = try_change(state, Asked { id: &asked.id, build: Some(&asked.build) }, |file, s| {
@@ -799,7 +816,7 @@ pub(crate) fn import_file_tree(state: &AppState, asked: &Origin, xml: &str, save
     match marked {
         Ok(()) => Ok(kept),
         Err(MarkError::Moved | MarkError::NoBuild) => Err(TreeFailure::Skipped),
-        Err(MarkError::Save(e)) => Err(TreeFailure::Unsaved(format!("패시브 트리를 저장하지 못했어요: {e}"))),
+        Err(MarkError::Save(e)) => Err(TreeFailure::Unsaved(e.to_string())),
     }
 }
 
@@ -821,6 +838,31 @@ pub fn get_settings(state: State<'_, AppState>) -> Settings {
 }
 
 #[tauri::command]
+pub fn set_language(app: AppHandle, state: State<'_, AppState>, language: Lang) -> Result<(), String> {
+    state.update_settings(|s| s.language = language)?;
+    language.activate();
+    // Invalidate in-flight cards before publishing the new language to either WebView.
+    crate::hotkeys::close_card(&app);
+    crate::guide::close(&app);
+    crate::hotkeys::clear_localized_status(&app);
+    let shell = crate::localize_shell(&app).map_err(|e| e.to_string());
+    let _ = app.emit("language-changed", language);
+    let files = state.write_agent_files();
+    refresh_language_views(&state, |event| { let _ = app.emit(event, ()); });
+    crate::gear::refresh_reminders(&app);
+    emit_progress(&app);
+    crate::account_check::refresh(&app, &crate::ai::CHAIN);
+    files.and(shell)
+}
+
+/// Refresh localized build and roster snapshots together, after invalidating cached plan labels.
+fn refresh_language_views(state: &AppState, mut emit: impl FnMut(&'static str)) {
+    state.reload_builds();
+    emit("builds-changed");
+    emit("characters-changed");
+}
+
+#[tauri::command]
 pub fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> Result<(), String> {
     let old = state.settings.lock().unwrap().clone();
     let close_guide = settings.hotkey_guide != old.hotkey_guide || settings.guide_pinned != old.guide_pinned
@@ -831,7 +873,7 @@ pub fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Setti
     let reset = settings.log_path != old.log_path;
     let bindings = crate::hotkeys::Bindings::parse(&settings)?;
     let corner = settings.corner;
-    crate::hotkeys::save(&app, bindings, || state.update_settings(|s| *s = keep_chat_ai(settings, s)))?;
+    crate::hotkeys::save(&app, bindings, || state.update_settings(|s| *s = merge_settings(settings, s)))?;
     crate::set_corner(&app, corner);
     if close_guide { crate::guide::close(&app); }
     if reset { crate::gear::clear_comparison(&app); }
@@ -839,10 +881,19 @@ pub fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Setti
     Ok(())
 }
 
-/// The settings tab's save carries the chat AI it loaded, which may be older than the chat tab's
-/// pick: that one stays.
-fn keep_chat_ai(incoming: Settings, current: &Settings) -> Settings {
-    Settings { chat_ai: current.chat_ai, ..incoming }
+/// Language and chat AI are persisted by their own commands. A stale settings
+/// form must preserve them and the backend-managed key migration fields.
+fn merge_settings(incoming: Settings, current: &Settings) -> Settings {
+    Settings {
+        language: current.language,
+        chat_ai: current.chat_ai,
+        keys_version: current.keys_version,
+        moved_keys: current.moved_keys,
+        // Only character migration can clear these legacy values.
+        character: current.character.clone(),
+        selected_build: current.selected_build.clone(),
+        ..incoming
+    }
 }
 
 /// The chat tab's AI pick.
@@ -876,10 +927,89 @@ mod tests {
     use super::*;
 
     #[test]
+    fn changing_language_persists_and_rechecks_unchanged_build_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("POE2Coach");
+        let builds = root.join("builds");
+        std::fs::create_dir_all(&builds).unwrap();
+        std::fs::write(builds.join("bad.json"), "{").unwrap();
+        std::fs::write(dir.path().join("settings.json"), "{}").unwrap();
+        let state = AppState::new(dir.path().to_owned(), Some(builds), Records::Characters { roster: Roster::default(), read_only: false });
+        let original = state.settings.lock().unwrap().clone();
+        assert_eq!(original.language, Lang::Ko);
+        let change = |lang: Lang| {
+            state.update_settings(|s| s.language = lang).unwrap();
+            lang.with(|| {
+                state.write_agent_files().unwrap();
+                state.reload_builds();
+            });
+            let entries = state.builds.lock().unwrap().entries();
+            entries[0].errors[0].message_ko.clone()
+        };
+        let korean = change(Lang::Ko);
+        let english = change(Lang::En);
+        assert_ne!(english, korean);
+        assert_eq!(std::fs::read_to_string(root.join("CLAUDE.md")).unwrap(), coach_core::agents::CLAUDE_MD_EN);
+        state.update_settings(|s| *s = merge_settings(original, s)).unwrap();
+        assert_eq!(store::load_settings(dir.path()).language, Lang::En);
+        assert_eq!(change(Lang::Ko), korean);
+        assert_eq!(store::load_settings(dir.path()).language, Lang::Ko);
+    }
+
+    #[test]
+    fn language_refresh_publishes_new_character_labels_without_changing_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut roster = Roster::default();
+        roster.characters.push(CharacterRecord {
+            id: "c1".into(), name: Some("Ash".into()), class: Some("몽크".into()), ..Default::default()
+        });
+        roster.current = Some("c1".into());
+        roster.note_seen("Sky", Some("Abyssal Lich"), Some(45), 1);
+        let state = AppState::new(dir.path().into(), None, Records::Characters { roster: roster.clone(), read_only: false });
+        for (lang, class, seen, label) in [
+            (Lang::En, "Monk", "Abyssal Lich", "No PoB file · Syncing via build code"),
+            (Lang::Ko, "몽크", "심연의 리치", "PoB 파일 없음 · 빌드 코드로 동기화"),
+        ] {
+            state.update_settings(|settings| settings.language = lang).unwrap();
+            let mut events = Vec::new();
+            lang.with(|| refresh_language_views(&state, |event| {
+                events.push(event);
+                if event == "characters-changed" {
+                    let view = characters::roster_view(&state);
+                    assert_eq!(view.characters[0].class.as_deref(), Some(class));
+                    assert_eq!(view.seen[0].class.as_deref(), Some(seen));
+                    assert_eq!(view.characters[0].pob.text_ko, label);
+                }
+            }));
+            assert_eq!(events, ["builds-changed", "characters-changed"]);
+            assert_eq!(*state.roster.lock().unwrap(), roster);
+        }
+    }
+
+    #[test]
+    fn record_migration_and_stale_settings_keep_the_key_move_notice() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("settings.json"),
+            r#"{"language":"en","character":"Ash","selected_build":"a.json","hotkey_toggle":"F3","hotkey_guide":""}"#).unwrap();
+        let mut settings = store::load_settings(dir.path());
+        let records = characters::prepare_records(dir.path(), &mut settings);
+        let state = AppState::from_settings(dir.path().into(), None, records, settings);
+        let current = state.settings.lock().unwrap();
+        let stale = Settings { character: Some("old".into()), selected_build: Some("old.json".into()), keys_version: 1, ..Settings::default() };
+        let merged = merge_settings(stale, &current);
+        assert_eq!(merged.language, Lang::En);
+        assert_eq!(merged.keys_version, store::KEYS_VERSION);
+        assert!(merged.moved_keys);
+        assert_eq!((merged.character, merged.selected_build), (None, None));
+        assert_eq!(state.slot.lock().unwrap().character.selected_build.as_deref(), Some("a.json"));
+        assert!(!store::load_settings(dir.path()).moved_keys);
+    }
+
+    #[test]
     fn saving_settings_keeps_the_chosen_chat_ai() {
         let current = Settings { chat_ai: crate::store::ChatAi::Agy, ..Settings::default() };
         let incoming = Settings { hotkey_eval: "F4".into(), ..Settings::default() };
-        let kept = keep_chat_ai(incoming, &current);
+        let kept = merge_settings(incoming, &current);
         assert_eq!(kept.chat_ai, crate::store::ChatAi::Agy);
         assert_eq!(kept.hotkey_eval, "F4");
     }
@@ -916,7 +1046,7 @@ mod tests {
         };
         assert!(clashes("Ctrl+F2", "control+f2"));
         assert!(clashes(" F3", "f3"));
-        assert!(!clashes("F2", "F3"));
+        assert!(!clashes("F2", "F5"));
         assert!(!clashes("Ctrl+F2", "F2"));
     }
 

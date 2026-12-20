@@ -231,7 +231,7 @@ pub fn orb_odds(item: &ParsedItem, reading: &Reading, wanted: &[WantedRank], orb
             });
             Some(OrbOdds {
                 orb_id: orb.id.clone(),
-                name_ko: orb.name_ko.clone(),
+                name_ko: orb.name(crate::Lang::current()).to_owned(),
                 wanted: draw.as_ref().map(|d| d.any.chance as f32),
                 high_tier: draw.as_ref().map(|d| d.any.high as f32),
                 ranks,

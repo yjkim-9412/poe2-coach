@@ -20,7 +20,7 @@ struct Entry {
 #[derive(Default)]
 pub struct Cache {
     entries: BTreeMap<String, Entry>,
-    warnings: BTreeMap<String, &'static str>,
+    warnings: BTreeMap<String, (&'static str, &'static str)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
@@ -43,14 +43,14 @@ impl Cache {
     fn set(&mut self, dir: &Path, key: &str, value: Entry) -> Result<(), String> {
         let mut next = self.entries.clone();
         next.insert(key.into(), value);
-        store::save_json(&dir.join(FILE), &next).map_err(|e| format!("젬을 저장하지 못했어요. {e}"))?;
+        store::save_json(&dir.join(FILE), &next).map_err(|e| tr_format!("젬을 저장하지 못했어요. {e}", "Could not save equipped gems: {e}"))?;
         self.entries = next;
         self.warnings.remove(key);
         Ok(())
     }
 
     pub fn apply(&self, key: &str, marks: &mut Marks) -> Status {
-        let mut status = Status { warning: self.warnings.get(key).copied(), ..Status::default() };
+        let mut status = Status { warning: self.warnings.get(key).map(|&(ko, en)| tr!(ko, en)), ..Status::default() };
         if let Some(entry) = self.entries.get(key) {
             entry.gems.merge_into(marks);
             status.at = Some(entry.at);
@@ -74,16 +74,16 @@ impl Cache {
 
     fn update(&mut self, dir: &Path, key: &str, class: &str, data: Option<CharacterGems>) {
         let Some(data) = data else {
-            self.warnings.insert(key.into(), "장착 젬을 확인하지 못해 이전 기록을 유지했어요.");
+            self.warnings.insert(key.into(), ("장착 젬을 확인하지 못해 이전 기록을 유지했어요.", "Could not read equipped gems; kept the previous record."));
             return;
         };
         if class.is_empty() || !class.eq_ignore_ascii_case(&data.class) {
-            self.warnings.insert(key.into(), "캐릭터 직업과 빌드가 달라 젬은 반영하지 않았어요.");
+            self.warnings.insert(key.into(), ("캐릭터 직업과 빌드가 달라 젬은 반영하지 않았어요.", "Character class does not match the selected build; gems were not updated."));
             return;
         }
         let entry = Entry { at: chrono::Utc::now().timestamp(), level: data.level, gems: data.equipped };
         if self.set(dir, key, entry).is_err() {
-            self.warnings.insert(key.into(), "젬을 저장하지 못해 이전 기록을 유지했어요.");
+            self.warnings.insert(key.into(), ("젬을 저장하지 못해 이전 기록을 유지했어요.", "Could not save gems; kept the previous record."));
         }
     }
 }

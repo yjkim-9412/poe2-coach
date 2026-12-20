@@ -73,7 +73,7 @@ impl ChatState {
     // Keep the destination fixed throughout streaming, without holding a Mutex across await.
     fn begin(&self) -> Result<Busy<'_>, String> {
         if self.busy.swap(true, Ordering::SeqCst) {
-            return Err("대화를 처리하고 있어요. 잠시 후 다시 시도해 주세요.".into());
+            return Err(tr!("대화를 처리하고 있어요. 잠시 후 다시 시도해 주세요.", "Already processing a message. Please try again in a moment.").into());
         }
         Ok(Busy(&self.busy))
     }
@@ -92,9 +92,9 @@ impl Drop for Busy<'_> {
 fn event_line(line: &serde_json::Value) -> Option<String> {
     let card = &line["event"]["card"];
     match card["kind"].as_str()? {
-        "levelUp" => Some(format!("레벨 {}", card["level"].as_u64()?)),
-        "actChanged" => Some(format!("{} 시작", act_label(serde_json::from_value::<ActKey>(card["act"].clone()).ok()?))),
-        "repeatedDeath" => Some(format!("{}에서 {}번째 사망", card["areaId"].as_str()?, card["count"].as_u64()?)),
+        "levelUp" => Some(tr_format!("레벨 {}", "Level {}", card["level"].as_u64()?)),
+        "actChanged" => Some(tr_format!("{} 시작", "Entered {}", act_label(serde_json::from_value::<ActKey>(card["act"].clone()).ok()?))),
+        "repeatedDeath" => Some(tr_format!("{}에서 {}번째 사망", "Death #{1} in {0}", card["areaId"].as_str()?, card["count"].as_u64()?)),
         _ => None,
     }
 }
@@ -136,7 +136,7 @@ pub(crate) fn context(state: &AppState) -> (crate::commands::Origin, Option<std:
 pub async fn chat_send(app: AppHandle, question: String, retry_with: Option<Provider>) -> Result<ChatReply, String> {
     let question = question.trim().to_string();
     if question.is_empty() {
-        return Err("질문을 적어 주세요.".into());
+        return Err(tr!("질문을 적어 주세요.", "Please enter a question.").into());
     }
     let chat = app.state::<ChatState>();
     let _busy = chat.begin()?;
@@ -149,7 +149,7 @@ pub async fn chat_send(app: AppHandle, question: String, retry_with: Option<Prov
         retry_with: choice.and_then(|p| account_check::retry_after(&app, p)),
     };
     if let (Some(p), true) = (choice, order.is_empty()) {
-        return Ok(failed(format!("{}에게 지금 물을 수 없어요.", p.label()), left_out));
+        return Ok(failed(tr_format!("{}에게 지금 물을 수 없어요.", "Cannot ask {} right now.", p.label()), left_out));
     }
     // The answer joins the conversation of the character it was asked for, even after a switch.
     let (origin, plan, ctx) = context(&app.state::<AppState>());
@@ -202,9 +202,9 @@ pub async fn chat_delete(chat: tauri::State<'_, ChatState>, state: tauri::State<
 #[tauri::command]
 pub fn open_link(app: AppHandle, url: String) -> Result<(), String> {
     if !allowed_link(&url) {
-        return Err("POE2 자료 사이트 주소만 열 수 있어요.".into());
+        return Err(tr!("POE2 자료 사이트 주소만 열 수 있어요.", "Only POE2 reference site links can be opened.").into());
     }
-    app.opener().open_url(url, None::<&str>).map_err(|e| format!("주소를 열지 못했어요: {e}"))
+    app.opener().open_url(url, None::<&str>).map_err(|e| tr_format!("주소를 열지 못했어요: {e}", "Could not open link: {e}"))
 }
 
 #[cfg(test)]

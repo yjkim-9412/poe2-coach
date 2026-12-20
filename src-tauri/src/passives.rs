@@ -198,11 +198,11 @@ impl Tracker {
         let matches = self.player.as_ref().is_some_and(|p| p.key == owner && class_matches(&p.class, class));
         passive.watching = matches && !self.ambiguous;
         passive.warning = if self.blocked || self.dirty {
-            Some("패시브 기록 파일을 저장할 수 없어요. 기존 파일을 보존했어요.")
+            Some(tr!("패시브 기록 파일을 저장할 수 없어요. 기존 파일을 보존했어요.", "Could not save the passive history file. The existing file was preserved."))
         } else if self.ambiguous {
-            Some("여러 캐릭터가 감지돼 자동 반영을 멈췄어요. 최신 PoB 코드로 확인해 주세요.")
+            Some(tr!("여러 캐릭터가 감지돼 자동 반영을 멈췄어요. 최신 PoB 코드로 확인해 주세요.", "Multiple characters were detected, so automatic passive syncing paused. Import your latest PoB code to verify."))
         } else if !matches && self.player.is_some() {
-            Some("로그의 캐릭터와 추적 대상 또는 빌드 직업이 달라요.")
+            Some(tr!("로그의 캐릭터와 추적 대상 또는 빌드 직업이 달라요.", "The character in the game log does not match the tracked character or build class."))
         } else {
             None
         };
@@ -234,7 +234,7 @@ impl Tracker {
         }
         if let Some(c) = last {
             marks.partial_tree = !passive.imported;
-            passive.latest = Some(format!("{} {}", c.name, if c.allocated { "할당" } else { "반환" }));
+            passive.latest = Some(format!("{} {}", c.name, if c.allocated { tr!("할당", "allocated") } else { tr!("반환", "refunded") }));
             passive.time = c.at.0.get(11..).map(str::to_owned);
         }
         View { marks, passive }

@@ -9,7 +9,10 @@
     "needs_explicit": false,
     "effect_ko": "일반 아이템을 속성이 1개 있는 마법 아이템으로 업그레이드해요.",
     "risk_ko": "붙는 속성은 고를 수 없어요.",
-    "source_url": "https://poe2db.tw/kr/Orb_of_Transmutation"
+    "source_url": "https://poe2db.tw/kr/Orb_of_Transmutation",
+    "effect_en": "Upgrades a Normal item to a Magic item with 1 random modifier.",
+    "risk_en": "You cannot choose which modifier rolls.",
+    "source_url_en": "https://poe2db.tw/us/Orb_of_Transmutation"
   },
   {
     "id": "augmentation",
@@ -21,7 +24,10 @@
     "needs_explicit": false,
     "effect_ko": "마법 아이템에 무작위 속성을 하나 추가해요.",
     "risk_ko": "남은 자리에 무작위 속성이 붙어요.",
-    "source_url": "https://poe2db.tw/kr/Orb_of_Augmentation"
+    "source_url": "https://poe2db.tw/kr/Orb_of_Augmentation",
+    "effect_en": "Augments a Magic item with 1 new random modifier.",
+    "risk_en": "The open affix slot is filled with a random modifier.",
+    "source_url_en": "https://poe2db.tw/us/Orb_of_Augmentation"
   },
   {
     "id": "regal",
@@ -33,7 +39,10 @@
     "needs_explicit": false,
     "effect_ko": "마법 아이템을 희귀 아이템으로 업그레이드해 속성을 1개 추가해요.",
     "risk_ko": "추가되는 속성은 고를 수 없고, 희귀가 되면 확장의 오브를 더 쓸 수 없어요.",
-    "source_url": "https://poe2db.tw/kr/Regal_Orb"
+    "source_url": "https://poe2db.tw/kr/Regal_Orb",
+    "effect_en": "Upgrades a Magic item to a Rare item and adds 1 random modifier.",
+    "risk_en": "You cannot choose the added modifier, and once Rare you can no longer use Orbs of Augmentation.",
+    "source_url_en": "https://poe2db.tw/us/Regal_Orb"
   },
   {
     "id": "alchemy",
@@ -45,7 +54,10 @@
     "needs_explicit": false,
     "effect_ko": "일반 또는 마법 아이템을 무작위 속성 4개가 포함된 희귀 아이템으로 업그레이드해요.",
     "risk_ko": "속성 4개가 모두 무작위예요.",
-    "source_url": "https://poe2db.tw/kr/Orb_of_Alchemy"
+    "source_url": "https://poe2db.tw/kr/Orb_of_Alchemy",
+    "effect_en": "Upgrades a Normal or Magic item to a Rare item with 4 random modifiers.",
+    "risk_en": "All 4 modifiers are completely random.",
+    "source_url_en": "https://poe2db.tw/us/Orb_of_Alchemy"
   },
   {
     "id": "exalted",
@@ -57,7 +69,10 @@
     "needs_explicit": false,
     "effect_ko": "희귀 아이템에 무작위 속성을 하나 추가해요.",
     "risk_ko": "쓸모없는 속성이 남은 자리를 차지할 수 있어요.",
-    "source_url": "https://poe2db.tw/kr/Exalted_Orb"
+    "source_url": "https://poe2db.tw/kr/Exalted_Orb",
+    "effect_en": "Augments a Rare item with 1 new random modifier.",
+    "risk_en": "An unwanted modifier can take up an open affix slot.",
+    "source_url_en": "https://poe2db.tw/us/Exalted_Orb"
   },
   {
     "id": "chaos",
@@ -69,7 +84,10 @@
     "needs_explicit": true,
     "effect_ko": "희귀 아이템에서 속성 하나를 무작위로 제거하고 새 무작위 속성을 추가해요.",
     "risk_ko": "좋은 속성이 지워질 수 있어요.",
-    "source_url": "https://poe2db.tw/kr/Chaos_Orb"
+    "source_url": "https://poe2db.tw/kr/Chaos_Orb",
+    "effect_en": "Removes 1 random modifier from a Rare item and adds 1 new random modifier.",
+    "risk_en": "It can remove one of the item's good modifiers.",
+    "source_url_en": "https://poe2db.tw/us/Chaos_Orb"
   },
   {
     "id": "annulment",
@@ -81,7 +99,10 @@
     "needs_explicit": true,
     "effect_ko": "아이템에 부여된 속성을 무작위로 하나 제거해요.",
     "risk_ko": "어떤 속성이 지워질지 고를 수 없어요.",
-    "source_url": "https://poe2db.tw/kr/Orb_of_Annulment"
+    "source_url": "https://poe2db.tw/kr/Orb_of_Annulment",
+    "effect_en": "Removes 1 random modifier from an item.",
+    "risk_en": "You cannot choose which modifier is removed.",
+    "source_url_en": "https://poe2db.tw/us/Orb_of_Annulment"
   },
   {
     "id": "divine",
@@ -93,7 +114,10 @@
     "needs_explicit": true,
     "effect_ko": "아이템에 부여된 속성의 수치를 무작위로 다시 정해요.",
     "risk_ko": "수치가 지금보다 낮아질 수도 있어요.",
-    "source_url": "https://poe2db.tw/kr/Divine_Orb"
+    "source_url": "https://poe2db.tw/kr/Divine_Orb",
+    "effect_en": "Randomises the numeric values of all random modifiers on an item.",
+    "risk_en": "Modifier values can roll lower than they currently are.",
+    "source_url_en": "https://poe2db.tw/us/Divine_Orb"
   },
   {
     "id": "vaal",
@@ -105,6 +129,9 @@
     "needs_explicit": false,
     "effect_ko": "아이템에 예측할 수 없는 변화를 주고 타락시켜요.",
     "risk_ko": "타락한 아이템은 더 고칠 수 없고, 결과가 나빠질 수 있어요.",
-    "source_url": "https://poe2db.tw/kr/Vaal_Orb"
+    "source_url": "https://poe2db.tw/kr/Vaal_Orb",
+    "effect_en": "Corrupts an item, modifying it unpredictably.",
+    "risk_en": "Corrupted items can no longer be modified, and the outcome may worsen the item.",
+    "source_url_en": "https://poe2db.tw/us/Vaal_Orb"
   }
 ]

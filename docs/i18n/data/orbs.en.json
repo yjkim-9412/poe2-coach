@@ -1,0 +1,110 @@
+[
+  {
+    "id": "transmutation",
+    "rarity_rank": 1,
+    "name_ko": "진화의 오브",
+    "name_en": "Orb of Transmutation",
+    "rarities": ["normal"],
+    "needs_open": "nothing",
+    "needs_explicit": false,
+    "effect_en": "Upgrades a Normal item to a Magic item with 1 random modifier.",
+    "risk_en": "You cannot choose which modifier rolls.",
+    "source_url_en": "https://poe2db.tw/us/Orb_of_Transmutation"
+  },
+  {
+    "id": "augmentation",
+    "rarity_rank": 2,
+    "name_ko": "확장의 오브",
+    "name_en": "Orb of Augmentation",
+    "rarities": ["magic"],
+    "needs_open": "any",
+    "needs_explicit": false,
+    "effect_en": "Augments a Magic item with 1 new random modifier.",
+    "risk_en": "The open affix slot is filled with a random modifier.",
+    "source_url_en": "https://poe2db.tw/us/Orb_of_Augmentation"
+  },
+  {
+    "id": "regal",
+    "rarity_rank": 3,
+    "name_ko": "제왕의 오브",
+    "name_en": "Regal Orb",
+    "rarities": ["magic"],
+    "needs_open": "nothing",
+    "needs_explicit": false,
+    "effect_en": "Upgrades a Magic item to a Rare item and adds 1 random modifier.",
+    "risk_en": "You cannot choose the added modifier, and once Rare you can no longer use Orbs of Augmentation.",
+    "source_url_en": "https://poe2db.tw/us/Regal_Orb"
+  },
+  {
+    "id": "alchemy",
+    "rarity_rank": 4,
+    "name_ko": "연금술의 오브",
+    "name_en": "Orb of Alchemy",
+    "rarities": ["normal", "magic"],
+    "needs_open": "nothing",
+    "needs_explicit": false,
+    "effect_en": "Upgrades a Normal or Magic item to a Rare item with 4 random modifiers.",
+    "risk_en": "All 4 modifiers are completely random.",
+    "source_url_en": "https://poe2db.tw/us/Orb_of_Alchemy"
+  },
+  {
+    "id": "exalted",
+    "rarity_rank": 7,
+    "name_ko": "엑잘티드 오브",
+    "name_en": "Exalted Orb",
+    "rarities": ["rare"],
+    "needs_open": "any",
+    "needs_explicit": false,
+    "effect_en": "Augments a Rare item with 1 new random modifier.",
+    "risk_en": "An unwanted modifier can take up an open affix slot.",
+    "source_url_en": "https://poe2db.tw/us/Exalted_Orb"
+  },
+  {
+    "id": "chaos",
+    "rarity_rank": 5,
+    "name_ko": "카오스 오브",
+    "name_en": "Chaos Orb",
+    "rarities": ["rare"],
+    "needs_open": "nothing",
+    "needs_explicit": true,
+    "effect_en": "Removes 1 random modifier from a Rare item and adds 1 new random modifier.",
+    "risk_en": "It can remove one of the item's good modifiers.",
+    "source_url_en": "https://poe2db.tw/us/Chaos_Orb"
+  },
+  {
+    "id": "annulment",
+    "rarity_rank": 6,
+    "name_ko": "소멸의 오브",
+    "name_en": "Orb of Annulment",
+    "rarities": ["magic", "rare"],
+    "needs_open": "nothing",
+    "needs_explicit": true,
+    "effect_en": "Removes 1 random modifier from an item.",
+    "risk_en": "You cannot choose which modifier is removed.",
+    "source_url_en": "https://poe2db.tw/us/Orb_of_Annulment"
+  },
+  {
+    "id": "divine",
+    "rarity_rank": 8,
+    "name_ko": "신성한 오브",
+    "name_en": "Divine Orb",
+    "rarities": ["magic", "rare", "unique"],
+    "needs_open": "nothing",
+    "needs_explicit": true,
+    "effect_en": "Randomises the numeric values of all random modifiers on an item.",
+    "risk_en": "Modifier values can roll lower than they currently are.",
+    "source_url_en": "https://poe2db.tw/us/Divine_Orb"
+  },
+  {
+    "id": "vaal",
+    "rarity_rank": 9,
+    "name_ko": "바알 오브",
+    "name_en": "Vaal Orb",
+    "rarities": ["normal", "magic", "rare", "unique"],
+    "needs_open": "nothing",
+    "needs_explicit": false,
+    "effect_en": "Corrupts an item, modifying it unpredictably.",
+    "risk_en": "Corrupted items can no longer be modified, and the outcome may worsen the item.",
+    "source_url_en": "https://poe2db.tw/us/Vaal_Orb"
+  }
+]

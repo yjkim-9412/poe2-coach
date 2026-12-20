@@ -1,3 +1,4 @@
+import { tx } from "../shared/i18n";
 import { useEffect, useState } from "react";
 import { AiLogo } from "../shared/AiLogo";
 import { api, errorText } from "../shared/api";
@@ -8,7 +9,7 @@ import type { AccountView, Provider } from "../shared/types";
 
 /** What the line beside the status icon says. */
 function stateText(a: AccountView, state: AccountState): string {
-  if (state === "usedUp") return "한도 소진";
+  if (state === "usedUp") return tx("accounts.usedUp");
   return signInText(a);
 }
 
@@ -38,9 +39,9 @@ export function AccountsPanel() {
     <div className="accounts">
       <div className="row">
         <button type="button" onClick={refresh} disabled={checking}>
-          새로고침
+          {tx("accounts.refresh")}
         </button>
-        {checking && <span className="small muted">확인 중…</span>}
+        {checking && <span className="small muted">{tx("accounts.checkingEllipsis")}</span>}
       </div>
       <ul className="accounts-list" role="status">
         {accounts.map((a) => {
@@ -60,13 +61,13 @@ export function AccountsPanel() {
                   {s?.plan && <span className="plan">{s.plan}</span>}
                   {canLogIn && (
                     <button type="button" onClick={() => logIn(a.provider)} disabled={signingIn}>
-                      로그인
+                      {tx("accounts.signIn")}
                     </button>
                   )}
                 </div>
                 <p className="account-state">
                   <StatusIcon state={state} />
-                  {state === "checking" ? "확인 중" : stateText(a, state)}
+                  {state === "checking" ? tx("accounts.checking") : stateText(a, state)}
                 </p>
                 {s?.windows.map((w) => (
                   <div key={w.label} className="usage">
@@ -81,10 +82,10 @@ export function AccountsPanel() {
           );
         })}
       </ul>
-      {signingIn && <p className="message ok">로그인 창에서 진행해 주세요. 창을 닫으면 다시 확인해요.</p>}
+      {signingIn && <p className="message ok">{tx("accounts.signingInNotice")}</p>}
       {problem && <p className="message error">{problem}</p>}
-      <p className="small muted accounts-note">묻는 순서: 자동일 때 Claude → Codex → agy (쓸 수 없는 AI는 건너뛰어요)</p>
-      <p className="small muted accounts-note">앱은 API 키나 로그인 정보를 저장하지 않아요.</p>
+      <p className="small muted accounts-note">{tx("accounts.autoOrderNote")}</p>
+      <p className="small muted accounts-note">{tx("accounts.privacyNote")}</p>
     </div>
   );
 }

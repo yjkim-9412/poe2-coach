@@ -1,7 +1,8 @@
+import { tx } from "../shared/i18n";
 import { useState } from "react";
 import {
-  fitLabel, fitMark, fitOf, modeLabel, SWAP_LABEL, modItems, modRows, NO_USEFUL_ORB, ODDS_SOURCE, oddsLines, openSlotsText, orbCallLabel,
-  pctText, rollText, STRONG_LABEL, timeText, verdictOrbText,
+  fitLabel, fitMark, fitOf, modeLabel, swapLabel, modItems, modRows, noUsefulOrb, oddsSource, oddsLines, openSlotsText, orbCallLabel,
+  pctText, rollText, strongLabel, timeText, verdictOrbText,
 } from "../shared/format";
 import type { AppEval, Fit, ItemEval, ItemVerdict, ModReason, ReadMod } from "../shared/types";
 import { api } from "../shared/api";
@@ -11,15 +12,15 @@ import { SaveToGear } from "./gear/SaveToGear";
 
 type Filter = "all" | "strong" | Fit;
 
-const FILTERS: [Filter, string][] = [
-  ["all", "전체"],
-  ["strong", STRONG_LABEL],
+const filterOptions = (): [Filter, string][] => [
+  ["all", tx("items.filterAll")],
+  ["strong", strongLabel()],
   ["fit", fitLabel("fit")],
   ["maybe", fitLabel("maybe")],
   ["poor", fitLabel("poor")],
 ];
 
-const SOURCE_NOTE = `확률은 ${ODDS_SOURCE}로 계산한 추정치예요.`;
+const sourceNote = () => tx("common.oddsSourceNote", { source: oddsSource() });
 
 function matches(e: ItemEval, filter: Filter): boolean {
   if (filter === "all") return true;
@@ -49,10 +50,10 @@ function ModTable({ app, mods }: { app: AppEval; mods: ReadMod[] }) {
     <table>
       <thead>
         <tr>
-          <th>옵션</th>
-          <th>자리</th>
-          <th>등급</th>
-          <th>빌드 순위</th>
+          <th>{tx("items.colMod")}</th>
+          <th>{tx("items.colSide")}</th>
+          <th>{tx("items.colTier")}</th>
+          <th>{tx("items.colRank")}</th>
         </tr>
       </thead>
       <tbody>
@@ -84,15 +85,15 @@ function Chance({ p }: { p: number | null }) {
 
 /** Every orb the app counted, with the AI's call (detailed) or the quick mode's. */
 function OrbTable({ app, verdict }: { app: AppEval; verdict: ItemVerdict | null }) {
-  if (app.orbOdds.length === 0) return <p>{NO_USEFUL_ORB}</p>;
+  if (app.orbOdds.length === 0) return <p>{noUsefulOrb()}</p>;
   return (
     <table>
       <thead>
         <tr>
-          <th>오브</th>
-          <th>원하는 옵션</th>
+          <th>{tx("items.colOrb")}</th>
+          <th>{tx("items.colWanted")}</th>
           <th>{app.highTierKo}</th>
-          <th>판단</th>
+          <th>{tx("items.colCall")}</th>
         </tr>
       </thead>
       <tbody>
@@ -137,7 +138,7 @@ function Detail({ e }: { e: ItemEval }) {
     <div className="detail">
       {v?.swap && (
         <div>
-          <h4>평가 당시 장비와 비교 · {SWAP_LABEL[v.swap.choice]}</h4>
+          <h4>{tx("items.comparisonHeading", { choice: swapLabel(v.swap.choice) })}</h4>
           <p>{v.swap.reason}</p>
         </div>
       )}
@@ -145,47 +146,47 @@ function Detail({ e }: { e: ItemEval }) {
       {strong?.kind === "keyItem" && strong.rollPct !== null && <p className="small muted">{rollText(strong.rollPct)}</p>}
       {app && e.mods && (
         <>
-          <h4>옵션</h4>
+          <h4>{tx("items.sectionMods")}</h4>
           <ModTable app={app} mods={e.mods} />
         </>
       )}
       {v && (
         <>
-          <ModList title="좋은 옵션" mods={v.good_mods} />
-          <ModList title="아쉬운 옵션" mods={v.weak_mods} />
+          <ModList title={tx("items.sectionGoodMods")} mods={v.good_mods} />
+          <ModList title={tx("items.sectionWeakMods")} mods={v.weak_mods} />
         </>
       )}
-      <h4>오브</h4>
+      <h4>{tx("items.sectionOrbs")}</h4>
       {app ? <OrbTable app={app} verdict={v} /> : v && <p>{verdictOrbText(v)}</p>}
       {app?.notesKo.map((n) => (
         <p key={n} className="small muted">
           {n}
         </p>
       ))}
-      <h4>아이템</h4>
+      <h4>{tx("items.sectionItem")}</h4>
       <p className="small muted">
         {item.itemClass}
-        {item.itemLevel !== null && ` · 아이템 레벨 ${item.itemLevel}`}
-        {item.quality !== null && ` · 퀄리티 ${item.quality}%`}
-        {item.corrupted && " · 타락"} · {openSlotsText(e.openSlots, item.rarity)}
+        {item.itemLevel !== null && " · " + tx("items.metaItemLevel", { level: item.itemLevel })}
+        {item.quality !== null && " · " + tx("items.metaQuality", { quality: item.quality })}
+        {item.corrupted && " · " + tx("items.metaCorrupted")} · {openSlotsText(e.openSlots, item.rarity)}
       </p>
       <ul className="small">
         {item.implicits.map((m) => (
-          <li key={`i-${m}`}>{m} (고정)</li>
+          <li key={`i-${m}`}>{tx("items.implicitTag", { mod: m })}</li>
         ))}
         {!e.mods &&
           item.explicits.map((m, i) => (
             <li key={i}>
               {m.text.split("\n").join(" / ")}
-              {m.affix && ` (${m.affix === "prefix" ? "접두어" : "접미어"}${m.tier !== null ? ` ${m.tier}등급` : ""})`}
+              {m.affix && tx("items.explicitAffixTag", { affix: tx(`affix.${m.affix}`), tier: m.tier !== null ? " " + tx("affix.tierLabel", { tier: m.tier }) : "" })}
             </li>
           ))}
       </ul>
       <p className="small muted">
-        {e.build ?? "빌드 없음"} · {e.stage} 기준
-        {e.model && ` · ${e.model === "app" ? "앱 계산" : e.model}`}
+        {e.build ?? tx("items.noBuild")} · {tx("items.stageBasis", { stage: e.stage })}
+        {e.model && ` · ${e.model === "app" ? tx("items.modelApp") : e.model}`}
       </p>
-      {app && <p className="small muted">{SOURCE_NOTE}</p>}
+      {app && <p className="small muted">{sourceNote()}</p>}
       <SaveToGear at={e.at} />
     </div>
   );
@@ -200,7 +201,7 @@ function Row({ e }: { e: ItemEval }) {
     <details className="panel" onToggle={(ev) => setOpen(ev.currentTarget.open)}>
       <summary>
         <span className="head">{e.item.name ? `${e.item.name} (${e.item.base})` : e.item.base}</span>
-        <span className={strong ? "fit strong" : `fit fit-${fit}`}>{strong ? STRONG_LABEL : fitMark(fit)}</span>
+        <span className={strong ? "fit strong" : `fit fit-${fit}`}>{strong ? strongLabel() : fitMark(fit)}</span>
         <span className="line">
           {modeLabel(e.verdict !== null)} · {timeText(e.at, true)}
         </span>
@@ -229,30 +230,29 @@ export function ItemsTab() {
   const shown = evals?.filter((e) => matches(e, filter));
   return (
     <section className="section">
-      <h2>아이템 평가</h2>
+      <h2>{tx("items.heading")}</h2>
       <p className="muted small">
-        게임에서 아이템에 마우스를 올리고 Ctrl+Alt+C를 누른 뒤 평가 키(기본 F2)를 누르면, 현재 빌드 단계의 기준으로 평가해요.
-        {" "}같은 부위의 ‘내 장비’와 자동 비교해요. 열린 카드에서 다른 장비를 복사하고 전환 키(기본 Ctrl+F2)를 누르면 이 카드에서만 비교해요. 다시 누르면 ‘내 장비’로 돌아와요.
-        {" "}빠른 평가 카드에서 상세 평가 키(기본 Shift+F2)를 누르면 같은 아이템을 AI로 이어서 평가해요.
+        {tx("items.instructions")}
+
       </p>
       {modeNow && (
         <p className="small">
-          지금 평가 방식: <strong>{modeLabel(modeNow.detailed)}</strong> ({modeNow.whyKo}) · 설정 탭에서
-          바꿀 수 있어요.
+          {tx("items.currentMode", { mode: modeLabel(modeNow.detailed), why: modeNow.whyKo })}
+
         </p>
       )}
       <div className="row">
         <button type="button" disabled={busy} onClick={() => void evaluate()}>
-          {busy ? "평가 중…" : "클립보드 빠른 평가"}
+          {busy ? tx("items.quickEvalBusy") : tx("items.quickEvalButton")}
         </button>
-        <span className="small muted">버튼을 누르면 복사한 아이템을 한 번 읽고 AI 없이 내역에 저장해요.</span>
+        <span className="small muted">{tx("items.quickEvalHint")}</span>
       </div>
       <StatusLine status={message} />
       <HotkeyPanel />
-      {evals?.length === 0 && <p className="muted">아직 평가한 아이템이 없어요.</p>}
+      {evals?.length === 0 && <p className="muted">{tx("items.empty")}</p>}
       {evals && evals.length > 0 && (
-        <div className="stages" role="group" aria-label="필터">
-          {FILTERS.map(([f, label]) => (
+        <div className="stages" role="group" aria-label={tx("items.filterAriaLabel")}>
+          {filterOptions().map(([f, label]) => (
             <button key={f} type="button" aria-pressed={f === filter} onClick={() => setFilter(f)}>
               {label} {evals.filter((e) => matches(e, f)).length}
             </button>

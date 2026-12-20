@@ -3,7 +3,7 @@
 
 import { actLabel } from "./format";
 import { agoText } from "./gear";
-import type { SyncSource } from "./gear";
+import { language, tx } from "./i18n";
 import type { CharacterCard, ClassArt, PobLine, RosterView } from "./types";
 
 export interface BarView {
@@ -34,44 +34,46 @@ export interface CardView {
 export interface SelectView {
   cards: CardView[];
   preview: CardView | null;
-  startLabel: "이 캐릭터로 시작" | "지금 하는 캐릭터예요";
+  startLabel: string;
   canStart: boolean;
 }
 
-export const UNKNOWN_NAME = "이름 모르는 캐릭터";
 const NONE = "—";
 
 export function nameOf(c: CharacterCard): string {
-  return c.name ?? UNKNOWN_NAME;
+  return c.name ?? tx("characters.unknownName");
 }
 
 function classText(c: CharacterCard): string {
-  return c.class ?? "직업 미확인";
+  return c.class ?? tx("characters.classUnknown");
 }
 
 function levelText(c: CharacterCard): string {
-  return c.level > 0 ? `레벨 ${c.level}` : "레벨 미확인";
+  return c.level > 0 ? tx("characters.level", { level: c.level }) : tx("characters.levelUnknown");
 }
 
-const BARS: { label: string; unit: string; of: (n: number, t: number) => string; key: "roadmap" | "gems" | "gearFit" }[] = [
-  { label: "패시브 로드맵", unit: "개", of: (n, t) => `${n} / ${t}개 찍음`, key: "roadmap" },
-  { label: "스킬 젬", unit: "개", of: (n, t) => `${n} / ${t}개 갖춤`, key: "gems" },
-  { label: "빌드에 맞는 장비", unit: "칸", of: (n, t) => `${n} / ${t}칸`, key: "gearFit" },
-];
+const BARS = ["roadmap", "gems", "gearFit"] as const;
 
 function bars(c: CharacterCard): BarView[] {
-  return BARS.map(({ label, unit, of, key }) => {
+  return BARS.map((key) => {
+    const label = tx(`characters.metrics.${key}Label`);
     const pair = c[key];
-    if (!pair) return { label, text: NONE, pct: 0, aria: `${label} 없음` };
-    const [n, t] = pair;
-    return { label, text: of(n, t), pct: t > 0 ? Math.round((n / t) * 100) : 0, aria: `${label} ${t}${unit} 중 ${n}${unit}` };
+    if (!pair) return { label, text: NONE, pct: 0, aria: tx("characters.metrics.noneAria", { label }) };
+    const [current, total] = pair;
+    const unit = language() === "ko" ? (key === "gearFit" ? "칸" : "개") : "";
+    return {
+      label,
+      text: tx(`characters.metrics.${key}Value`, { taken: current, have: current, fit: current, total }),
+      pct: total > 0 ? Math.round((current / total) * 100) : 0,
+      aria: tx("characters.metrics.progressAria", { label, current, total, unit }),
+    };
   });
 }
 
 /** "지금" for the current character, else how long ago it was last played. */
 export function lastPlayedText(c: CharacterCard, current: boolean, nowMs: number): string {
-  if (current) return "지금";
-  return c.lastPlayed === null ? "기록 없음" : agoText(c.lastPlayed, nowMs);
+  if (current) return tx("characters.activeNow");
+  return c.lastPlayed === null ? tx("characters.noRecord") : agoText(c.lastPlayed, nowMs);
 }
 
 function cardView(c: CharacterCard, current: string | null, nowMs: number): CardView {
@@ -81,9 +83,9 @@ function cardView(c: CharacterCard, current: string | null, nowMs: number): Card
     name: nameOf(c),
     art: c.art,
     line: [classText(c), levelText(c), c.act && actLabel(c.act)].filter(Boolean).join(" · "),
-    build: c.buildTitle ?? "고른 빌드 없음",
+    build: c.buildTitle ?? tx("characters.noBuildSelected"),
     next: c.nextTarget,
-    lastLine: isCurrent ? "지금 하는 캐릭터" : `마지막 플레이 ${lastPlayedText(c, false, nowMs)}`,
+    lastLine: isCurrent ? tx("characters.activeBadge") : tx("characters.lastPlayed", { when: lastPlayedText(c, false, nowMs) }),
     deaths: c.deathsThisStage,
     isCurrent,
     bars: bars(c),
@@ -106,16 +108,10 @@ export function selectView(roster: RosterView, pick: string | null, nowMs = Date
   return {
     cards,
     preview,
-    startLabel: isCurrent ? "지금 하는 캐릭터예요" : "이 캐릭터로 시작",
+    startLabel: isCurrent ? tx("characters.currentlyActive") : tx("characters.startWithThis"),
     canStart: preview !== null && !isCurrent,
   };
 }
-
-const METHOD_TEXT: Record<SyncSource, string> = {
-  code: "빌드 코드로 동기화",
-  file: "PoB 파일 지켜보기",
-  item: "아이템 하나씩",
-};
 
 export interface CompareRow {
   label: string;
@@ -136,22 +132,22 @@ export function compareRows(roster: RosterView, nowMs = Date.now()): CompareRow[
   const bar = (i: number): CompareRow => {
     const views = chars.map((c) => bars(c)[i]);
     return {
-      label: BARS[i].label,
+      label: tx(`characters.metrics.${BARS[i]}Label`),
       cells: views.map((b) => b.text),
-      pct: chars.map((c, j) => (c[BARS[i].key] ? views[j].pct : null)),
+      pct: chars.map((c, j) => (c[BARS[i]] ? views[j].pct : null)),
     };
   };
   return [
-    row("직업·레벨", (c) => `${classText(c)} · ${levelText(c)}`),
-    row("진행 중인 막", (c) => (c.act ? actLabel(c.act) : NONE)),
-    { ...row("고른 빌드", (c) => c.buildTitle ?? "고른 빌드 없음"), strong: true },
+    row(tx("characters.select.rows.classLevel"), (c) => `${classText(c)} · ${levelText(c)}`),
+    row(tx("characters.select.rows.currentAct"), (c) => (c.act ? actLabel(c.act) : NONE)),
+    { ...row(tx("characters.select.rows.build"), (c) => c.buildTitle ?? tx("characters.noBuildSelected")), strong: true },
     bar(0),
     bar(1),
     bar(2),
-    row("다음 목표", (c) => c.nextTarget ?? NONE),
-    row("죽은 횟수 (이번 구간)", (c) => (c.deathsThisStage === null ? NONE : `${c.deathsThisStage}번`)),
-    row("장비 동기화 방법", (c) => METHOD_TEXT[c.gearMethod]),
-    row("마지막 플레이", (c) => lastPlayedText(c, c.id === roster.current, nowMs)),
+    row(tx("characters.select.rows.nextTarget"), (c) => c.nextTarget ?? NONE),
+    row(tx("characters.select.rows.deathsThisStage"), (c) => (c.deathsThisStage === null ? NONE : tx("characters.select.deathsCount", { count: c.deathsThisStage }))),
+    row(tx("characters.select.rows.gearSync"), (c) => tx(`characters.syncMethods.${c.gearMethod}`)),
+    row(tx("characters.select.rows.lastPlayed"), (c) => lastPlayedText(c, c.id === roster.current, nowMs)),
   ];
 }
 
@@ -159,11 +155,10 @@ export function compareRows(roster: RosterView, nowMs = Date.now()): CompareRow[
  * The particle that follows `name` in "…(으)로", as coach-core `text::josa_ro`: "로" after a vowel or ㄹ, "으로" after
  * any other final consonant, "(으)로" when the last character is not a Hangul syllable.
  */
-export function josaRo(name: string): "로" | "으로" | "(으)로" {
-  const last = [...name].pop();
-  const code = last?.codePointAt(0) ?? 0;
-  if (code < 0xac00 || code > 0xd7a3) return "(으)로";
-  const final = (code - 0xac00) % 28;
+export function josaRo(name: string): string {
+  if (language() !== "ko") return "";
+  const final = lastCode(name);
+  if (final === null) return "(으)로";
   return final === 0 || final === 8 ? "로" : "으로";
 }
 
@@ -184,14 +179,14 @@ export function newestOnly<T>(apply: (value: T) => void): (read: Promise<T>) => 
   };
 }
 
-
 function lastCode(name: string): number | null {
   const code = [...name].pop()?.codePointAt(0) ?? 0;
   return code >= 0xac00 && code <= 0xd7a3 ? (code - 0xac00) % 28 : null;
 }
 
 /** The object particle after `name`: "를" after a vowel, "을" after a final consonant, "(을)를" for anything else. */
-export function josaReul(name: string): "을" | "를" | "(을)를" {
+export function josaReul(name: string): string {
+  if (language() !== "ko") return "";
   const final = lastCode(name);
   if (final === null) return "(을)를";
   return final === 0 ? "를" : "을";
@@ -202,15 +197,15 @@ export function josaReul(name: string): "을" | "를" | "(을)를" {
  * for a death line. A switch by hand has no line.
  */
 export function switchLine(name: string, why: "log" | "startup", level: number | null): string {
-  const to = `${name}${josaRo(name)} 바꿨어요.`;
-  if (why === "startup") return `로그를 보니 마지막으로 ${withReul(name)} 했어요. ${to}`;
-  const seen = level === null ? "죽음" : `레벨업(${level})`;
-  return `${to} 로그에 이 캐릭터의 ${seen}이 보였어요.`;
+  if (why === "startup") return tx("app.noticeLine.switchedStartup", { ...nameParams(name), ro: josaRo(name) });
+  return tx(level === null ? "app.noticeLine.switchedDeath" : "app.noticeLine.switchedLevelUp", {
+    name, level, ro: josaRo(name),
+  });
 }
 
 /** The start-up line (spec 6.4 #5), shown only when [`shouldShowStartLine`]. */
 export function startLine(name: string): string {
-  return `지난번 캐릭터 ${name}${josaRo(name)} 시작했어요. 다른 캐릭터로 접속했다면 첫 레벨업 때 저절로 바뀌어요.`;
+  return tx("app.noticeLine.startedWithLast", { name, ro: josaRo(name) });
 }
 
 /** The start-up line is for two or more characters not archived: with one there is nothing to switch to. */
@@ -220,17 +215,21 @@ export function shouldShowStartLine(roster: RosterView): boolean {
 
 /** "몽크 Lv.45" after a name, leaving out an unknown class or level. */
 export function classLevel(cls: string | null, level: number): string {
-  return [cls, level > 0 && `Lv.${level}`].filter(Boolean).join(" ");
+  return [cls, level > 0 && (language() === "ko" ? `Lv.${level}` : tx("characters.level", { level }))].filter(Boolean).join(" ");
+}
+
+export function nameParams(name: string) {
+  return { name, reul: josaReul(name) };
 }
 
 /** `name` with its object particle: "번개몽크를", "검을". */
 export function withReul(name: string): string {
-  return `${name}${josaReul(name)}`;
+  return language() === "ko" ? `${name}${josaReul(name)}` : name;
 }
 
 /** [{떠난 이름}(으)로 되돌리기] on the switch line. */
 export function undoLabel(name: string): string {
-  return `${name}${josaRo(name)} 되돌리기`;
+  return tx("app.noticeLine.switchBack", { name, josa: josaRo(name) });
 }
 
 /** Seconds the switch line stays (spec 6.3). */
@@ -238,9 +237,7 @@ export const SWITCH_LINE_SECONDS = 10;
 
 /** What a 자동 전환 setting does, under its check boxes (settings › 캐릭터). */
 export function autoNote(auto: boolean): string {
-  return auto
-    ? "다른 캐릭터로 접속하면 첫 레벨업이나 죽음 때 바뀌어요. 그 전에는 상단에서 직접 바꿔요."
-    : "상단에서 직접 바꿀 때만 캐릭터가 바뀌어요. 다른 캐릭터의 레벨업 줄은 진행 기록에 쌓지 않아요.";
+  return tx(auto ? "characters.settings.autoSwitchNoteOn" : "characters.settings.autoSwitchNoteOff");
 }
 
 /** The PoB 칸 of a row in settings › 캐릭터 (spec 6.6). `asking` is the "이 파일이 맞나요?" question itself. */
@@ -249,18 +246,12 @@ export interface PobCell {
   head: string;
   fileName: string | null;
   /** The link that opens the file dialog ([다른 파일]); none while asking, where the question has its own. */
-  action: "바꾸기" | "파일 고르기" | "다른 파일" | null;
+  action: string | null;
   /** Why the file's passive tree was not kept. */
   note: string | null;
 }
 
-const POB_ACTION: Record<PobLine["state"], PobCell["action"]> = {
-  linked: "바꾸기",
-  none: "파일 고르기",
-  notFound: "다른 파일",
-  asking: null,
-};
-
 export function pobCell(pob: PobLine): PobCell {
-  return { kind: pob.state, head: pob.textKo, fileName: pob.fileName, action: POB_ACTION[pob.state], note: pob.treeKo };
+  const action = pob.state === "asking" ? null : tx(`characters.pob.cellActions.${pob.state}`);
+  return { kind: pob.state, head: pob.textKo, fileName: pob.fileName, action, note: pob.treeKo };
 }

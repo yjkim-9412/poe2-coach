@@ -1,3 +1,4 @@
+import { tx } from "../shared/i18n";
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../shared/api";
 import { cardTitle, timeText, todayKey } from "../shared/format";
@@ -14,8 +15,8 @@ export function ProgressTab() {
 
   return (
     <section className="section">
-      <h2>오늘 있었던 일</h2>
-      {lines.length === 0 && <p className="muted">아직 기록이 없어요. 게임을 하면 레벨업, 새 막, 반복 사망 기록이 여기에 표시돼요.</p>}
+      <h2>{tx("progress.heading")}</h2>
+      {lines.length === 0 && <p className="muted">{tx("progress.empty")}</p>}
       <div className="list">
         {lines.map((l, i) => (
           <div key={i} className="panel">

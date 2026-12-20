@@ -1,3 +1,4 @@
+import { tx, language } from "../../shared/i18n";
 import { useState } from "react";
 import { ro } from "../../shared/gear";
 import { gearApi } from "../../shared/gearApi";
@@ -10,14 +11,14 @@ export function SaveToGear({ at }: { at: string }) {
 
   const save = async () => {
     setSaving(true);
-    setStatus(await statusOf(gearApi.saveEvaluated(at).then((part) => `내 장비 › ${part}${ro(part)} 저장했어요.`)));
+    setStatus(await statusOf(gearApi.saveEvaluated(at).then((part) => tx("gear.saveToGear.saved", { part, particle: language() === "ko" ? ro(part) : "" }))));
     setSaving(false);
   };
 
   return (
     <>
       <button type="button" onClick={() => void save()} disabled={saving}>
-        {saving ? "저장하는 중…" : "내 장비로 저장"}
+        {saving ? tx("gear.saveToGear.saving") : tx("gear.saveToGear.button")}
       </button>
       <StatusLine status={status} />
     </>

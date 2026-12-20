@@ -3,6 +3,7 @@
 //! log, and the AI review of one slot. Nothing here reads the game's memory or screen or sends it input; the
 //! AI gets the item, the build's wishes and the resistances, never a character or account name or the code.
 
+use coach_core::Lang;
 use crate::account_check;
 use crate::characters::{self, PobLine};
 use crate::ai;
@@ -95,7 +96,7 @@ impl Confirmed {
     fn save(&mut self, dir: &Path, store: &GearStore) {
         self.snapshot = Self::fingerprint(store);
         if let Err(e) = store::save_json(&dir.join(COMPARISON_FILE), self) {
-            eprintln!("장비 비교 기준을 저장하지 못했어요. {e}");
+            eprintln!("{}", tr_format!("장비 비교 기준을 저장하지 못했어요. {e}", "Could not save gear comparison baseline: {e}"));
         }
     }
 
@@ -147,11 +148,11 @@ impl Gear {
 
     /// The item in `slot` of `store` (the current character's gear) with the time it was confirmed for `current`.
     fn baseline(&self, current: Option<Owner>, slot: GearSlot, store: &GearStore) -> Result<(GearItem, i64), &'static str> {
-        let current = current.ok_or("추적 캐릭터와 빌드 확인 필요")?;
-        let item = store.current.as_ref().and_then(|s| s.items.get(&slot)).ok_or("내 장비에 같은 부위를 저장해 주세요")?;
+        let current = current.ok_or(tr!("추적 캐릭터와 빌드 확인 필요", "Verify tracked character and build first"))?;
+        let item = store.current.as_ref().and_then(|s| s.items.get(&slot)).ok_or(tr!("내 장비에 같은 부위를 저장해 주세요", "Save this slot in My Gear first"))?;
         let confirmed = self.confirmed.lock().unwrap();
         let at = confirmed.slots.get(&slot).filter(|_| confirmed.owner.as_ref() == Some(&current))
-            .ok_or("이 캐릭터로 내 장비를 동기화해 주세요")?;
+            .ok_or(tr!("이 캐릭터로 내 장비를 동기화해 주세요", "Sync My Gear for this character first"))?;
         Ok((item.clone(), *at))
     }
 
@@ -173,10 +174,10 @@ impl Gear {
 /// Alternate comparison is owned exclusively by the current evaluation card.
 pub fn copied_comparison(card: &ItemCard, wanted: &[WantedRank], parsed: &ParsedItem) -> Result<Comparison, &'static str> {
     if reference_slot(&card.item)? != reference_slot(parsed)? {
-        return Err("후보와 같은 부위의 장비를 복사해 주세요");
+        return Err(tr!("후보와 같은 부위의 장비를 복사해 주세요", "Copy an item for the same slot as the candidate"));
     }
-    if parsed.has_headers && !parsed.advanced { return Err("비교할 장비의 옵션을 다시 복사해 주세요"); }
-    let saved = GearItem::from_evaluated(&serde_json::json!(parsed)).ok_or("비교할 장비를 읽지 못했어요")?;
+    if parsed.has_headers && !parsed.advanced { return Err(tr!("비교할 장비의 옵션을 다시 복사해 주세요", "Copy the reference item's mods again (Ctrl+Alt+C)")); }
+    let saved = GearItem::from_evaluated(&serde_json::json!(parsed)).ok_or(tr!("비교할 장비를 읽지 못했어요", "Could not parse the reference item"))?;
     compare_to(&card.item, &card.mods, &saved, now(), wanted, true)
 }
 
@@ -185,13 +186,14 @@ pub fn comparison(app: &AppHandle, card: &ItemCard, wanted: &[WantedRank]) -> Co
     let state = app.state::<AppState>();
     let current = owner(&state);
     let store = state.slot.lock().unwrap().gear.clone();
-    let result = if reference_slot(&card.item) == Ok("반지") {
+    let slots = coach_core::orbs::slots_for_item_class(&card.item.item_class);
+    let result = if matches!(slots.as_slice(), [coach_core::plan::SlotKind::Ring1, coach_core::plan::SlotKind::Ring2]) {
         let rings = [GearSlot::RingLeft, GearSlot::RingRight].into_iter()
             .filter_map(|slot| gear.baseline(current.clone(), slot, &store).ok().map(|(item, at)| (slot, item, at)))
             .collect::<Vec<_>>();
         ring_for(&card.item, &rings).and_then(|(slot, saved, at)| {
             let mut result = compare(&card.item, &card.mods, saved, *at, wanted)?;
-            if let Comparison::Ready { slot: label, .. } = &mut result { *label = slot.label_ko(); }
+            if let Comparison::Ready { slot: label, .. } = &mut result { *label = slot.label(Lang::current()); }
             Ok(result)
         })
     } else {
@@ -206,18 +208,23 @@ pub fn comparison(app: &AppHandle, card: &ItemCard, wanted: &[WantedRank]) -> Co
 // Never guess a side when both rings fit. Prefer a unique base, then exact implicit rolls.
 fn ring_for<'a>(candidate: &ParsedItem, rings: &'a [(GearSlot, GearItem, i64)]) -> Result<&'a (GearSlot, GearItem, i64), &'static str> {
     match rings {
-        [] => Err("내 장비에 반지를 동기화해 주세요"),
+        [] => Err(tr!("내 장비에 반지를 동기화해 주세요", "Sync your rings in My Gear first")),
         [one] => Ok(one),
         _ => {
             let data = coach_core::mods::ModData::bundled();
-            let base = data.base_of(candidate).ok_or("반지 종류 확인 필요")?;
+            let base = data.base_of(candidate).ok_or(tr!("반지 종류 확인 필요", "Could not identify ring base type"))?;
             let same_base = |item: &GearItem| data.base_of(&item.to_parsed()).is_some_and(|b| b.ko == base.ko);
             let mut bases = rings.iter().filter(|(_, item, _)| same_base(item));
             if let (Some(one), None) = (bases.next(), bases.next()) { return Ok(one); }
-            let mut same = rings.iter().filter(|(_, item, _)| same_base(item) && item.implicits == candidate.implicits);
+            // The saved snapshot and the current client may use different languages.
+            let candidate = GearItem::from_evaluated(&serde_json::json!(candidate))
+                .ok_or(tr!("반지 종류 확인 필요", "Could not identify ring base type"))?;
+            let mut same = rings.iter().filter(|(_, item, _)| {
+                same_base(item) && item.localized(Lang::current()).implicits == candidate.implicits
+            });
             match (same.next(), same.next()) {
                 (Some(one), None) => Ok(one),
-                _ => Err("비교할 반지를 직접 복사해 주세요"),
+                _ => Err(tr!("비교할 반지를 직접 복사해 주세요", "Copy the specific ring you want to compare")),
             }
         }
     }
@@ -378,19 +385,12 @@ fn payload(app: &AppHandle) -> GearPayload {
         id: id.clone(),
         gem_sync: state.marks_view().gem_sync,
         view,
-        last: store.last.clone(),
+        last: store.last_result(),
         next_nudge_level: if store.settings.nudge_level { nudger.next_level(last_sync(&store)) } else { None },
         nudge: nudger.pending().cloned(),
         settings: store.settings,
         reviews,
         pob,
-    }
-}
-
-/// `dir` is the folder held with the store.
-fn save(dir: &Path, store: &GearStore) {
-    if let Err(e) = store.save(dir) {
-        eprintln!("장비 목록을 저장하지 못했어요: {e}");
     }
 }
 
@@ -410,7 +410,7 @@ fn show_toast(app: &AppHandle, toast: &GearToast) {
         CardMode::Toast => {
             let (title, body) = match toast {
                 GearToast::Synced { title_ko, lines } => (
-                    format!("동기화했어요 · {title_ko}"),
+                    tr_format!("동기화했어요 · {title_ko}", "Synced · {title_ko}"),
                     lines.iter().map(|l| format!("{} {}", l.part_ko, l.short_ko)).collect::<Vec<_>>().join("\n"),
                 ),
                 GearToast::Nudge { nudge } => (format!("{} · {}", nudge.title_ko, nudge.line_ko), nudge.hint_ko.clone()),
@@ -427,7 +427,7 @@ fn synced_toast(view: &GearView, slots: &[GearSlot]) -> GearToast {
         .filter(|s| slots.contains(&s.slot))
         .map(|s| ToastLine { part_ko: s.part_ko.clone(), short_ko: s.short_ko.clone(), bad: s.better_before || s.verdict == Verdict::Poor })
         .collect();
-    GearToast::Synced { title_ko: format!("바뀐 장비 {}개", slots.len()), lines }
+    GearToast::Synced { title_ko: tr_count!(slots.len(), "바뀐 장비 {}개", "{} slot changed", "{} slots changed", slots.len()), lines }
 }
 
 /// Takes what a sync read, saves it, and tells the screens. A failure keeps the gear and is said on the bar.
@@ -471,7 +471,7 @@ pub(crate) fn announce_sync(app: &AppHandle, id: &str, outcome: Option<SyncOutco
                 let (app, id) = (app.clone(), id.to_string());
                 tauri::async_runtime::spawn(async move {
                     if let Err(e) = review_slot(&app, slot, false, &id).await {
-                        eprintln!("{} AI 리뷰를 받지 못했어요: {e}", slot.label_ko());
+                        eprintln!("{}", tr_format!("{} AI 리뷰를 받지 못했어요: {e}", "Could not fetch AI review for {}: {e}", slot.label(Lang::current())));
                     }
                     emit_changed(&app);
                 });
@@ -492,14 +492,22 @@ pub(crate) fn sync_store(state: &AppState, gear: &Gear, id: &str, source: SyncSo
     let mut read = text.and_then(read_gear);
     let gems = read.as_mut().ok().and_then(|r| r.gems.take());
     let synced = state.change_gear_of(id, |dir, store| {
-        let outcome = match read {
-            Ok(read) => Some(store.apply(read, source, now, level)),
+        // Publish the new snapshot only once it has reached this character's folder.
+        let mut next = store.clone();
+        let mut outcome = match read {
+            Ok(read) => Some(next.apply(read, source, now, level)),
             Err(e) => {
-                store.fail(&e, source, now);
+                next.fail(&e, source, now);
                 None
             }
         };
-        save(dir, store);
+        if let Err(e) = next.save(dir) {
+            eprintln!("{}", tr_format!("장비 목록을 저장하지 못했어요: {e}", "Could not save gear: {e}"));
+            store.fail(&GearError::Save(e.to_string()), source, now);
+            outcome = None;
+        } else {
+            *store = next;
+        }
         Ok((outcome, store.settings.after, store.clone()))
     });
     let Ok((outcome, after, store)) = synced else { return (None, AfterSync::default()) };
@@ -529,9 +537,9 @@ async fn review_slot(app: &AppHandle, slot: GearSlot, again: bool, id: &str) -> 
         let slot = state.slot.lock().unwrap();
         (slot.origin(), slot.gear.clone())
     };
-    let (build, plan) = origin.plan(&state).ok_or("빌드를 먼저 골라 주세요. 코치 창의 빌드 가이드에서 고를 수 있어요.")?;
+    let (build, plan) = origin.plan(&state).ok_or(tr!("빌드를 먼저 골라 주세요. 코치 창의 빌드 가이드에서 고를 수 있어요.", "Select a build first in the Coach window's Build Guide tab."))?;
     same_character(&origin.id, id)?;
-    let ask = review_request(&store, &plan, slot).ok_or("이 부위에는 리뷰할 장비가 없거나, 지금 레벨의 빌드 단계가 없어요.")?;
+    let ask = review_request(&store, &plan, slot).ok_or(tr!("이 부위에는 리뷰할 장비가 없거나, 지금 레벨의 빌드 단계가 없어요.", "No item in this slot to review, or no build stage matches your current level."))?;
     let key = cache_key(&ask);
     if !again {
         if let Some(answer) = state.saved_review(&key).as_ref().and_then(Answer::of) {
@@ -553,7 +561,7 @@ async fn review_slot(app: &AppHandle, slot: GearSlot, again: bool, id: &str) -> 
         "itemKey": item_key, "source": "gear", "slot": slot,
     });
     if let Err(e) = store::append_item_eval(&origin.dir, &record) {
-        eprintln!("평가 기록을 저장하지 못했어요: {e}");
+        eprintln!("{}", tr_format!("평가 기록을 저장하지 못했어요: {e}", "Could not save evaluation record: {e}"));
     }
     let _ = app.emit("items-changed", ());
     Ok(Review::Answered(Answer { verdict, model: by.label().to_string(), at: chrono::Local::now().to_rfc3339() }))
@@ -605,7 +613,7 @@ pub fn gear_save_settings(app: AppHandle, id: String, settings: GearSettings) ->
 pub(crate) fn save_settings(state: &AppState, id: &str, settings: GearSettings) -> Result<(), String> {
     let before = state.change_gear_settings(id, |s| std::mem::replace(s, settings.clone()))?;
     if let Err(e) = characters::note_gear_choice(state, id, &before, &settings) {
-        eprintln!("고른 동기화 방법을 캐릭터 기록에 적지 못했어요: {e}");
+        eprintln!("{}", tr_format!("고른 동기화 방법을 캐릭터 기록에 적지 못했어요: {e}", "Could not record selected sync method in character data: {e}"));
     }
     Ok(())
 }
@@ -614,7 +622,7 @@ pub(crate) fn save_settings(state: &AppState, id: &str, settings: GearSettings) 
 #[tauri::command]
 pub async fn gear_pick_file(app: AppHandle) -> Result<Option<String>, String> {
     let picked = tauri::async_runtime::spawn_blocking(move || {
-        app.dialog().file().set_title("지켜볼 Path of Building 파일").add_filter("PoB 빌드", &["xml"]).blocking_pick_file()
+        app.dialog().file().set_title(tr!("지켜볼 Path of Building 파일", "Select Path of Building File to Watch")).add_filter(tr!("PoB 빌드", "PoB Build"), &["xml"]).blocking_pick_file()
     })
     .await
     .map_err(|e| e.to_string())?;
@@ -641,7 +649,12 @@ pub fn gear_save_evaluated(app: AppHandle, at: String) -> Result<String, String>
     }
     crate::hotkeys::close_card(&app);
     emit_changed(&app);
-    Ok(slot.label_ko().to_string())
+    Ok(slot.label(Lang::current()).to_string())
+}
+
+pub fn refresh_reminders(app: &AppHandle) {
+    app.state::<Gear>().nudgers.lock().unwrap().clear();
+    emit_changed(app);
 }
 
 /// The current character's item evaluation saved at `at`, in its folder, goes into its gear, placed by its build.
@@ -656,15 +669,17 @@ pub(crate) fn save_evaluated_with(state: &AppState, at: &str, now: i64, between:
     let record = store::list_item_evals(&origin.dir, SAVED_SCAN)
         .into_iter()
         .find(|r| r["at"].as_str() == Some(at))
-        .ok_or("저장할 평가를 찾지 못했어요.")?;
-    let item = GearItem::from_evaluated(&record["item"]).ok_or("이 아이템은 장비로 저장할 수 없어요.")?;
+        .ok_or(tr!("저장할 평가를 찾지 못했어요.", "Could not find the saved evaluation."))?;
+    let item = GearItem::from_evaluated(&record["item"]).ok_or(tr!("이 아이템은 장비로 저장할 수 없어요.", "This item cannot be saved as equipped gear."))?;
     let plan = origin.plan(state).map(|(_, p)| p);
     between();
     // The item and the plan are that character's: they go into its gear only.
     state.change_gear_of(&origin.id, |dir, store| {
-        let slot = place(store, plan.as_deref(), &item).ok_or("어느 부위에 끼는 아이템인지 알 수 없어요.")?;
-        store.put_item(slot, item, now);
-        save(dir, store);
+        let slot = place(store, plan.as_deref(), &item).ok_or(tr!("어느 부위에 끼는 아이템인지 알 수 없어요.", "Could not determine which gear slot this item belongs to."))?;
+        let mut next = store.clone();
+        next.put_item(slot, item, now);
+        next.save(dir).map_err(|e| tr_format!("장비를 저장하지 못했어요. {e}", "Could not save gear: {e}"))?;
+        *store = next;
         Ok(slot)
     })
 }

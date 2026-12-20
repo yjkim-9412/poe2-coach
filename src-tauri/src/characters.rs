@@ -2,12 +2,13 @@
 //! old single-character records into the first character (spec 6.8), and each character's PoB file (spec 6.6).
 
 use crate::chat::ChatState;
-use crate::commands::{emit_progress, import_file_tree, AppState, Gate, Origin, TreeFailure};
+use crate::commands::{emit_progress, import_file_tree, AppState, Gate, Origin};
 use crate::gear::{self, Gear};
 use crate::paths;
-use crate::store::{self, CharacterFile, PobLink, Settings};
+use crate::store::{self, CharacterFile, PobLink, Settings, TreeFailure};
 use crate::switch::{self, SwitchWhy};
-use coach_core::classes::{class_art, ClassArt};
+use coach_core::classes::{class_art, localize_class, ClassArt};
+use coach_core::Lang;
 use coach_core::gamedata::GameData;
 use coach_core::gear::{AfterSync, GearSettings, GearStore, SyncOutcome, SyncSource};
 use coach_core::gear_view::gear_view;
@@ -16,7 +17,7 @@ use coach_core::pob;
 use coach_core::pob_pick::{pick, same_file, scan, PobFile};
 use coach_core::progress::{act_of, next_target, ActKey};
 use coach_core::roadmap::{roadmap, Roadmap};
-use coach_core::roster::{CharacterRecord, Roster, SeenRecord, UNKNOWN};
+use coach_core::roster::{CharacterRecord, Roster, SeenRecord, unknown_character};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
@@ -75,29 +76,33 @@ pub enum Records {
 /// when settings have none. Once the move has committed, the old `character` and `selected_build` keys leave
 /// `settings.json`. Only the move itself can fail, and then the run uses the old files (`OldLayout`) and the
 /// next start redoes the move; everything else is logged and the run goes on.
-pub fn prepare(data_dir: &Path) -> Records {
-    prepare_with(data_dir, Ops::REAL)
+pub fn prepare_records(data_dir: &Path, settings: &mut Settings) -> Records {
+    prepare_with(data_dir, settings, Ops::REAL)
 }
 
-fn prepare_with(data_dir: &Path, ops: Ops) -> Records {
-    let mut settings = store::load_settings(data_dir);
+#[cfg(test)]
+fn prepare(data_dir: &Path) -> Records {
+    prepare_records(data_dir, &mut store::load_settings(data_dir))
+}
+
+fn prepare_with(data_dir: &Path, settings: &mut Settings, ops: Ops) -> Records {
     let restored = if (!data_dir.join(ROSTER_FILE).exists() || marker(data_dir).exists()) && settings.log_path.is_file() {
         restore(&settings.log_path, RESTORE_BYTES).ok()
     } else {
         None
     };
-    let (roster, read_only) = match start(data_dir, &settings, restored.as_ref(), ops) {
+    let (roster, read_only) = match start(data_dir, settings, restored.as_ref(), ops) {
         Ok(started) => started,
         Err(e) => {
-            eprintln!("기록을 캐릭터 폴더로 옮기지 못했어요. 이번에는 옛 위치에서 쓰고, 다음에 켤 때 다시 해 볼게요: {e}");
+            eprintln!("{}", tr_format!("기록을 캐릭터 폴더로 옮기지 못했어요. 이번에는 옛 위치에서 쓰고, 다음에 켤 때 다시 해 볼게요: {e}", "Could not migrate records to per-character folders; using legacy layout for this run and retrying next launch: {e}"));
             return Records::OldLayout;
         }
     };
     if !read_only && (settings.character.is_some() || settings.selected_build.is_some()) {
         settings.character = None;
         settings.selected_build = None;
-        if let Err(e) = store::save_settings(data_dir, &settings) {
-            eprintln!("설정에서 옛 캐릭터 항목을 지우지 못했어요(다음에 켤 때 다시 해요): {e}");
+        if let Err(e) = store::save_settings(data_dir, settings) {
+            eprintln!("{}", tr_format!("설정에서 옛 캐릭터 항목을 지우지 못했어요(다음에 켤 때 다시 해요): {e}", "Could not clear legacy character setting (will retry on next launch): {e}"));
         }
     }
     Records::Characters { roster, read_only }
@@ -139,7 +144,7 @@ fn start(data_dir: &Path, legacy: &Settings, restored: Option<&Restored>, ops: O
         }
         // Nothing to redo it from: the marker is stale and the folders are the truth. Never wipe them.
         if let Err(e) = (ops.remove_marker)(data_dir) {
-            eprintln!("옮기는 중 표시를 지우지 못했어요: {e}");
+            eprintln!("{}", tr_format!("옮기는 중 표시를 지우지 못했어요: {e}", "Could not clear migration marker: {e}"));
         }
     }
     match (ops.read)(&roster_path) {
@@ -152,9 +157,9 @@ fn start(data_dir: &Path, legacy: &Settings, restored: Option<&Restored>, ops: O
                 // Never overwritten: kept aside.
                 let aside = free_name(data_dir, "characters.json.broken");
                 match std::fs::rename(&roster_path, &aside) {
-                    Ok(()) => eprintln!("characters.json을 읽지 못해({e}) {}로 옮겨 두었어요.", aside.display()),
+                    Ok(()) => eprintln!("{}", tr_format!("characters.json을 읽지 못해({e}) {}로 옮겨 두었어요.", "Could not read characters.json ({e}); moved aside to {}.", aside.display())),
                     Err(e) => {
-                        eprintln!("읽지 못한 characters.json을 옮기지 못했어요: {e}");
+                        eprintln!("{}", tr_format!("읽지 못한 characters.json을 옮기지 못했어요: {e}", "Could not move unreadable characters.json aside: {e}"));
                         return Ok((rebuild_in_memory(data_dir), true));
                     }
                 }
@@ -162,13 +167,13 @@ fn start(data_dir: &Path, legacy: &Settings, restored: Option<&Restored>, ops: O
         },
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => {
-            eprintln!("characters.json을 지금은 읽지 못해요. 이번에는 폴더 목록으로만 쓰고 저장하지 않아요: {e}");
+            eprintln!("{}", tr_format!("characters.json을 지금은 읽지 못해요. 이번에는 폴더 목록으로만 쓰고 저장하지 않아요: {e}", "Could not read characters.json right now; using folder list in read-only mode for this session: {e}"));
             return Ok((rebuild_in_memory(data_dir), true));
         }
     }
     if let Some(roster) = rebuild_from_folders(data_dir) {
         if let Err(e) = (ops.save)(data_dir, &roster) {
-            eprintln!("캐릭터 목록을 저장하지 못했어요(다음에 켤 때 다시 해요): {e}");
+            eprintln!("{}", tr_format!("캐릭터 목록을 저장하지 못했어요(다음에 켤 때 다시 해요): {e}", "Could not save character roster (will retry on next launch): {e}"));
         }
         leftovers(data_dir, &ops);
         return Ok((roster, false));
@@ -200,7 +205,7 @@ fn settle(data_dir: &Path, mut roster: Roster, ops: &Ops) -> Roster {
     if first.is_some() {
         roster.current = first;
         if let Err(e) = (ops.save)(data_dir, &roster) {
-            eprintln!("캐릭터 목록을 저장하지 못했어요: {e}");
+            eprintln!("{}", tr_format!("캐릭터 목록을 저장하지 못했어요: {e}", "Could not save character roster: {e}"));
         }
     }
     roster
@@ -208,7 +213,7 @@ fn settle(data_dir: &Path, mut roster: Roster, ops: &Ops) -> Roster {
 
 fn leftovers(data_dir: &Path, ops: &Ops) {
     if let Err(e) = (ops.remove_old)(data_dir) {
-        eprintln!("옮기고 남은 옛 기록 파일을 지우지 못했어요(다음에 켤 때 다시 지워요): {e}");
+        eprintln!("{}", tr_format!("옮기고 남은 옛 기록 파일을 지우지 못했어요(다음에 켤 때 다시 지워요): {e}", "Could not remove leftover migrated files (will retry on next launch): {e}"));
     }
 }
 
@@ -338,11 +343,17 @@ fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
 // ---- The character's PoB file (spec 6.6 "캐릭터의 PoB 파일 고르기", "내 패시브 트리") ----
 
 /// Said for [맞아요] when no file is asked about.
-const NOTHING_TO_CONFIRM: &str = "확인할 PoB 파일이 없어요.";
+fn nothing_to_confirm() -> &'static str {
+    tr!("확인할 PoB 파일이 없어요.", "There is no pending PoB file to confirm.")
+}
 /// Said for [맞아요] on a file that is no longer the one asked about.
-const NOT_SHOWN: &str = "물어본 파일이 그사이 바뀌었어요. 다시 확인해 주세요.";
+fn proposal_changed() -> &'static str {
+    tr!("물어본 파일이 그사이 바뀌었어요. 다시 확인해 주세요.", "The suggested PoB file has changed. Please check again.")
+}
 /// Said for [맞아요] or [다른 파일] on a file another character already has.
-const TAKEN: &str = "이 파일은 다른 캐릭터가 이미 쓰고 있어요.";
+fn file_taken() -> &'static str {
+    tr!("이 파일은 다른 캐릭터가 이미 쓰고 있어요.", "This PoB file is already linked to another character.")
+}
 
 /// "이 파일이 맞나요?": a PoB file found for a character, with what the question shows. Paths and file names are
 /// shown in the app only; they never go into an AI request.
@@ -351,7 +362,7 @@ const TAKEN: &str = "이 파일은 다른 캐릭터가 이미 쓰고 있어요."
 pub struct PobProposal {
     pub path: String,
     pub file_name: String,
-    /// PoB's class (English).
+    /// Display name of the class from PoB.
     pub class_name: String,
     pub level: Option<u8>,
     /// When PoB saved it, Unix seconds.
@@ -389,11 +400,13 @@ pub struct PobLine {
 
 impl Default for PobLine {
     fn default() -> Self {
-        PobLine { state: PobLineState::None, file_name: None, text_ko: NO_FILE.into(), tree_ko: None }
+        PobLine { state: PobLineState::None, file_name: None, text_ko: no_file().into(), tree_ko: None }
     }
 }
 
-const NO_FILE: &str = "PoB 파일 없음 · 빌드 코드로 동기화";
+fn no_file() -> &'static str {
+    tr!("PoB 파일 없음 · 빌드 코드로 동기화", "No PoB file · Syncing via build code")
+}
 
 /// What a read of the character's PoB file led to.
 #[derive(Debug, Clone, PartialEq)]
@@ -424,11 +437,14 @@ pub fn pob_line(file: &CharacterFile, settings: &GearSettings) -> PobLine {
     let (state, text) = match (link.confirmed, there) {
         // A file asked about that is gone is asked about no more; the next search finds another.
         (false, false) => return PobLine::default(),
-        (false, true) => (PobLineState::Asking, "이 파일이 맞나요?"),
-        (true, true) if link.proposed.is_none() => (PobLineState::Linked, if link.chosen_by_user { "직접 고른 파일" } else { "자동으로 찾음" }),
-        (true, _) => (PobLineState::NotFound, "파일을 못 찾았어요"),
+        (false, true) => (PobLineState::Asking, tr!("이 파일이 맞나요?", "Is this the right file?")),
+        (true, true) if link.proposed.is_none() => (PobLineState::Linked, if link.chosen_by_user { tr!("직접 고른 파일", "Selected manually") } else { tr!("자동으로 찾음", "Auto-detected") }),
+        (true, _) => (PobLineState::NotFound, tr!("파일을 못 찾았어요", "File not found")),
     };
-    let tree_ko = link.tree_error.as_ref().filter(|_| link.confirmed).map(|e| format!("패시브 트리는 가져오지 못했어요 · {e}"));
+    let tree_ko = link.tree_error.as_ref().filter(|_| link.confirmed).and_then(TreeFailure::message).map(|e| {
+        let line = tr_format!("패시브 트리는 가져오지 못했어요 · {e}", "Could not import passive tree · {e}");
+        line.trim_end_matches(" · ").to_owned()
+    });
     PobLine { state, file_name: Some(file_name(&link.path)), text_ko: text.into(), tree_ko }
 }
 
@@ -457,7 +473,7 @@ pub(crate) fn auto_link_in(state: &AppState, id: &str, files: &[PobFile], data: 
     let taken: Vec<PathBuf> = others_links(&gate, state, id).into_iter().flat_map(|l| l.proposed.into_iter().chain([l.path])).map(PathBuf::from).collect();
     let write = |pob: Option<PobLink>| {
         if let Err(e) = at.change(state, |c| c.pob = pob) {
-            eprintln!("PoB 파일 연결을 저장하지 못했어요: {e}");
+            eprintln!("{}", tr_format!("PoB 파일 연결을 저장하지 못했어요: {e}", "Could not save PoB file link: {e}"));
         }
     };
     match file.pob.clone() {
@@ -508,7 +524,7 @@ fn best_for<'f>(record: &CharacterRecord, files: &'f [PobFile], taken: &[PathBuf
 
 fn proposal(f: &PobFile, similar: usize) -> PobProposal {
     let path = f.path.display().to_string();
-    PobProposal { file_name: file_name(&path), path, class_name: f.class_name.clone(), level: f.level, saved_at: f.saved_at, similar }
+    PobProposal { file_name: file_name(&path), path, class_name: localize_class(&f.class_name, Lang::current()), level: f.level, saved_at: f.saved_at, similar }
 }
 
 /// The links of the characters other than `id`: asked about or confirmed, a confirmed one with another file maybe
@@ -561,7 +577,7 @@ impl<'g> Folder<'g> {
         }
         let mut file = load_character_file(&self.dir);
         change(&mut file);
-        save_character_file(&self.dir, &file).map_err(|e| format!("캐릭터 기록을 저장하지 못했어요: {e}"))
+        save_character_file(&self.dir, &file).map_err(|e| tr_format!("캐릭터 기록을 저장하지 못했어요: {e}", "Could not save character records: {e}"))
     }
 
     /// "PoB 파일, 바뀌면 바로" with `path`, in the gear in place or in the folder.
@@ -576,7 +592,7 @@ impl<'g> Folder<'g> {
         }
         let mut store = GearStore::load(&self.dir);
         set(&mut store.settings);
-        store.save(&self.dir).map_err(|e| format!("장비 동기화 설정을 저장하지 못했어요: {e}"))
+        store.save(&self.dir).map_err(|e| tr_format!("장비 동기화 설정을 저장하지 못했어요: {e}", "Could not save gear sync settings: {e}"))
     }
 }
 
@@ -588,18 +604,18 @@ impl<'g> Folder<'g> {
 pub(crate) fn confirm(state: &AppState, gear: &Gear, id: &str, path: &str, now: i64) -> Result<Option<Imported>, String> {
     let shown = Path::new(path);
     link(state, gear, id, now, |gate, link| {
-        let link = link.ok_or(NOTHING_TO_CONFIRM)?;
+        let link = link.ok_or(nothing_to_confirm())?;
         let asked = match (link.confirmed, &link.proposed) {
             (false, _) => &link.path,
             (true, Some(proposed)) => proposed,
             (true, None) if same_file(Path::new(&link.path), shown) => return Ok(None),
-            (true, None) => return Err(NOT_SHOWN.into()),
+            (true, None) => return Err(proposal_changed().into()),
         };
         if !same_file(Path::new(asked), shown) {
-            return Err(NOT_SHOWN.into());
+            return Err(proposal_changed().into());
         }
         if confirmed_elsewhere(gate, state, id, shown) {
-            return Err(TAKEN.into());
+            return Err(file_taken().into());
         }
         Ok(Some(PobLink { confirmed: true, ..PobLink::found(asked.clone()) }))
     })
@@ -611,7 +627,7 @@ pub(crate) fn confirm(state: &AppState, gear: &Gear, id: &str, path: &str, now: 
 pub(crate) fn choose(state: &AppState, gear: &Gear, id: &str, path: String, now: i64) -> Result<Option<Imported>, String> {
     link(state, gear, id, now, |gate, _| {
         if confirmed_elsewhere(gate, state, id, Path::new(&path)) {
-            return Err(TAKEN.into());
+            return Err(file_taken().into());
         }
         Ok(Some(PobLink::chosen(path)))
     })
@@ -634,7 +650,7 @@ fn link(
     let current = {
         let gate = state.gate();
         if !state.has_character(id) {
-            return Err(UNKNOWN.into());
+            return Err(unknown_character().into());
         }
         let at = Folder::of(&gate, state, id);
         let Some(link) = next(&gate, at.character(state).pob)? else { return Ok(None) };
@@ -735,7 +751,7 @@ fn note_read(state: &AppState, id: &str, link: &PobLink, create: bool, note: imp
         Ok(())
     });
     if let Err(e) = done {
-        eprintln!("PoB 파일을 읽은 결과를 저장하지 못했어요: {e}");
+        eprintln!("{}", tr_format!("PoB 파일을 읽은 결과를 저장하지 못했어요: {e}", "Could not save PoB import result: {e}"));
     }
 }
 
@@ -751,14 +767,11 @@ fn file_tree(state: &AppState, id: &str, xml: &str, saved: i64) -> Result<bool, 
 }
 
 /// Why a tree read from the file was not kept, for the sync line; logged.
-fn tree_problem(read: &Result<bool, TreeFailure>) -> Option<String> {
-    match read {
-        Ok(_) | Err(TreeFailure::Skipped) => None,
-        Err(TreeFailure::Unfit(e) | TreeFailure::Unsaved(e)) => {
-            eprintln!("PoB 파일의 패시브 트리를 가져오지 못했어요: {e}");
-            Some(e.clone())
-        }
-    }
+fn tree_problem(read: &Result<bool, TreeFailure>) -> Option<TreeFailure> {
+    let problem = read.as_ref().err()?;
+    let e = problem.message()?;
+    eprintln!("{}", tr_format!("PoB 파일의 패시브 트리를 가져오지 못했어요: {e}", "Could not import passive tree from PoB file: {e}"));
+    Some(problem.clone())
 }
 
 /// Keeps the tree of the current character's confirmed PoB file for its selected build, when that file is newer
@@ -796,7 +809,7 @@ pub async fn pob_proposal(app: AppHandle, id: String) -> Result<Option<PobPropos
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         if !state.has_character(&id) {
-            return Err(UNKNOWN.to_string());
+            return Err(unknown_character().to_string());
         }
         Ok(auto_link(&state, &id, GameData::bundled()))
     })
@@ -817,11 +830,11 @@ pub fn confirm_pob_file(app: AppHandle, id: String, path: String) -> Result<(), 
 #[tauri::command]
 pub async fn choose_pob_file(app: AppHandle, id: String) -> Result<Option<String>, String> {
     if !app.state::<AppState>().has_character(&id) {
-        return Err(UNKNOWN.into());
+        return Err(unknown_character().into());
     }
     let dialog = app.clone();
     let picked = tauri::async_runtime::spawn_blocking(move || {
-        let mut pick = dialog.dialog().file().set_title("이 캐릭터의 Path of Building 파일").add_filter("PoB 빌드", &["xml"]);
+        let mut pick = dialog.dialog().file().set_title(tr!("이 캐릭터의 Path of Building 파일", "Select Path of Building File for This Character")).add_filter(tr!("PoB 빌드", "PoB Build"), &["xml"]);
         if let Some(folder) = paths::pob_builds_dir() {
             pick = pick.set_directory(folder);
         }
@@ -844,7 +857,7 @@ pub async fn choose_pob_file(app: AppHandle, id: String) -> Result<Option<String
 pub(crate) fn select_build_in(state: &AppState, id: &str, file: &str) -> Result<bool, String> {
     let gate = state.gate();
     if !state.has_character(id) {
-        return Err(UNKNOWN.into());
+        return Err(unknown_character().into());
     }
     let at = Folder::of(&gate, state, id);
     at.change(state, |c| c.selected_build = Some(file.to_string()))?;
@@ -872,22 +885,38 @@ fn pob_files() -> Vec<PobFile> {
 
 // ---- The character list and its commands (spec 6.5, 6.7) ----
 
-/// Said for a roster change in a run whose move to character folders failed (as `switch::OLD_LAYOUT_SWITCH`).
-pub(crate) const OLD_LAYOUT_ROSTER: &str = "기록을 캐릭터 폴더로 옮기지 못해서 지금은 캐릭터 목록을 바꿀 수 없어요. 앱을 다시 켜 주세요.";
+/// Said for a roster change in a run whose move to character folders failed (as `switch::old_layout_switch`).
+pub(crate) fn old_layout_roster() -> &'static str {
+    tr!("기록을 캐릭터 폴더로 옮기지 못해서 지금은 캐릭터 목록을 바꿀 수 없어요. 앱을 다시 켜 주세요.", "Cannot modify the character roster right now because record migration to per-character folders failed. Please restart the app.")
+}
 /// Said for a roster change while `characters.json` could not be read this run.
-pub(crate) const READ_ONLY_ROSTER: &str = "캐릭터 목록 파일을 지금 읽을 수 없어서 바꿀 수 없어요. 앱을 다시 켜 주세요.";
+pub(crate) fn read_only_roster() -> &'static str {
+    tr!("캐릭터 목록 파일을 지금 읽을 수 없어서 바꿀 수 없어요. 앱을 다시 켜 주세요.", "Cannot modify the character roster right now because the roster file could not be read. Please restart the app.")
+}
 /// Said for registering a name '로그에서 본 이름' does not list.
-const NOT_SEEN: &str = "로그에서 본 이름이 아니에요. 목록을 다시 열어 주세요.";
+fn not_seen() -> &'static str {
+    tr!("로그에서 본 이름이 아니에요. 목록을 다시 열어 주세요.", "That name was not seen in the game log. Please refresh the list.")
+}
 /// Said for [직접 적어서 등록] while '로그에서 본 이름' lists names (spec 6.5: the last way, only without them).
-const SEEN_FIRST: &str = "로그에서 본 이름이 있어요. 그 이름으로 등록해 주세요.";
+fn seen_first() -> &'static str {
+    tr!("로그에서 본 이름이 있어요. 그 이름으로 등록해 주세요.", "Register one of the names seen in the game log first.")
+}
 /// Said for registering a name already registered by hand.
-const REGISTERED: &str = "이미 등록한 이름이에요.";
+fn already_registered() -> &'static str {
+    tr!("이미 등록한 이름이에요.", "This character name is already registered.")
+}
 /// Said for hiding a registered name: it is archived instead.
-const HIDE_REGISTERED: &str = "등록한 캐릭터는 숨길 수 없어요. 보관해 주세요.";
+fn hide_registered() -> &'static str {
+    tr!("등록한 캐릭터는 숨길 수 없어요. 보관해 주세요.", "Registered characters cannot be hidden. Archive them instead.")
+}
 /// Said for deleting a record whose id names no character folder (`c<digits>`): a hand-edited `characters.json`.
-const BAD_ID: &str = "이 캐릭터는 기록 폴더 이름이 올바르지 않아 지울 수 없어요.";
+fn bad_id() -> &'static str {
+    tr!("이 캐릭터는 기록 폴더 이름이 올바르지 않아 지울 수 없어요.", "Cannot delete this character because its record folder name is invalid.")
+}
 /// Said for deleting the current character.
-const DELETE_CURRENT: &str = "지금 하는 캐릭터는 지울 수 없어요. 다른 캐릭터로 바꾼 뒤 보관해 주세요.";
+fn delete_current() -> &'static str {
+    tr!("지금 하는 캐릭터는 지울 수 없어요. 다른 캐릭터로 바꾼 뒤 보관해 주세요.", "Cannot delete the active character. Switch to another character and archive it first.")
+}
 
 /// `list_characters`: the character selection screen and settings › 캐릭터 (spec 6.7, 6.5). Names stay in the app.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -955,7 +984,10 @@ pub(crate) fn roster_view(state: &AppState) -> RosterView {
         auto_switch: roster.auto_switch,
         toast_on_switch: roster.toast_on_switch,
         characters: records.into_iter().map(|r| card(state, r)).collect(),
-        seen: roster.seen,
+        seen: roster.seen.into_iter().map(|mut seen| {
+            seen.class = seen.class.as_deref().map(|name| localize_class(name, Lang::current()));
+            seen
+        }).collect(),
         hidden_count: roster.hidden.len(),
     }
 }
@@ -983,12 +1015,12 @@ fn card(state: &AppState, record: CharacterRecord) -> CharacterCard {
     CharacterCard {
         art: record.class.as_deref().and_then(|class| class_art(class, ascendancy.as_deref(), GameData::bundled())),
         name: record.name,
-        class: record.class,
+        class: record.class.as_deref().map(|name| localize_class(name, Lang::current())),
         level: progress.level,
         act: progress.act,
         build_title: build.clone().map(|b| state.builds.lock().unwrap().name(&b).unwrap_or(b)),
         build_file: build,
-        next_target: next.map(|t| t.name_ko.clone().unwrap_or_else(|| t.name_en.clone())),
+        next_target: next.map(|t| Lang::current().display(t.name_ko.as_deref(), &t.name_en).to_owned()),
         last_played: record.last_played,
         archived: record.archived,
         pob: pob_line(&file, &gear_store.settings),
@@ -1135,7 +1167,7 @@ fn registered(app: &AppHandle) {
 /// records (spec 6.4 #6), and the progress follows that name. A name registered already gives its id. The id.
 pub(crate) fn register_seen(state: &AppState, name: &str, now: i64, files: &[PobFile]) -> Result<String, String> {
     register(state, name, now, files, Registered::Id, |roster| {
-        let seen = roster.seen.iter().find(|s| s.name == name).ok_or(NOT_SEEN)?;
+        let seen = roster.seen.iter().find(|s| s.name == name).ok_or(not_seen())?;
         Ok((seen.class.clone(), seen.level))
     })
 }
@@ -1145,11 +1177,11 @@ pub(crate) fn register_seen(state: &AppState, name: &str, now: i64, files: &[Pob
 pub(crate) fn register_manual_in(state: &AppState, name: &str, class: &str, level: u8, now: i64, files: &[PobFile]) -> Result<String, String> {
     let (name, class) = (name.trim(), class.trim());
     if name.is_empty() || class.is_empty() || !(1..=100).contains(&level) {
-        return Err("이름과 직업을 적고 레벨은 1부터 100 사이로 적어 주세요.".into());
+        return Err(tr!("이름과 직업을 적고 레벨은 1부터 100 사이로 적어 주세요.", "Enter a name, class, and a level between 1 and 100.").into());
     }
     register(state, name, now, files, Registered::Refused, |roster| {
         if !roster.seen.is_empty() {
-            return Err(SEEN_FIRST.into());
+            return Err(seen_first().into());
         }
         roster.hidden.retain(|h| h != name);
         Ok((Some(class.to_string()), level))
@@ -1160,7 +1192,7 @@ pub(crate) fn register_manual_in(state: &AppState, name: &str, class: &str, leve
 enum Registered {
     /// Its id, changing nothing.
     Id,
-    /// [`REGISTERED`].
+    /// [`already_registered`].
     Refused,
 }
 
@@ -1182,7 +1214,7 @@ fn register(
         let known = state.roster.lock().unwrap().by_name(name).map(|c| c.id.clone());
         match (known, again) {
             (Some(id), Registered::Id) => return Ok(id),
-            (Some(_), Registered::Refused) => return Err(REGISTERED.into()),
+            (Some(_), Registered::Refused) => return Err(already_registered().into()),
             (None, _) => {}
         }
         let current = state.current_id();
@@ -1209,7 +1241,7 @@ fn register(
 pub(crate) fn hide_name_in(state: &AppState, name: &str, now: i64) -> Result<(), String> {
     switch::change_now(state, now, |roster| {
         if roster.by_name(name).is_some() {
-            return Err(HIDE_REGISTERED.into());
+            return Err(hide_registered().into());
         }
         roster.hide(name);
         Ok(())
@@ -1226,7 +1258,7 @@ pub(crate) fn archive_in(state: &AppState, id: &str, now: i64) -> Result<(), Str
     let _gate = state.gate();
     switch::change_now(state, now, |roster| {
         if roster.by_id(id).is_none() {
-            return Err(UNKNOWN.into());
+            return Err(unknown_character().into());
         }
         roster.archive(id).map_err(String::from)
     })
@@ -1235,7 +1267,7 @@ pub(crate) fn archive_in(state: &AppState, id: &str, now: i64) -> Result<(), Str
 pub(crate) fn unarchive_in(state: &AppState, id: &str, now: i64) -> Result<(), String> {
     switch::change_now(state, now, |roster| {
         if roster.by_id(id).is_none() {
-            return Err(UNKNOWN.into());
+            return Err(unknown_character().into());
         }
         roster.unarchive(id);
         Ok(())
@@ -1268,15 +1300,15 @@ pub(crate) fn delete_in(
     forget: &dyn Fn(),
 ) -> Result<(), String> {
     if !is_char_id(id) {
-        return Err(BAD_ID.into());
+        return Err(bad_id().into());
     }
     let _gate = state.gate();
     switch::change_now(state, now, |roster| {
         if roster.by_id(id).is_none() {
-            return Err(UNKNOWN.into());
+            return Err(unknown_character().into());
         }
         if roster.current.as_deref() == Some(id) {
-            return Err(DELETE_CURRENT.into());
+            return Err(delete_current().into());
         }
         roster.remove(id).map_err(String::from)
     })?;
@@ -1286,7 +1318,7 @@ pub(crate) fn delete_in(
         return Ok(());
     }
     let trashed = trash(&dir).and_then(|()| if dir.exists() { Err(io::Error::other("the folder is still there")) } else { Ok(()) });
-    trashed.or_else(|_| remove(&dir)).map_err(|e| format!("캐릭터 목록에서는 뺐지만 기록 폴더를 지우지 못했어요: {e}"))
+    trashed.or_else(|_| remove(&dir)).map_err(|e| tr_format!("캐릭터 목록에서는 뺐지만 기록 폴더를 지우지 못했어요: {e}", "Removed from the roster, but could not delete the record folder: {e}"))
 }
 
 /// Sends `dir` to the Recycle Bin, with no dialog.
@@ -1725,7 +1757,7 @@ mod tests {
     fn a_marker_that_cannot_be_removed_is_not_a_commit() {
         let dir = tempfile::tempdir().unwrap();
         old_layout(dir.path(), r#"{"character":"A","selected_build":"b.json"}"#);
-        let records = prepare_with(dir.path(), Ops { remove_marker: failing_marker, ..Ops::REAL });
+        let records = prepare_with(dir.path(), &mut store::load_settings(dir.path()), Ops { remove_marker: failing_marker, ..Ops::REAL });
         assert_eq!(records, Records::OldLayout);
         assert!(dir.path().join("state.json").is_file() && dir.path().join("history").is_dir());
         assert_eq!(settings_json(dir.path())["character"], "A");
@@ -1907,13 +1939,32 @@ mod tests {
         }
 
         #[test]
+        fn localized_proposals_and_roster_errors_keep_the_same_link() {
+            let w = World::new(&[("Ash", "몽크", 44)]);
+            let path = w.write("monk.xml", MONK_XML, T1);
+            assert_eq!(w.auto("c1").unwrap().class_name, "몽크");
+            Lang::En.with(|| {
+                assert_eq!(w.auto("c1").unwrap().class_name, "Monk");
+                assert_eq!(w.line().text_ko, "Is this the right file?");
+                assert_eq!(confirm(&w.state, &w.gear, "c1", "changed.xml", 1000),
+                    Err("The suggested PoB file has changed. Please check again.".into()));
+                assert_eq!(register_seen(&w.state, "Missing", 1000, &[]),
+                    Err("That name was not seen in the game log. Please refresh the list.".into()));
+                assert_eq!(register_manual_in(&w.state, "Ash", "", 10, 1000, &[]),
+                    Err("Enter a name, class, and a level between 1 and 100.".into()));
+                assert_eq!(w.link("c1"), Some(PobLink::found(path)));
+            });
+            assert_eq!(w.line().text_ko, "이 파일이 맞나요?");
+        }
+
+        #[test]
         fn unconfirmed_file_is_never_read_into_gear_or_tree() {
             let w = World::new(&[("번개몽크", "몽크", 44)]);
             let path = w.write("monk.xml", MONK_XML, T1);
             let asked = w.auto("c1").expect("a file is found");
             assert_eq!(
                 asked,
-                PobProposal { path: path.clone(), file_name: "monk.xml".into(), class_name: "Monk".into(), level: Some(45), saved_at: T1 as i64, similar: 0 }
+                PobProposal { path: path.clone(), file_name: "monk.xml".into(), class_name: "몽크".into(), level: Some(45), saved_at: T1 as i64, similar: 0 }
             );
             assert_eq!(w.link("c1"), Some(PobLink::found(path.clone())), "linked, not confirmed, not the player's choice");
             assert_eq!((w.line().state, w.line().text_ko.as_str()), (PobLineState::Asking, "이 파일이 맞나요?"));
@@ -2014,7 +2065,9 @@ mod tests {
                 std::fs::create_dir_all(&data).unwrap();
                 std::fs::write(data.join("settings.json"), r#"{"selected_build":"a.json"}"#).unwrap();
                 let watch_path = (method == SyncSource::File).then(|| old.clone());
-                GearStore { settings: GearSettings { method, watch_path, ..GearSettings::default() }, ..GearStore::default() }.save(&data).unwrap();
+                let mut gear = GearStore::default();
+                gear.settings = GearSettings { method, watch_path, ..GearSettings::default() };
+                gear.save(&data).unwrap();
                 let mut roster = migrate(&data, &store::load_settings(&data), None).unwrap();
                 roster.characters[0].class = Some("몽크".into());
                 roster.characters[0].level = 44;
@@ -2062,7 +2115,7 @@ mod tests {
             assert!(worn(&gear) > 0, "the gear read before stays");
             assert_eq!(w.tree("c1").map(|t| t.at), Some(Some(ms(T1))));
             // [맞아요] on the new name links it.
-            assert_eq!(confirm(&w.state, &w.gear, "c1", &path, 3900), Err(NOT_SHOWN.to_string()), "the missing name is not the one asked about");
+            assert_eq!(confirm(&w.state, &w.gear, "c1", &path, 3900), Err(proposal_changed().to_string()), "the missing name is not the one asked about");
             confirm(&w.state, &w.gear, "c1", &renamed, 4000).unwrap().expect("read at once");
             let link = w.link("c1").unwrap();
             assert_eq!((link.path.as_str(), link.confirmed, link.proposed), (renamed.as_str(), true, None));
@@ -2148,9 +2201,9 @@ mod tests {
         fn pob_commands_refuse_unknown_ids_and_work_on_the_old_layouts_one_character() {
             let w = World::new(&[("번개몽크", "몽크", 44)]);
             let path = w.write("monk.xml", MONK_XML, T1);
-            assert_eq!(confirm(&w.state, &w.gear, "c9", &path, 1000), Err(UNKNOWN.to_string()));
-            assert_eq!(choose(&w.state, &w.gear, "c9", path.clone(), 1000), Err(UNKNOWN.to_string()));
-            assert_eq!(confirm(&w.state, &w.gear, "c1", &path, 1000), Err(NOTHING_TO_CONFIRM.to_string()), "no file asked about yet");
+            assert_eq!(confirm(&w.state, &w.gear, "c9", &path, 1000), Err(unknown_character().to_string()));
+            assert_eq!(choose(&w.state, &w.gear, "c9", path.clone(), 1000), Err(unknown_character().to_string()));
+            assert_eq!(confirm(&w.state, &w.gear, "c1", &path, 1000), Err(nothing_to_confirm().to_string()), "no file asked about yet");
             let dir = tempfile::tempdir().unwrap();
             let (data, pob) = (dir.path().join("data"), dir.path().join("pob"));
             std::fs::create_dir_all(&data).unwrap();
@@ -2162,7 +2215,7 @@ mod tests {
             assert_eq!(load_character_file(&data).pob, Some(PobLink { imported: Some(ms(T1)), ..PobLink::chosen(file) }));
             assert!(worn(&GearStore::load(&data)) > 0);
             assert!(!data.join("characters").exists());
-            assert_eq!(choose(&old.state, &old.gear, "c2", path, 1001), Err(UNKNOWN.to_string()));
+            assert_eq!(choose(&old.state, &old.gear, "c2", path, 1001), Err(unknown_character().to_string()));
         }
 
         /// Finding 1: a settings form read for one character saves nothing into another's, so A's file never becomes
@@ -2175,7 +2228,7 @@ mod tests {
             let form = w.state.gear_settings().1;
             w.switch("c2", 2000);
             let toggled = GearSettings { nudge_town: !form.nudge_town, ..form.clone() };
-            assert_eq!(crate::gear::save_settings(&w.state, "c1", toggled), Err(crate::commands::SWITCHING.to_string()));
+            assert_eq!(crate::gear::save_settings(&w.state, "c1", toggled), Err(crate::commands::switching().to_string()));
             assert_eq!(w.state.gear_now().settings, GearSettings::default(), "B's gear in place is untouched");
             assert_eq!(w.disk_gear("c2").settings, GearSettings::default());
             let b = w.file("c2");
@@ -2199,14 +2252,14 @@ mod tests {
             let moved = w.pob.join("monk-new.xml").display().to_string();
             std::fs::rename(&shown, &moved).unwrap();
             assert_eq!(w.auto("c1").map(|p| p.path), Some(moved.clone()));
-            assert_eq!(confirm(&w.state, &w.gear, "c1", &shown, 2000), Err(NOT_SHOWN.to_string()));
+            assert_eq!(confirm(&w.state, &w.gear, "c1", &shown, 2000), Err(proposal_changed().to_string()));
             let gear = w.state.gear_now();
             assert_eq!((gear.current, gear.last, gear.settings), (None, None, GearSettings::default()), "nothing read");
             assert_eq!(w.disk_gear("c1").settings, GearSettings::default());
             assert_eq!(w.tree("c1"), None);
             assert_eq!(w.link("c1"), Some(PobLink::found(moved.clone())), "still asking about the new name");
             confirm(&w.state, &w.gear, "c1", &moved, 3000).unwrap().expect("the name asked about now is read at once");
-            assert_eq!(confirm(&w.state, &w.gear, "c1", &shown, 4000), Err(NOT_SHOWN.to_string()), "nor once confirmed");
+            assert_eq!(confirm(&w.state, &w.gear, "c1", &shown, 4000), Err(proposal_changed().to_string()), "nor once confirmed");
             assert_eq!(confirm(&w.state, &w.gear, "c1", &moved, 4001), Ok(None));
         }
 
@@ -2217,7 +2270,7 @@ mod tests {
             assert_eq!(w.auto("c2").map(|p| p.path), Some(a.clone()), "B is asked about it first");
             // Then [다른 파일] on A's card picks the same file.
             choose(&w.state, &w.gear, "c1", a.clone(), 1000).unwrap().expect("read at once");
-            assert_eq!(confirm(&w.state, &w.gear, "c2", &a, 2000), Err(TAKEN.to_string()));
+            assert_eq!(confirm(&w.state, &w.gear, "c2", &a, 2000), Err(file_taken().to_string()));
             assert_eq!(w.link("c2"), Some(PobLink::found(a.clone())), "B still asks");
             assert_eq!(w.disk_gear("c2").settings, GearSettings::default());
         }
@@ -2230,7 +2283,7 @@ mod tests {
             let a = w.write("monk45.xml", MONK_XML, T1);
             choose(&w.state, &w.gear, "c1", a.clone(), 1000).unwrap().expect("read at once");
             let before = w.link("c2");
-            assert_eq!(choose(&w.state, &w.gear, "c2", a.clone(), 2000), Err(TAKEN.to_string()));
+            assert_eq!(choose(&w.state, &w.gear, "c2", a.clone(), 2000), Err(file_taken().to_string()));
             assert_eq!(w.link("c2"), before, "B's link stays");
             assert_eq!(w.disk_gear("c2").settings, GearSettings::default(), "B does not watch it");
             assert_eq!(w.link("c1").map(|l| l.path), Some(a.clone()), "A keeps it");
@@ -2253,7 +2306,11 @@ mod tests {
             assert_eq!((read.outcome, read.tree), (Some(SyncOutcome::First), false), "the gear is read, the tree is not");
             assert_eq!(w.tree("c1"), None);
             let reason = w.line().tree_ko.expect("the reason is on the sync line");
-            assert!(reason.contains("Warrior"), "{reason}");
+            assert!(reason.contains("워리어"), "{reason}");
+            Lang::En.with(|| {
+                let reason = w.line().tree_ko.unwrap();
+                assert!(reason.starts_with("Could not import passive tree · This code's class (Warrior)"), "{reason}");
+            });
             assert_eq!(w.link("c1").and_then(|l| l.imported), Some(ms(T1)), "the same file is not read again");
             assert_eq!(w.import("c1", false, 1001), None);
             touch(&path, T2);
@@ -2448,7 +2505,7 @@ mod tests {
             fn register_manual_is_refused_while_seen_names_exist() {
                 let w = World::new(&[("번개몽크", "Monk", 20)]);
                 w.state.roster.lock().unwrap().note_seen("얼음워리어", Some("Warrior"), Some(12), 100);
-                assert_eq!(register_manual_in(&w.state, "TestChar", "Monk", 5, NOW, &[]), Err(SEEN_FIRST.to_string()));
+                assert_eq!(register_manual_in(&w.state, "TestChar", "Monk", 5, NOW, &[]), Err(seen_first().to_string()));
                 assert_eq!(w.state.character_ids(), ["c1"]);
                 assert_eq!(disk_ids(&w), ["c1"]);
                 assert_eq!(register_seen(&w.state, "얼음워리어", NOW, &[]), Ok("c2".to_string()));
@@ -2456,7 +2513,7 @@ mod tests {
                 for (name, class, level) in [(" ", "Monk", 5), ("TestChar", " ", 5), ("TestChar", "Monk", 0), ("TestChar", "Monk", 101)] {
                     assert!(register_manual_in(&w.state, name, class, level, NOW, &[]).is_err(), "{name:?} {class:?} {level}");
                 }
-                assert_eq!(register_manual_in(&w.state, "얼음워리어", "Warrior", 5, NOW, &[]), Err(REGISTERED.to_string()));
+                assert_eq!(register_manual_in(&w.state, "얼음워리어", "Warrior", 5, NOW, &[]), Err(already_registered().to_string()));
                 assert_eq!(register_manual_in(&w.state, " TestChar ", "Monk", 5, NOW, &[]), Ok("c3".to_string()));
                 let c3 = disk(&w).characters.into_iter().find(|c| c.id == "c3").unwrap();
                 assert_eq!((c3.name.as_deref(), c3.class.as_deref(), c3.level), (Some("TestChar"), Some("Monk"), 5));
@@ -2470,7 +2527,7 @@ mod tests {
                 let w = World::new(&[("번개몽크", "Monk", 20)]);
                 w.state.roster.lock().unwrap().note_seen("TestChar", Some("Monk"), Some(44), 100);
                 let path = w.write("monk.xml", MONK_XML, T1);
-                assert_eq!(register_seen(&w.state, "Nobody", NOW, &scan(&w.pob)), Err(NOT_SEEN.to_string()));
+                assert_eq!(register_seen(&w.state, "Nobody", NOW, &scan(&w.pob)), Err(not_seen().to_string()));
                 assert_eq!(register_seen(&w.state, "TestChar", NOW, &scan(&w.pob)), Ok("c2".to_string()));
                 let c2 = disk(&w).characters.into_iter().find(|c| c.id == "c2").unwrap();
                 assert_eq!((c2.name.as_deref(), c2.class.as_deref(), c2.level), (Some("TestChar"), Some("Monk"), 44));
@@ -2503,7 +2560,7 @@ mod tests {
                 let w = World::new(&[("번개몽크", "Monk", 20)]);
                 w.state.roster.lock().unwrap().note_seen("TestChar", Some("Monk"), Some(5), 100);
                 assert_eq!(view(&w).seen.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["TestChar"]);
-                assert_eq!(hide_name_in(&w.state, "번개몽크", NOW), Err(HIDE_REGISTERED.to_string()));
+                assert_eq!(hide_name_in(&w.state, "번개몽크", NOW), Err(hide_registered().to_string()));
                 hide_name_in(&w.state, "TestChar", NOW).unwrap();
                 let v = view(&w);
                 assert_eq!((v.seen.len(), v.hidden_count), (0, 1));
@@ -2525,14 +2582,14 @@ mod tests {
                 let (b, c) = (char_dir(&w.data, "c2"), char_dir(&w.data, "c3"));
                 let unarchived = Err("보관한 캐릭터만 지울 수 있어요. 먼저 보관해 주세요.".to_string());
                 assert_eq!(delete_in(&w.state, "c2", NOW, &never, &never, &|| {}), unarchived);
-                assert_eq!(delete_in(&w.state, "c1", NOW, &never, &never, &|| {}), Err(DELETE_CURRENT.to_string()));
-                assert_eq!(delete_in(&w.state, "c9", NOW, &never, &never, &|| {}), Err(UNKNOWN.to_string()));
+                assert_eq!(delete_in(&w.state, "c1", NOW, &never, &never, &|| {}), Err(delete_current().to_string()));
+                assert_eq!(delete_in(&w.state, "c9", NOW, &never, &never, &|| {}), Err(unknown_character().to_string()));
                 assert!(b.is_dir());
                 assert_eq!(disk_ids(&w), ["c1", "c2", "c3"]);
                 let current = Err("지금 하는 캐릭터는 보관할 수 없어요. 다른 캐릭터로 바꾼 뒤 보관해 주세요.".to_string());
                 assert_eq!(archive_in(&w.state, "c1", NOW), current);
-                assert_eq!(archive_in(&w.state, "c9", NOW), Err(UNKNOWN.to_string()));
-                assert_eq!(unarchive_in(&w.state, "c9", NOW), Err(UNKNOWN.to_string()));
+                assert_eq!(archive_in(&w.state, "c9", NOW), Err(unknown_character().to_string()));
+                assert_eq!(unarchive_in(&w.state, "c9", NOW), Err(unknown_character().to_string()));
                 archive_in(&w.state, "c2", NOW).unwrap();
                 assert!(disk(&w).characters[1].archived && card(&w, "c2").archived);
                 unarchive_in(&w.state, "c2", NOW).unwrap();
@@ -2684,7 +2741,7 @@ mod tests {
                 let w = World::new(&[("번개몽크", "Monk", 20)]);
                 for id in ["", "c", "c1x", "..", "c1/../.."] {
                     w.state.roster.lock().unwrap().characters.push(CharacterRecord { id: id.into(), archived: true, ..CharacterRecord::default() });
-                    assert_eq!(delete_in(&w.state, id, NOW, &never, &never, &|| {}), Err(BAD_ID.to_string()), "{id:?}");
+                    assert_eq!(delete_in(&w.state, id, NOW, &never, &never, &|| {}), Err(bad_id().to_string()), "{id:?}");
                 }
                 assert!(w.data.join("characters").join("c1").is_dir());
                 assert_eq!(w.state.character_ids().len(), 6, "refused: nothing taken off the list");
@@ -2741,7 +2798,7 @@ mod tests {
                 let w = old_world();
                 w.state.tracking.lock().unwrap().progress.switch_character(Some("TestChar".into()), 30, None);
                 w.state.roster.lock().unwrap().note_seen("얼음워리어", Some("Warrior"), Some(12), 100);
-                let refused = Err(OLD_LAYOUT_ROSTER.to_string());
+                let refused = Err(old_layout_roster().to_string());
                 assert_eq!(register_seen(&w.state, "얼음워리어", NOW, &[]).map(drop), refused);
                 assert_eq!(register_manual_in(&w.state, "TestChar", "Monk", 5, NOW, &[]).map(drop), refused);
                 assert_eq!(hide_name_in(&w.state, "얼음워리어", NOW), refused);
@@ -2751,7 +2808,7 @@ mod tests {
                 assert_eq!(delete_in(&w.state, "c1", NOW, &never, &never, &|| {}), refused);
                 assert_eq!(set_roster_flag(&w.state, NOW, |r| r.auto_switch = false), refused);
                 let parts = Parts { state: &w.state, gear: &w.gear };
-                assert_eq!(switch(&parts, "c1", SwitchWhy::Manual, NOW).map(drop), Err(crate::switch::OLD_LAYOUT_SWITCH.to_string()));
+                assert_eq!(switch(&parts, "c1", SwitchWhy::Manual, NOW).map(drop), Err(crate::switch::old_layout_switch().to_string()));
                 let v = view(&w);
                 assert_eq!(v.current.as_deref(), Some("c1"));
                 let [c] = v.characters.as_slice() else { panic!("one card: {:?}", v.characters) };
@@ -2772,7 +2829,7 @@ mod tests {
                 let gear = Gear::default();
                 state.roster.lock().unwrap().note_seen("TestChar", Some("Monk"), Some(5), 100);
                 let before = std::fs::read_to_string(w.data.join("characters.json")).unwrap();
-                let refused = Err(READ_ONLY_ROSTER.to_string());
+                let refused = Err(read_only_roster().to_string());
                 assert_eq!(register_seen(&state, "TestChar", NOW, &[]).map(drop), refused);
                 assert_eq!(register_manual_in(&state, "얼음워리어2", "Monk", 5, NOW, &[]).map(drop), refused);
                 assert_eq!(hide_name_in(&state, "TestChar", NOW), refused);

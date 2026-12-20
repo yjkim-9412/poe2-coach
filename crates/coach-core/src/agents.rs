@@ -1,5 +1,6 @@
 //! Files for research agents (Codex, Claude Code) in `%USERPROFILE%\POE2Coach` (spec 6.2).
 
+use crate::Lang;
 use crate::buildfile::FILE_PREFIX;
 use crate::gamedata::FIND_LIMIT;
 use crate::plan::FORMAT;
@@ -7,6 +8,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub const PLAN_SCHEMA: &str = include_str!("../data/build-plan.schema.json");
+pub const PLAN_SCHEMA_EN: &str = include_str!("../data/build-plan.schema.en.json");
+pub const EXAMPLE_PLAN_EN: &str = include_str!("../data/example-plan.en.json");
+pub const CLAUDE_MD_EN: &str = "Please follow AGENTS.md in this folder.\n";
 pub const EXAMPLE_PLAN: &str = include_str!("../data/example-plan.json");
 
 /// `%USERPROFILE%\POE2Coach`: a path without Hangul, easy for agents to handle.
@@ -16,6 +20,13 @@ pub fn agent_dir() -> Option<PathBuf> {
 
 pub fn agents_md(cli_path: &Path) -> String {
     let cli = cli_path.display();
+    if Lang::current() == Lang::En {
+        return include_str!("../data/AGENTS.en.md")
+            .replace("{FILE_PREFIX}", crate::buildfile::file_prefix())
+            .replace("{FIND_LIMIT}", &FIND_LIMIT.to_string())
+            .replace("{FORMAT}", FORMAT)
+            .replace("{cli}", &cli.to_string());
+    }
     format!(
         r#"# POE2 AI 코치 빌드 폴더
 
@@ -97,8 +108,8 @@ pub const CLAUDE_MD: &str = "이 폴더의 AGENTS.md를 따라 주세요.\n";
 pub fn write_agent_files(dir: &Path, cli_path: &Path) -> io::Result<()> {
     std::fs::create_dir_all(dir.join("builds"))?;
     std::fs::write(dir.join("AGENTS.md"), agents_md(cli_path))?;
-    std::fs::write(dir.join("CLAUDE.md"), CLAUDE_MD)?;
-    std::fs::write(dir.join("build-plan.schema.json"), PLAN_SCHEMA)?;
-    std::fs::write(dir.join("example-plan.json"), EXAMPLE_PLAN)?;
+    std::fs::write(dir.join("CLAUDE.md"), tr!(CLAUDE_MD, CLAUDE_MD_EN))?;
+    std::fs::write(dir.join("build-plan.schema.json"), tr!(PLAN_SCHEMA, PLAN_SCHEMA_EN))?;
+    std::fs::write(dir.join("example-plan.json"), tr!(EXAMPLE_PLAN, EXAMPLE_PLAN_EN))?;
     Ok(())
 }

@@ -11,7 +11,7 @@
 - Task 2: Ruling: extra errors beyond spec 6.2.3 — wrong format string, node of another ascendancy, from_level outside stage, same slot twice in a stage, pob_tree without pob_code; empty wanted_mods_ko is only a warning — each would make the .build wrong or empty — cost if wrong: an agent gets an error it must fix
 - Task 2: Ruling: "없는 pob_tree 제목" check deferred to Task 3 (needs PoB decode) — cost: none
 - Task 3: Ruling: pob_tree nodes missing from current data become a warning and are dropped (not an error) — old PoB codes after a patch should still export — cost: a slightly shorter path in game
-- Task 4: Ruling: build_planner_dir uses the Known Folder Documents path (here %USERPROFILE%\문서, redirected) and returns None until the game has made its "Path of Exile 2" folder — a hard-coded Documents path is wrong on this PC — cost: none
+- Task 4: Ruling: build_planner_dir uses the Known Folder Documents path (e.g., C:\Users\<user>\문서, redirected) and returns None until the game has made its "Path of Exile 2" folder — a hard-coded Documents path is wrong on this PC — cost: none
 - Task 4: Ruling: a node that is a target in several stages keeps the text of the first stage; skill "N레벨부터" uses the merged start — spec silent — cost: later-stage note not shown in game
 - Task 5: Ruling: CLI "find" with no hits exits 1; export without a game folder and without --dir exits 1 with a hint — spec silent — cost: none
 - Simplify pass (after Task 5): Ruling: ResolvedStage gains title_ko+slots and levels becomes [u8;2]; format_report → impl Display for Report; claude_md() → CLAUDE_MD; gem_by_pob_key removed; plan::check added — plan doc interfaces updated to match — cost if wrong: later tasks follow the doc, so none

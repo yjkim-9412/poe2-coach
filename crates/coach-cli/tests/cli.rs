@@ -73,3 +73,14 @@ fn export_refuses_a_plan_with_errors() {
     cli().arg("export").arg(&bad).arg("--dir").arg(out.path()).assert().failure().code(1);
     assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
 }
+
+#[test]
+fn language_flag_overrides_the_environment_and_both_use_the_catalog() {
+    const EN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/i18n/data/example-plan.en.json");
+    cli().env("POE2_COACH_LANG", "en").args(["validate", EN]).assert().success().stdout(contains("No issues"));
+    cli().env("POE2_COACH_LANG", "en").args(["--lang", "ko", "validate", EXAMPLE_PATH])
+        .assert().success().stdout(contains("문제 없음"));
+    let catalog: serde_json::Value = serde_json::from_str(include_str!("../../../docs/i18n/locales/backend.en.json")).unwrap();
+    cli().args(["--lang", "en"]).assert().code(2).stderr(format!("{}\n", catalog["cli"]["usage"].as_str().unwrap()));
+    cli().args(["--lang", "fr"]).assert().code(2).stderr(contains("Unsupported language 'fr'"));
+}

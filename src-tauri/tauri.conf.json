@@ -22,6 +22,7 @@
       },
       {
         "label": "overlay",
+        "create": false,
         "title": "POE2 AI 코치 알림",
         "url": "overlay.html",
         "width": 360,

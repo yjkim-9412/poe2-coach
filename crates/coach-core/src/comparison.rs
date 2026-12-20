@@ -1,4 +1,5 @@
 //! Local comparison of explicit and implicit modifiers in separate groups. A missing reading is never a zero.
+use crate::Lang;
 use crate::gear::{GearItem, GearSlot};
 use crate::item::{ParsedItem, Rarity};
 use crate::mods::{stat_key, ModData, ROLL};
@@ -50,8 +51,8 @@ pub enum Comparison {
 pub fn slot_for(item: &ParsedItem) -> Result<GearSlot, &'static str> {
     match slots_for_item_class(&item.item_class).as_slice() {
         [kind] => Ok(GearSlot::from_kind(*kind)),
-        [] => Err("장비 부위 확인 필요"),
-        _ => Err("반지 위치 선택 필요"),
+        [] => Err(tr!("장비 부위 확인 필요", "Unable to identify gear slot")),
+        _ => Err(tr!("반지 위치 선택 필요", "Select which ring slot to compare")),
     }
 }
 
@@ -59,9 +60,9 @@ pub fn slot_for(item: &ParsedItem) -> Result<GearSlot, &'static str> {
 /// a side in the saved inventory.
 pub fn reference_slot(item: &ParsedItem) -> Result<&'static str, &'static str> {
     match slots_for_item_class(&item.item_class).as_slice() {
-        [kind] => Ok(GearSlot::from_kind(*kind).label_ko()),
-        [crate::plan::SlotKind::Ring1, crate::plan::SlotKind::Ring2] => Ok("반지"),
-        _ => Err("장비 부위 확인 필요"),
+        [kind] => Ok(GearSlot::from_kind(*kind).label(Lang::current())),
+        [crate::plan::SlotKind::Ring1, crate::plan::SlotKind::Ring2] => Ok(tr!("반지", "Ring")),
+        _ => Err(tr!("장비 부위 확인 필요", "Unable to identify gear slot")),
     }
 }
 
@@ -96,7 +97,7 @@ fn lines(mods: &[ReadMod], wanted: &[WantedRank]) -> Option<Vec<Line>> {
             {
                 return None;
             }
-            let text = ROLL.replace_all(raw, "$1").into_owned();
+            let text = crate::gear::localized_line(&ROLL.replace_all(raw, "$1"), Lang::current());
             out.push(Line { stat, text, priority });
         }
     }
@@ -132,7 +133,9 @@ fn differences(old: &[Line], new: &[Line]) -> Option<Vec<Difference>> {
         additions.push((line.priority, diff));
     }
     for line in old.iter().filter(|o| !new.iter().any(|n| n.stat == o.stat)) {
-        let defense = ["저항", "생명력", "보호막", "방어도", "회피"].iter().any(|word| line.text.contains(word));
+        let text = line.text.to_ascii_lowercase();
+        let defense = ["저항", "생명력", "보호막", "방어도", "회피", "resistance", "life", "energy shield", "armour", "evasion"]
+            .iter().any(|word| text.contains(word));
         losses.push(((!defense, line.priority), Difference {
             kind: Change::Lost, text: line.text.clone(), before: Some(line.text.clone()), after: None,
         }));
@@ -151,9 +154,9 @@ fn differences(old: &[Line], new: &[Line]) -> Option<Vec<Difference>> {
 fn implicit_rolls(raw: &[String]) -> Result<Vec<String>, &'static str> {
     raw.iter().flat_map(|s| s.lines()).map(|s| {
         if s.trim().is_empty() || ROLL.captures_iter(s).any(|c| c.get(1).is_none()) {
-            return Err("고정 옵션 수치 확인 필요");
+            return Err(tr!("고정 옵션 수치 확인 필요", "Check implicit modifier rolls manually"));
         }
-        Ok(ROLL.replace_all(s.trim(), "$1").into_owned())
+        Ok(crate::gear::localized_line(&ROLL.replace_all(s.trim(), "$1"), Lang::current()))
     }).collect()
 }
 
@@ -171,20 +174,20 @@ fn implicit_differences(before: &[String], after: &[String]) -> Vec<Difference> 
     for line in new.iter().copied() {
         let key = NUMBER.replace_all(line, "#");
         let same = |s: &str| NUMBER.replace_all(s, "#") == key;
-        let text = format!("고정 · {line}");
+        let text = tr_format!("고정 · {line}", "Implicit · {line}");
         let mut matches = old.iter().enumerate().filter(|(_, s)| same(s));
         if let (Some((index, _)), None, 1) = (matches.next(), matches.next(), new.iter().filter(|s| same(s)).count()) {
             let previous = old.remove(index);
             result.push(Difference {
-                kind: Change::Changed, text: format!("고정 · {}", changed(previous, line)),
-                before: Some(format!("고정 · {previous}")), after: Some(text),
+                kind: Change::Changed, text: tr_format!("고정 · {}", "Implicit · {}", changed(previous, line)),
+                before: Some(tr_format!("고정 · {previous}", "Implicit · {previous}")), after: Some(text),
             });
         } else {
             result.push(Difference { kind: Change::Gained, text: text.clone(), before: None, after: Some(text) });
         }
     }
     for line in old {
-        let text = format!("고정 · {line}");
+        let text = tr_format!("고정 · {line}", "Implicit · {line}");
         result.push(Difference { kind: Change::Lost, text: text.clone(), before: Some(text), after: None });
     }
     result
@@ -206,33 +209,34 @@ pub fn compare_to(
     item: &ParsedItem, mods: &[ReadMod], saved: &GearItem, saved_at: i64, wanted: &[WantedRank], copied: bool,
 ) -> Result<Comparison, &'static str> {
     let slot = reference_slot(item)?;
+    let saved = saved.localized(Lang::current());
     let old_item = saved.to_parsed();
     if reference_slot(&old_item)? != slot {
-        return Err("같은 부위의 장비 확인 필요");
+        return Err(tr!("같은 부위의 장비 확인 필요", "Items must belong to the same slot"));
     }
     let data = ModData::bundled();
-    let new_base = data.base_of(item).ok_or(INCOMPLETE)?;
+    let new_base = data.base_of(item).ok_or(tr!(INCOMPLETE, "Some modifiers could not be parsed"))?;
     let old = read_item(data, &old_item);
-    let old_base = old.base.ok_or(INCOMPLETE)?;
+    let old_base = old.base.ok_or(tr!(INCOMPLETE, "Some modifiers could not be parsed"))?;
     if matches!(slot_for(item), Ok(GearSlot::Weapon | GearSlot::Offhand)) && old_base.class != new_base.class {
-        return Err(HANDS);
+        return Err(tr!(HANDS, "Check weapon / off-hand setup manually"));
     }
     if !saved.added.is_empty() {
-        return Err("룬이나 인챈트 확인 필요");
+        return Err(tr!("룬이나 인챈트 확인 필요", "Check socketed runes or enchantments manually"));
     }
     for (i, read) in [(item, mods), (&old_item, old.mods.as_slice())] {
         if (i.has_headers && !i.advanced)
             || (i.rarity != Rarity::Normal && read.is_empty())
             || matches!(i.rarity, Rarity::Other | Rarity::Unique)
         {
-            return Err(INCOMPLETE);
+            return Err(tr!(INCOMPLETE, "Some modifiers could not be parsed"));
         }
     }
-    let before = lines(&old.mods, wanted).ok_or(INCOMPLETE)?;
-    let after = lines(mods, wanted).ok_or(INCOMPLETE)?;
+    let before = lines(&old.mods, wanted).ok_or(tr!(INCOMPLETE, "Some modifiers could not be parsed"))?;
+    let after = lines(mods, wanted).ok_or(tr!(INCOMPLETE, "Some modifiers could not be parsed"))?;
     let implicits = implicit_rolls(&saved.implicits)?;
     let mut lines = implicit_differences(&implicits, &implicit_rolls(&item.implicits)?);
-    let mut explicit = differences(&before, &after).ok_or(INCOMPLETE)?;
+    let mut explicit = differences(&before, &after).ok_or(tr!(INCOMPLETE, "Some modifiers could not be parsed"))?;
     if !lines.is_empty() {
         // Keep a lost roll in the two-line preview when the new implicit is a gain.
         let opposite = match lines[0].kind {
@@ -245,7 +249,7 @@ pub fn compare_to(
     }
     lines.extend(explicit);
     let current = Box::new(Equipped {
-        copied, name: saved.name.clone(), base: old_base.ko.clone(), item_level: saved.item_level,
+        copied, name: saved.name.clone(), base: Lang::current().pick(&old_base.ko, &old_base.en).clone(), item_level: saved.item_level,
         quality: saved.quality, corrupted: saved.corrupted, rarity: saved.rarity,
         mods: before.into_iter().map(|line| line.text).collect(), implicits,
     });

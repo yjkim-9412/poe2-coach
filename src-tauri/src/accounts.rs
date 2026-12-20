@@ -70,7 +70,7 @@ pub fn claude_usage(line: &str) -> Option<Vec<UsageWindow>> {
         return Some(Vec::new());
     }
     let limits = &usage["rate_limits"];
-    let windows = [("five_hour", "5시간"), ("seven_day", "7일"), ("seven_day_opus", "7일 Opus")]
+    let windows = [("five_hour", tr!("5시간", "5h")), ("seven_day", tr!("7일", "7d")), ("seven_day_opus", tr!("7일 Opus", "7d Opus"))]
         .iter()
         .filter_map(|(key, label)| {
             let w = &limits[*key];
@@ -131,8 +131,8 @@ pub fn agy_usage(stdout: &str) -> Option<Vec<UsageWindow>> {
         .flat_map(|g| g["buckets"].as_array().into_iter().flatten())
         .filter_map(|b| {
             let label = match b["window"].as_str()? {
-                "5h" => "5시간".to_string(),
-                "weekly" => "주간".to_string(),
+                "5h" => tr!("5시간", "5h").to_string(),
+                "weekly" => tr!("주간", "Weekly").to_string(),
                 other => other.to_string(),
             };
             Some(UsageWindow {
@@ -148,10 +148,10 @@ pub fn agy_usage(stdout: &str) -> Option<Vec<UsageWindow>> {
 /// A limit's name from its length, such as "5시간" or "주간".
 fn window_label(minutes: u64) -> String {
     match minutes {
-        300 => "5시간".into(),
-        10080 => "주간".into(),
-        m if m % 1440 == 0 => format!("{}일", m / 1440),
-        m => format!("{}시간", m / 60),
+        300 => tr!("5시간", "5h").into(),
+        10080 => tr!("주간", "Weekly").into(),
+        m if m % 1440 == 0 => tr_format!("{}일", "{}d", m / 1440),
+        m => tr_format!("{}시간", "{}h", m / 60),
     }
 }
 

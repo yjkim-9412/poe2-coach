@@ -1,3 +1,4 @@
+import { tx, useLanguage } from "../../shared/i18n";
 // 트리: the real passive tree with the recommended tree and the player's tree, a compare slider, order numbers.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -5,13 +6,13 @@ import { keepApart, kindLabel, nodeName, onMainTree, searchNodes, type RoadModel
 import { nameOf } from "../../shared/format";
 import { NodeIcon } from "./parts";
 import { nodeAt, TreeCanvas, ZOOM_MAX, ZOOM_MIN, type Camera, type TreeMode } from "./TreeCanvas";
-import { OFF_UNCOUNTED, StageStrip, costText, lookOf, noNextText, offNames, statText, type NodeState } from "./shared";
+import { offUncounted, StageStrip, costText, lookOf, noNextText, offNames, statText, type NodeState } from "./shared";
 
-const MODES: [TreeMode, string][] = [
-  ["cmp", "비교"],
-  ["all", "겹쳐 보기"],
-  ["mine", "내 트리"],
-  ["plan", "추천 트리"],
+const modeOptions = (): [TreeMode, string][] => [
+  ["cmp", tx("roadmap.tree.modes.cmp")],
+  ["all", tx("roadmap.tree.modes.all")],
+  ["mine", tx("roadmap.tree.modes.mine")],
+  ["plan", tx("roadmap.tree.modes.plan")],
 ];
 
 /** The step number's pill, with a little room around it (.rm-num). */
@@ -22,18 +23,6 @@ const BADGE_H = 24;
 const FOCUS_ZOOM = 0.17;
 
 type MarkState = TargetState | "off";
-
-const STATE_LABEL: Record<NodeState, string> = {
-  done: "찍음",
-  next: "다음 목표",
-  plan: "빌드 추천 · 아직 안 찍음",
-  locked: "빌드 추천 · 레벨 달성 후",
-  off: "계획 밖 · 내가 찍음",
-  route: "추천 경로 · 아직 안 찍음",
-  routeDone: "추천 경로 · 찍음",
-  taken: "내가 찍음 · 추천 경로 밖",
-  none: "추천 트리 밖",
-};
 
 function nodeState(model: RoadModel, id: string): NodeState {
   const t = model.targetOf.get(id);
@@ -192,7 +181,8 @@ export function TreeView({
   };
 
   // Panning re-renders this view on every frame; the search only changes with its inputs.
-  const hits = useMemo(() => searchNodes(tree, model, q), [tree, model, q]);
+  const locale = useLanguage();
+  const hits = useMemo(() => searchNodes(tree, model, q), [tree, model, q, locale]);
   const cmp = mode === "cmp";
   const { w, h } = size();
   const cut = (w * split) / 100;
@@ -231,11 +221,11 @@ export function TreeView({
   const selStage = sel ? model.stageOf.get(sel.id) : undefined;
   const selCost = sel ? model.cost(sel.id) : null;
   const note = selTarget?.target.noteKo
-    ? { title: "빌드 메모", text: selTarget.target.noteKo }
+    ? { title: tx("roadmap.tree.noteBuild"), text: selTarget.target.noteKo }
     : selState === "off"
-      ? { title: "코치 메모", text: "빌드 계획에 없는 노드예요. 다음 리스펙 때 되돌릴 후보예요." }
+      ? { title: tx("roadmap.tree.noteCoach"), text: tx("roadmap.tree.noteOffPlan") }
       : selState === "route"
-        ? { title: "코치 메모", text: "목표 노드로 가는 길에 있는 노드예요." }
+        ? { title: tx("roadmap.tree.noteCoach"), text: tx("roadmap.tree.noteRoute") }
         : null;
 
   const next = model.next;
@@ -244,10 +234,10 @@ export function TreeView({
   return (
     <div className="rm-tree">
       <div className="rm-tree-row">
-        <section className="rm-tree-main" aria-label="패시브 트리">
+        <section className="rm-tree-main" aria-label={tx("roadmap.tree.sectionAria")}>
           <div className="rm-toolbar">
-            <div className="rm-seg" role="group" aria-label="보기">
-              {MODES.map(([k, label]) => (
+            <div className="rm-seg" role="group" aria-label={tx("roadmap.tree.modesAria")}>
+              {modeOptions().map(([k, label]) => (
                 <button key={k} type="button" aria-pressed={mode === k} onClick={() => setMode(k)}>
                   {label}
                 </button>
@@ -255,12 +245,12 @@ export function TreeView({
             </div>
             <div className="rm-search">
               <label htmlFor="rm-node-q" className="visually-hidden">
-                노드 검색
+                {tx("roadmap.tree.searchLabel")}
               </label>
               <input
                 id="rm-node-q"
                 type="search"
-                placeholder="목표 이름이나 영어로 검색"
+                placeholder={tx("roadmap.tree.searchPlaceholder")}
                 value={q}
                 onChange={(e) => setQ(e.target.value)}
                 onKeyDown={(e) => {
@@ -270,7 +260,7 @@ export function TreeView({
               />
               {q.trim() !== "" && hits.length === 0 && (
                 <div className="rm-hits">
-                  <p className="small muted rm-nohit">찾는 노드가 없어요 · 목표가 아닌 노드는 영어 이름으로 찾아요</p>
+                  <p className="small muted rm-nohit">{tx("roadmap.tree.searchNoHit")}</p>
                 </div>
               )}
               {hits.length > 0 && (
@@ -280,25 +270,25 @@ export function TreeView({
                       {h.order !== null && `#${h.order} `}
                       {h.label}
                       {h.label !== h.node.name && <span className="rm-en"> {h.node.name}</span>}
-                      {h.count > 1 && <span className="rm-en"> · {h.count}곳</span>}
+                      {h.count > 1 && <span className="rm-en"> {"· " + tx("roadmap.tree.searchMultiCount", { count: h.count })}</span>}
                     </button>
                   ))}
                 </div>
               )}
             </div>
             <div className="rm-zoom">
-              <button type="button" aria-label="축소" onClick={() => zoomBy(0.8)}>
+              <button type="button" aria-label={tx("roadmap.tree.zoomOut")} onClick={() => zoomBy(0.8)}>
                 −
               </button>
-              <button type="button" aria-label="확대" onClick={() => zoomBy(1.25)}>
+              <button type="button" aria-label={tx("roadmap.tree.zoomIn")} onClick={() => zoomBy(1.25)}>
                 +
               </button>
               <button type="button" onClick={fit}>
-                전체
+                {tx("roadmap.tree.fitAll")}
               </button>
               {next?.node && onMainTree(next.node) && (
                 <button type="button" className="rm-go" onClick={() => show(next.target.nodeId)}>
-                  다음 목표로
+                  {tx("roadmap.tree.goToNext")}
                 </button>
               )}
             </div>
@@ -308,7 +298,7 @@ export function TreeView({
             ref={viewport}
             className="rm-viewport"
             tabIndex={0}
-            aria-label="패시브 트리 — 끌어서 이동, 화살표 키로 이동, +와 −로 확대"
+            aria-label={tx("roadmap.tree.viewportAria")}
             onPointerDown={down}
             onPointerMove={move}
             onPointerUp={up}
@@ -323,7 +313,7 @@ export function TreeView({
                 mode={mode}
                 split={split}
                 selected={selected}
-                label={`패시브 트리 — 찍은 ${model.points}포인트, 추천 트리 ${model.planPoints}포인트`}
+                label={tx("roadmap.tree.canvasAria", { points: model.points, planPoints: model.planPoints })}
               />
             )}
 
@@ -333,7 +323,7 @@ export function TreeView({
                 type="button"
                 className={`rm-mark look-${m.look}${m.node.id === selected ? " selected" : ""}`}
                 style={{ left: m.l - 22, top: m.t - 22 }}
-                aria-label={`${nodeName(model, m.node)} — ${STATE_LABEL[m.state]}`}
+                aria-label={`${nodeName(model, m.node)} — ${tx(`roadmap.tree.nodeState.${m.state}`)}`}
                 onClick={() => {
                   if (!moved.current) setSelected(m.node.id);
                 }}
@@ -342,7 +332,7 @@ export function TreeView({
                   <>
                     <span className="rm-pulse" aria-hidden="true" />
                     <span className="rm-next-tag" aria-hidden="true">
-                      다음 목표{nextCost !== null ? ` · ${nextCost}포인트` : ""}
+                      {tx(nextCost !== null ? "roadmap.tree.nextBadgeWithCost" : "roadmap.tree.nextBadge", { cost: nextCost })}
                     </span>
                   </>
                 )}
@@ -356,17 +346,17 @@ export function TreeView({
               <>
                 <div className="rm-split-line" style={{ left: `${split}%` }} />
                 <span className="rm-side mine" style={{ right: `calc(${100 - split}% + 12px)` }}>
-                  ← 내 트리 · 찍은 {model.points}
+                  {tx("roadmap.tree.splitMine", { points: model.points })}
                 </span>
                 <span className="rm-side plan" style={{ left: `calc(${split}% + 12px)` }}>
-                  추천 트리 · {model.planPoints} →
+                  {tx("roadmap.tree.splitPlan", { points: model.planPoints })}
                 </span>
                 <button
                   type="button"
                   data-split="1"
                   className="rm-split-knob"
                   style={{ left: `${split}%` }}
-                  aria-label="비교 슬라이더 — 왼쪽은 내 트리, 오른쪽은 추천 트리. 화살표 키로 옮겨요"
+                  aria-label={tx("roadmap.tree.splitAria")}
                   onKeyDown={splitKey}
                 >
                   <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
@@ -380,39 +370,39 @@ export function TreeView({
             <div className="rm-legend" aria-hidden="true">
               <span>
                 <i className="ring mine" />
-                찍음
+                {tx("roadmap.tree.legend.taken")}
               </span>
               <span>
                 <i className="ring plan" />
-                빌드 추천
+                {tx("roadmap.tree.legend.plan")}
               </span>
               <span>
                 <i className="num">{next?.order ?? "#"}</i>
-                다음 목표
+                {tx("roadmap.tree.legend.next")}
               </span>
               <span>
                 <i className="ring off" />
-                계획 밖
+                {tx("roadmap.tree.legend.off")}
               </span>
-              <span className="hint">{cmp ? "가운데 슬라이더를 드래그해 비교 · 빈 화면을 드래그해 이동 · 휠로 확대/축소" : "숫자는 찍는 순서 · 겹치는 숫자는 확대하면 보여요 · 드래그해 이동 · 휠로 확대/축소"}</span>
+              <span className="hint">{cmp ? tx("roadmap.tree.legend.hintCompare") : tx("roadmap.tree.legend.hintDefault")}</span>
             </div>
           </div>
           <p className="rm-foot">
-            트리 이미지와 노드 아이콘, 효과 설명은 GGG 공식 패시브 트리 데이터(커밋 {tree.commit.slice(0, 7)})를 바탕으로 표시해요
-            {model.estimated && " · PoB 경로가 없는 단계는 가장 짧은 길로 계산한 추정 경로예요"}
+            {tx("roadmap.tree.footer", { commit: tree.commit.slice(0, 7) })}
+            {model.estimated && " · " + tx("roadmap.tree.footerEstimated")}
           </p>
         </section>
 
         <aside className="rm-aside">
           {sel && (
-            <section className="rm-card" aria-label="선택한 노드">
+            <section className="rm-card" aria-label={tx("roadmap.tree.selectedCardAria")}>
               <div className="rm-node-head">
                 <NodeIcon tree={tree} node={sel} look={lookOf(selState)} size={56} />
                 <div>
                   <p className={`rm-state tone-${selState}`}>
                     {selState === "locked" && selStage !== undefined
-                      ? `빌드 추천 · 레벨 ${model.stages[selStage].levels[0]}부터`
-                      : STATE_LABEL[selState]}
+                      ? tx("roadmap.tree.lockedFromLevel", { level: model.stages[selStage].levels[0] })
+                      : tx(`roadmap.tree.nodeState.${selState}`)}
                   </p>
                   <h2 className="rm-node-name">{nodeName(model, sel)}</h2>
                   <p className="rm-en">
@@ -436,15 +426,15 @@ export function TreeView({
               )}
               <dl className="rm-facts">
                 <div>
-                  <dt>순서</dt>
+                  <dt>{tx("roadmap.tree.factOrder")}</dt>
                   <dd>{selTarget ? `#${selTarget.order}` : "—"}</dd>
                 </div>
                 <div>
-                  <dt>단계</dt>
-                  <dd>{selStage !== undefined ? `${selStage + 1}단계` : "—"}</dd>
+                  <dt>{tx("roadmap.tree.factStage")}</dt>
+                  <dd>{selStage !== undefined ? tx("roadmap.tree.factStageValue", { stage: selStage + 1 }) : "—"}</dd>
                 </div>
                 <div>
-                  <dt>더 필요한 포인트</dt>
+                  <dt>{tx("roadmap.tree.factCost")}</dt>
                   <dd>{selCost ?? "—"}</dd>
                 </div>
               </dl>
@@ -452,45 +442,45 @@ export function TreeView({
           )}
 
           {next ? (
-            <section className="rm-callout next" aria-label="다음 목표">
+            <section className="rm-callout next" aria-label={tx("roadmap.tree.nextCalloutAria")}>
               {next.node && <NodeIcon tree={tree} node={next.node} look={1} size={44} />}
               <div>
-                <p className="rm-callout-kicker">다음 목표 #{next.order}</p>
+                <p className="rm-callout-kicker">{tx("roadmap.tree.nextCalloutKicker", { order: next.order })}</p>
                 <p className="rm-callout-name">{nameOf(next.target)}</p>
                 <p className="small">{costText(model, next)}</p>
               </div>
               {next.node && onMainTree(next.node) && (
                 <button type="button" className="primary" onClick={() => show(next.target.nodeId)}>
-                  보기
+                  {tx("app.view")}
                 </button>
               )}
             </section>
           ) : (
-            <section className="rm-callout next" aria-label="다음 목표">
+            <section className="rm-callout next" aria-label={tx("roadmap.tree.nextCalloutAria")}>
               <p className="rm-callout-name">{noNextText(model)}</p>
             </section>
           )}
 
           {!model.hasTree ? (
-            <section className="rm-callout" aria-label="내 트리">
-              <p className="rm-callout-title">등록된 내 트리가 없어요</p>
-              <p className="small">PoB 코드를 붙여 넣으면 찍은 노드가 금색으로 보여요. 빌드에 단계별 PoB 경로가 있으면 계획 밖 노드는 빨간색이에요.</p>
+            <section className="rm-callout" aria-label={tx("roadmap.tree.noTreeAria")}>
+              <p className="rm-callout-title">{tx("roadmap.tree.noTreeTitle")}</p>
+              <p className="small">{tx("roadmap.tree.noTreeBody")}</p>
               <button type="button" onClick={onOpenPipeline}>
-                내 캐릭터 비교하기
+                {tx("build.characterPaste.heading")}
               </button>
             </section>
           ) : !model.offCounted ? (
-            <section className="rm-callout" aria-label="계획 밖 노드">
-              <p className="small">{OFF_UNCOUNTED}. 금색은 내가 찍은 노드, 파란색은 목표까지 가는 추정 경로예요.</p>
+            <section className="rm-callout" aria-label={tx("roadmap.tree.offPlanAria")}>
+              <p className="small">{tx("roadmap.tree.offPlanUncountedBody", { note: offUncounted() })}</p>
             </section>
           ) : model.offNodes.length > 0 ? (
-            <section className="rm-callout off" aria-label="계획 밖 노드">
-              <p className="rm-callout-title">계획 밖에 찍은 노드 {model.off.length}개</p>
+            <section className="rm-callout off" aria-label={tx("roadmap.tree.offPlanAria")}>
+              <p className="rm-callout-title">{tx("roadmap.tree.offPlanTitle", { count: model.off.length })}</p>
               <p className="small">
-                {offNames(model, model.offNodes, 4)}. 도전과제에는 포함되지 않아요. 다음 리스펙 때 되돌릴 후보예요.
+                {tx("roadmap.tree.offPlanBody", { names: offNames(model, model.offNodes, 4) })}
               </p>
               <button type="button" onClick={() => show(model.offNodes[0].id)}>
-                트리에서 보기
+                {tx("roadmap.tree.viewOnTree")}
               </button>
             </section>
           ) : null}

@@ -3,6 +3,7 @@ import { expect, test } from "vitest";
 import type { AiPart, Card as CardData, Comparison, Guide, ItemVerdict } from "../shared/types";
 import { Card } from "./Card";
 import { GuideCard } from "./GuideCard";
+import { Alert, isAlert, type AlertCard } from "./Alert";
 
 const comparison: Comparison = {
   state: "ready", slot: "무기", savedAt: 123,
@@ -212,4 +213,40 @@ test("a synced skill stays out of the queue while a missing support still names 
   expect(html).toContain("원소 병기 II");
   expect(html).not.toContain("젬 Lv.4+");
   expect(html).toContain("젬 Lv.2+");
+});
+
+test("a finished verdict reads as a rail and a pill, and a waiting card has none", () => {
+  const quick = overlay({ state: "off" }, { state: "deferred", reason: "기준 없음" });
+  expect(quick).toContain('class="card tone-fit"');
+  expect(quick).toContain('class="card-title verdict fit-fit">');
+  const waiting = overlay({ state: "waiting" });
+  expect(waiting).not.toContain("tone-");
+  expect(waiting).not.toContain("verdict");
+});
+
+test("an answered card keeps the detailed key in place, dimmed, since it no longer closes the card", () => {
+  const verdict: ItemVerdict = { verdict: "fit", good_mods: [], weak_mods: [], orb: "없음", orb_reason: "", summary: "추천" };
+  const answered = overlay({ state: "answered", reused: false, verdict });
+  expect(answered).toContain('class="ai-action used"><kbd>Shift+F4</kbd> AI 평가 완료');
+  expect(answered).toContain("F4</kbd> 닫기");
+});
+
+test("a card with a lifetime shows its countdown from where its time really is", () => {
+  const card: CardData = { kind: "noItem" };
+  const html = renderToStaticMarkup(<Card card={card} life={{ seconds: 8, since: performance.now() - 3000 }} />);
+  expect(html).toMatch(/class="countdown" aria-hidden="true" style="--seconds:8s;--elapsed:-3(\.\d+)?s"/);
+  expect(renderToStaticMarkup(<Card card={card} />)).not.toContain("countdown");
+});
+
+test("what the coach raised by itself is one line; repeated deaths with AI advice keep a full card", () => {
+  const levelUp = { kind: "levelUp", level: 6, gems: [{ nameKo: "얼어붙는 포화", nameEn: "Freezing Salvo", uncutLevel: null, supports: [] }, { nameKo: "천둥의 전령", nameEn: "Herald of Thunder", uncutLevel: null, supports: [] }], nextTarget: null } as unknown as CardData;
+  expect(isAlert(levelUp)).toBe(true);
+  const html = renderToStaticMarkup(<Alert card={levelUp as AlertCard} />);
+  expect(html).toContain('class="card alert"');
+  expect(html).toContain("Lv.6");
+  expect(html).toContain("패시브 +1 · 새 젬 얼어붙는 포화 외 1");
+  const death = { kind: "repeatedDeath", count: 3, advice: null } as unknown as CardData;
+  expect(isAlert(death)).toBe(true);
+  expect(isAlert({ ...death, advice: "저항을 올려요" } as CardData)).toBe(false);
+  expect(isAlert({ kind: "noItem" })).toBe(false);
 });

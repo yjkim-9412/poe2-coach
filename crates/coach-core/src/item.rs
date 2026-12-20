@@ -3,6 +3,7 @@
 //! Korean labels come from the game's own strings as Exiled Exchange 2 ships them
 //! (`renderer/public/data/ko/client_strings.js`); docs/game-checks.md lists what a real Kakao copy must confirm.
 
+use crate::Lang;
 use crate::strip_bom;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -27,9 +28,13 @@ pub enum AffixKind {
 
 impl AffixKind {
     pub fn label_ko(self) -> &'static str {
+        self.label(Lang::Ko)
+    }
+
+    pub fn label(self, lang: Lang) -> &'static str {
         match self {
-            AffixKind::Prefix => "접두",
-            AffixKind::Suffix => "접미",
+            AffixKind::Prefix => lang.pick("접두", "Prefix"),
+            AffixKind::Suffix => lang.pick("접미", "Suffix"),
         }
     }
 

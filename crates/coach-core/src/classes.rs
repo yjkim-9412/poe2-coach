@@ -7,6 +7,7 @@
 
 use crate::gamedata::GameData;
 use crate::text::squash;
+use crate::Lang;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
 
@@ -65,19 +66,26 @@ pub struct ClassArt {
     pub index: u8,
 }
 
-/// A table's Korean and English names squashed once, each with its English name.
-type Names = Vec<(String, String, &'static str)>;
+/// Normalized lookup keys and both display labels.
+type Labels = (&'static str, &'static str);
+type Names = Vec<(String, String, Labels)>;
 
-fn squashed(table: &[(&str, &'static str)]) -> Names {
-    table.iter().map(|(kr, en)| (squash(kr), squash(en), *en)).collect()
+fn squashed(table: &[Labels]) -> Names {
+    table.iter().map(|&(ko, en)| (squash(ko), squash(en), (ko, en))).collect()
 }
 
 static BASE_NAMES: LazyLock<Names> = LazyLock::new(|| squashed(BASE_CLASSES));
 static ASCENDANCY_NAMES: LazyLock<Names> = LazyLock::new(|| squashed(ASCENDANCIES));
 
-fn english_of(names: &Names, name: &str) -> Option<&'static str> {
-    let n = squash(name);
-    names.iter().find(|(kr, en, _)| *kr == n || *en == n).map(|(.., en)| *en)
+fn labels(names: &Names, key: &str) -> Option<Labels> {
+    names.iter().find(|(ko, en, _)| ko == key || en == key).map(|(.., pair)| *pair)
+}
+
+/// A display label only. Keep the original log or PoB spelling in stored records and art lookups.
+pub fn localize_class(name: &str, lang: Lang) -> String {
+    let key = squash(name);
+    labels(&BASE_NAMES, &key).or_else(|| labels(&ASCENDANCY_NAMES, &key))
+        .map_or(name, |(ko, en)| lang.pick(ko, en)).to_owned()
 }
 
 /// What a class or ascendancy name (either language) stands for: the English base class and, when the name is
@@ -88,10 +96,11 @@ struct Resolved<'a> {
 }
 
 fn resolve<'a>(name: &str, data: &'a GameData) -> Option<Resolved<'a>> {
-    if let Some(base) = english_of(&BASE_NAMES, name) {
+    let key = squash(name);
+    if let Some((_, base)) = labels(&BASE_NAMES, &key) {
         return Some(Resolved { base: base.to_string(), ascendancy: None });
     }
-    let english = english_of(&ASCENDANCY_NAMES, name).unwrap_or(name.trim());
+    let english = labels(&ASCENDANCY_NAMES, &key).map_or(name.trim(), |(_, en)| en);
     let asc = data.ascendancy(english)?;
     Some(Resolved { base: asc.class.clone(), ascendancy: Some(asc) })
 }

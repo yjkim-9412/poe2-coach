@@ -3,6 +3,7 @@
 //! "이 장비 AI 리뷰 받기" sends. The question carries the item, the build's wanted modifiers and the
 //! resistances: never a character name, an account or the build code.
 
+use crate::Lang;
 use crate::gear::{item_resists, line_resists, Element, GearItem, ELEMENTAL, GearSlot, GearStore, ResistSource, Resists, SyncOutcome, SyncSource};
 use crate::item::{AffixKind, OpenSlots, ParsedItem, Rarity};
 use crate::judge::{app_eval, key_targets, particle, wanted_ranks, AppEval, Strong};
@@ -40,14 +41,18 @@ pub enum Verdict {
 
 impl Verdict {
     pub fn label_ko(self) -> &'static str {
+        self.label(Lang::Ko)
+    }
+
+    pub fn label(self, lang: Lang) -> &'static str {
         match self {
-            Verdict::Key => "★ 핵심 아이템",
-            Verdict::Fit => "✓ 맞아요",
-            Verdict::Maybe => "△ 쓸 만해요",
-            Verdict::Poor => "✕ 바꾸세요",
-            Verdict::TwoHanded => "양손 무기",
-            Verdict::Empty => "비어 있음",
-            Verdict::NoCriteria => "기준 없음",
+            Verdict::Key => lang.pick("★ 핵심 아이템", "★ Key Item"),
+            Verdict::Fit => lang.pick("✓ 맞아요", "✓ Good Fit"),
+            Verdict::Maybe => lang.pick("△ 쓸 만해요", "△ Usable"),
+            Verdict::Poor => lang.pick("✕ 바꾸세요", "✕ Replace"),
+            Verdict::TwoHanded => lang.pick("양손 무기", "Two-Handed"),
+            Verdict::Empty => lang.pick("비어 있음", "Empty"),
+            Verdict::NoCriteria => lang.pick("기준 없음", "No Criteria"),
         }
     }
 
@@ -128,12 +133,16 @@ pub enum Mark {
 
 impl Mark {
     pub fn label_ko(self) -> &'static str {
+        self.label(Lang::Ko)
+    }
+
+    pub fn label(self, lang: Lang) -> &'static str {
         match self {
-            Mark::Enough => "✓ 충분해요",
-            Mark::Almost => "△ 거의 찼어요",
-            Mark::Short => "✕ 모자라요",
-            Mark::Urgent => "✕ 가장 급해요",
-            Mark::Later => "나중에 챙겨요",
+            Mark::Enough => lang.pick("✓ 충분해요", "✓ Capped"),
+            Mark::Almost => lang.pick("△ 거의 찼어요", "△ Almost Capped"),
+            Mark::Short => lang.pick("✕ 모자라요", "✕ Low"),
+            Mark::Urgent => lang.pick("✕ 가장 급해요", "✕ Urgent"),
+            Mark::Later => lang.pick("나중에 챙겨요", "Later"),
         }
     }
 }
@@ -226,10 +235,10 @@ fn slot_plan(plan: &ResolvedPlan, stage: usize, slot: GearSlot) -> Option<&SlotP
 
 fn rarity_ko(r: Rarity) -> &'static str {
     match r {
-        Rarity::Normal => "일반",
-        Rarity::Magic => "마법",
-        Rarity::Rare => "희귀",
-        Rarity::Unique => "고유",
+        Rarity::Normal => tr!("일반", "Normal"),
+        Rarity::Magic => tr!("마법", "Magic"),
+        Rarity::Rare => tr!("희귀", "Rare"),
+        Rarity::Unique => tr!("고유", "Unique"),
         Rarity::Other => "",
     }
 }
@@ -286,25 +295,25 @@ fn judge(item: &GearItem, plan: Option<(&ResolvedPlan, usize)>, slot: GearSlot) 
     let lines_wanted: BTreeSet<String> =
         judged.iter().flat_map(|e| e.key_numbers.iter().filter_map(|k| k.line.clone())).collect();
     let tier_ko = |tier: Option<u8>, best: Option<u8>| match (tier, best) {
-        (Some(t), Some(b)) => format!("{t} / 최고 {b}"),
+        (Some(t), Some(b)) => tr_format!("{t} / 최고 {b}", "{t} / Best {b}"),
         (Some(t), None) => t.to_string(),
         // A PoB code does not say the tier the item rolled, only the data the best one.
-        (None, Some(b)) => format!("? / 최고 {b}"),
+        (None, Some(b)) => tr_format!("? / 최고 {b}", "? / Best {b}"),
         (None, None) => "—".to_string(),
     };
     let unique = item.rarity == Rarity::Unique;
     let mut rows: Vec<ModRow> = item
         .implicits
         .iter()
-        .map(|t| ModRow { text: t.clone(), side_ko: "기본".into(), tier_ko: "고정".into(), wanted: false })
+        .map(|t| ModRow { text: t.clone(), side_ko: tr!("기본", "Implicit").into(), tier_ko: tr!("고정", "Fixed").into(), wanted: false })
         .collect();
     rows.extend(reading.mods.iter().map(|m| ModRow {
         text: m.text.clone(),
-        side_ko: if unique { "고유".into() } else { m.affix.map_or("—", AffixKind::label_ko).into() },
+        side_ko: if unique { tr!("고유", "Unique").into() } else { m.affix.map_or("—", |a| a.label(Lang::current())).into() },
         tier_ko: if unique { "—".into() } else { tier_ko(m.tier, m.best_tier) },
         wanted: lines_wanted.contains(&m.text),
     }));
-    rows.extend(item.added.iter().map(|t| ModRow { text: t.clone(), side_ko: "룬".into(), tier_ko: "—".into(), wanted: false }));
+    rows.extend(item.added.iter().map(|t| ModRow { text: t.clone(), side_ko: tr!("룬", "Rune").into(), tier_ko: "—".into(), wanted: false }));
 
     let used = |a: AffixKind| reading.mods.iter().filter(|m| m.affix == Some(a)).count() as u8;
     let room = match (item.rarity, reading.slots.prefix, reading.slots.suffix) {
@@ -344,20 +353,32 @@ fn reason(j: &Judged, item: &GearItem, resists: &Resists) -> String {
     let first_missing = j.eval.as_ref().and_then(|e| e.key_numbers.first()).filter(|k| k.line.is_none());
     let mut out = match (j.verdict, &j.eval) {
         (Verdict::Key, Some(e)) => e.line_ko.clone(),
-        (Verdict::Fit, _) => format!("{}{} 붙어 있어요.", joined(&j.matched), particle(&joined(&j.matched), "이", "가")),
+        (Verdict::Fit, _) => match Lang::current() {
+            Lang::Ko => format!("{}{} 붙어 있어요.", joined(&j.matched), particle(&joined(&j.matched), "이", "가")),
+            Lang::En => format!("Has {}.", joined(&j.matched)),
+        },
         // Nothing wanted, but lines the app could not read: it says so.
         (Verdict::Maybe, Some(e)) if j.matched.is_empty() => e.line_ko.clone(),
         _ if j.matched.is_empty() => {
             let all = joined(&j.missing);
-            format!("빌드가 원하는 {all}{} 없어요.", particle(&all, "이", "가"))
+            match Lang::current() {
+                Lang::Ko => format!("빌드가 원하는 {all}{} 없어요.", particle(&all, "이", "가")),
+                Lang::En => format!("Missing wanted mods: {}.", all),
+            }
         }
         _ if first_missing.is_some() => {
             let first = &first_missing.expect("checked").label_ko;
-            format!("빌드 1순위인 {first}{} 없어요.", particle(first, "이", "가"))
+            match Lang::current() {
+                Lang::Ko => format!("빌드 1순위인 {first}{} 없어요.", particle(first, "이", "가")),
+                Lang::En => format!("Missing top-priority mod: {}.", first),
+            }
         }
         _ => {
             let (have, lack) = (joined(&j.matched), joined(&j.missing));
-            format!("{have}{} 있지만 {lack}{} 없어요.", particle(&have, "은", "는"), particle(&lack, "이", "가"))
+            match Lang::current() {
+                Lang::Ko => format!("{have}{} 있지만 {lack}{} 없어요.", particle(&have, "은", "는"), particle(&lack, "이", "가")),
+                Lang::En => format!("Has {}, but missing {}.", have, lack),
+            }
         }
     };
     // A changed-for-the-worse item: say which of its resistances do nothing.
@@ -366,9 +387,12 @@ fn reason(j: &Judged, item: &GearItem, resists: &Resists) -> String {
         let wasted: BTreeSet<Element> =
             item_resists(item).into_iter().map(|(e, _)| e).filter(|e| full.contains(e)).collect();
         if !wasted.is_empty() {
-            let names: Vec<String> = wasted.iter().map(|e| format!("{} 저항", e.label_ko())).collect();
+            let names: Vec<String> = wasted.iter().map(|e| tr_format!("{} 저항", "{} Resistance", e.label(Lang::current()))).collect();
             let names = joined(&names);
-            out.push_str(&format!(" {names}{} 이미 다 찼어요.", particle(&names, "은", "는")));
+            out.push_str(&match Lang::current() {
+                Lang::Ko => format!(" {names}{} 이미 다 찼어요.", particle(&names, "은", "는")),
+                Lang::En => format!(" {} already capped.", names),
+            });
         }
     }
     out
@@ -403,26 +427,26 @@ pub fn resist_table(resists: &Resists) -> ResistTable {
                 Mark::Almost
             };
             let gap_ko = match mark {
-                Mark::Enough if gap < 0 => format!("다 찼어요 · {}% 넘침", -gap),
-                Mark::Enough => "다 찼어요".to_string(),
+                Mark::Enough if gap < 0 => tr_format!("다 찼어요 · {}% 넘침", "Capped · +{}% over", -gap),
+                Mark::Enough => tr!("다 찼어요", "Capped").to_string(),
                 Mark::Later => "—".to_string(),
-                _ => format!("{gap}% 모자라요"),
+                _ => tr_format!("{gap}% 모자라요", "{gap}% short"),
             };
             ResistRow {
                 element: e,
-                label_ko: e.label_ko().to_string(),
+                label_ko: e.label(Lang::current()).to_string(),
                 shown: r.total.min(r.max),
                 total: r.total,
                 max: r.max,
                 gap_ko,
                 mark,
-                mark_ko: mark.label_ko().to_string(),
+                mark_ko: mark.label(Lang::current()).to_string(),
             }
         })
         .collect();
     let source_ko = match resists.source {
-        ResistSource::Pob => "PoB 계산값 · 패시브·젬 포함",
-        ResistSource::GearOnly => "장비만 · 패시브 빠짐",
+        ResistSource::Pob => tr!("PoB 계산값 · 패시브·젬 포함", "PoB Calculated · Includes passives & gems"),
+        ResistSource::GearOnly => tr!("장비만 · 패시브 빠짐", "Gear Only · Passives excluded"),
     };
     ResistTable { source: resists.source, source_ko: source_ko.to_string(), rows }
 }
@@ -430,20 +454,20 @@ pub fn resist_table(resists: &Resists) -> ResistTable {
 /// What "동기화 전에 끼던 것 — " is followed by on the screen, and whether the most urgent resistance went
 /// down with the swap.
 fn previous_ko(before: Option<&GearItem>, now: Option<&GearItem>, urgent: Option<Element>) -> (String, bool) {
-    let Some(old) = before else { return ("비어 있었어요.".to_string(), false) };
+    let Some(old) = before else { return (tr!("비어 있었어요.", "Was empty.").to_string(), false) };
     let kept: BTreeSet<&str> = now.map(|n| n.all_lines().collect()).unwrap_or_default();
     let lost: Vec<&str> = old.all_lines().filter(|l| !kept.contains(l)).collect();
     let name = item_name_ko(old);
     if lost.is_empty() {
-        return (format!("{name}. 빠진 옵션은 없어요."), false);
+        return (tr_format!("{name}. 빠진 옵션은 없어요.", "{name}. No modifiers lost."), false);
     }
     let lost_urgent = urgent.filter(|&u| lost.iter().any(|l| line_resists(l).iter().any(|&(e, _)| e == u)));
     let tail = match (lost_urgent, lost.len()) {
-        (Some(e), _) => format!("가장 모자란 {} 저항이 더 떨어졌어요.", e.label_ko()),
-        (None, 1) => "이 옵션이 빠졌어요.".to_string(),
-        (None, 2) => "이 둘이 빠졌어요.".to_string(),
-        (None, 3) => "이 셋이 빠졌어요.".to_string(),
-        (None, n) => format!("이 {n}개가 빠졌어요."),
+        (Some(e), _) => tr_format!("가장 모자란 {} 저항이 더 떨어졌어요.", "Your most needed {} Resistance dropped further.", e.label(Lang::current())),
+        (None, 1) => tr!("이 옵션이 빠졌어요.", "Lost this modifier.").to_string(),
+        (None, 2) => tr!("이 둘이 빠졌어요.", "Lost 2 modifiers.").to_string(),
+        (None, 3) => tr!("이 셋이 빠졌어요.", "Lost 3 modifiers.").to_string(),
+        (None, n) => tr_format!("이 {n}개가 빠졌어요.", "Lost {n} modifiers."),
     };
     (format!("{name} ({}). {tail}", lost.join(", ")), lost_urgent.is_some())
 }
@@ -465,13 +489,13 @@ fn key_items_ko(plan: &ResolvedPlan, items: &[&GearItem]) -> Option<String> {
         .iter()
         .filter(|k| {
             items.iter().any(|i| match k.item.kind {
-                KeyKind::Unique => i.rarity == Rarity::Unique && i.name.as_deref() == Some(k.name_ko.as_str()),
-                KeyKind::Base => i.rarity != Rarity::Unique && i.base == k.name_ko,
+                KeyKind::Unique => i.rarity == Rarity::Unique && i.name.as_ref().is_some_and(|name| name == &k.name_ko || name == &k.item.item_ref),
+                KeyKind::Base => i.rarity != Rarity::Unique && (i.base == k.name_ko || i.base == k.item.item_ref),
             })
         })
-        .map(|k| k.name_ko.as_str())
+        .map(|k| Lang::current().pick(&k.name_ko, &k.item.item_ref).as_str())
         .collect();
-    let mut out = format!("★ 빌드 핵심 아이템 {}개 중 {}개 착용", plan.key_items.len(), worn.len());
+    let mut out = tr_format!("★ 빌드 핵심 아이템 {}개 중 {}개 착용", "★ Wearing {1} of {0} build key items", plan.key_items.len(), worn.len());
     if !worn.is_empty() {
         out.push_str(&format!(" · {}", worn.join(", ")));
     }
@@ -480,6 +504,8 @@ fn key_items_ko(plan: &ResolvedPlan, items: &[&GearItem]) -> Option<String> {
 
 /// The 내 장비 tab. `None` before the first sync.
 pub fn gear_view(store: &GearStore, plan: Option<&ResolvedPlan>) -> Option<GearView> {
+    let localized = store.localized(Lang::current());
+    let store = &localized;
     let snap = store.current.as_ref()?;
     let resists = snap.resists();
     let urgent = most_urgent(&resists);
@@ -490,7 +516,7 @@ pub fn gear_view(store: &GearStore, plan: Option<&ResolvedPlan>) -> Option<GearV
     let mut slots = Vec::new();
     for slot in GearSlot::ALL {
         let item = snap.items.get(&slot);
-        let part = slot.label_ko();
+        let part = slot.label(Lang::current());
         let is_changed = changed.contains(&slot);
         let old = store.before.get(&slot).and_then(Option::as_ref).filter(|_| is_changed);
         let (previous, lost_urgent) = if is_changed {
@@ -503,7 +529,7 @@ pub fn gear_view(store: &GearStore, plan: Option<&ResolvedPlan>) -> Option<GearV
             slot,
             part_ko: part.into(),
             item: item.cloned(),
-            name_ko: item.map_or_else(|| "비어 있음".to_string(), item_name_ko),
+            name_ko: item.map_or_else(|| tr!("비어 있음", "Empty").to_string(), item_name_ko),
             meta_ko: String::new(),
             verdict: Verdict::Empty,
             verdict_ko: String::new(),
@@ -521,32 +547,38 @@ pub fn gear_view(store: &GearStore, plan: Option<&ResolvedPlan>) -> Option<GearV
             None if slot == GearSlot::Offhand && weapon.is_some_and(|w| w.two_handed) => {
                 let w = weapon.map(item_name_ko).unwrap_or_default();
                 view.verdict = Verdict::TwoHanded;
-                view.meta_ko = "양손 무기라 보조 손이 비어요".into();
-                view.reason_ko = format!("{w}{} 양손 무기라 보조 손에는 아무것도 끼지 않아요.", particle(&w, "은", "는"));
+                view.meta_ko = tr!("양손 무기라 보조 손이 비어요", "Off-hand unused with a two-handed weapon").into();
+                view.reason_ko = match Lang::current() {
+                    Lang::Ko => format!("{w}{} 양손 무기라 보조 손에는 아무것도 끼지 않아요.", particle(&w, "은", "는")),
+                    Lang::En => format!("{} is two-handed, so the off-hand slot stays empty.", w),
+                };
             }
             None => {
-                view.meta_ko = "끼고 있는 장비가 없어요".into();
-                view.reason_ko = format!("{part}{} 비어 있어요.", particle(part, "이", "가"));
+                view.meta_ko = tr!("끼고 있는 장비가 없어요", "No item equipped").into();
+                view.reason_ko = match Lang::current() {
+                    Lang::Ko => format!("{part}{} 비어 있어요.", particle(part, "이", "가")),
+                    Lang::En => format!("{} slot is empty.", part),
+                };
             }
             Some(item) => {
                 let j = judge(item, stage, slot);
                 view.reason_ko = match (stage, j.verdict) {
-                    (None, _) => "빌드를 고르면 이 장비를 판단해요.".to_string(),
-                    (Some(_), Verdict::NoCriteria) => format!("빌드 파일에 이 단계의 {part} 기준이 없어요."),
+                    (None, _) => tr!("빌드를 고르면 이 장비를 판단해요.", "Select a build to evaluate this item.").to_string(),
+                    (Some(_), Verdict::NoCriteria) => tr_format!("빌드 파일에 이 단계의 {part} 기준이 없어요.", "The build plan has no criteria for {part} at this stage."),
                     _ => reason(&j, item, &resists),
                 };
                 let mut meta = Vec::new();
                 if item.rarity == Rarity::Unique {
-                    meta.push(format!("고유 {}", item.base));
+                    meta.push(tr_format!("고유 {}", "Unique {}", item.base));
                 }
                 if let Some(l) = item.item_level {
-                    meta.push(format!("아이템 레벨 {l}"));
+                    meta.push(tr_format!("아이템 레벨 {l}", "iLv. {l}"));
                 }
                 if j.verdict == Verdict::Key {
-                    meta.push("빌드 파일의 핵심 아이템".into());
+                    meta.push(tr!("빌드 파일의 핵심 아이템", "Build Key Item").into());
                 }
                 if is_changed {
-                    meta.push("이번 동기화에서 바뀜".into());
+                    meta.push(tr!("이번 동기화에서 바뀜", "Changed in last sync").into());
                 }
                 view.meta_ko = meta.join(" · ");
                 view.verdict = j.verdict;
@@ -558,10 +590,13 @@ pub fn gear_view(store: &GearStore, plan: Option<&ResolvedPlan>) -> Option<GearV
         }
         let before_rank = old.map(|o| judge(o, stage, slot).verdict.rank());
         view.better_before = lost_urgent || before_rank.is_some_and(|r| r < view.verdict.rank());
-        view.verdict_ko = view.verdict.label_ko().into();
+        view.verdict_ko = view.verdict.label(Lang::current()).into();
         view.short_ko = match (view.better_before, view.verdict, view.look_for_ko.first()) {
-            (true, _, _) => "✕ 이전 것이 나아요".to_string(),
-            (false, Verdict::Poor, Some(first)) => format!("✕ {first}{} 없어요", particle(first, "이", "가")),
+            (true, _, _) => tr!("✕ 이전 것이 나아요", "✕ Previous was better").to_string(),
+            (false, Verdict::Poor, Some(first)) => match Lang::current() {
+                Lang::Ko => format!("✕ {first}{} 없어요", particle(first, "이", "가")),
+                Lang::En => format!("✕ Missing {}", first),
+            },
             _ => view.verdict_ko.clone(),
         };
         slots.push(view);
@@ -585,9 +620,12 @@ pub fn gear_view(store: &GearStore, plan: Option<&ResolvedPlan>) -> Option<GearV
             let part = &v.part_ko;
             let open_suffix = v.room.map_or(0, |r| r.suffix_max - r.suffix_used);
             let text_ko = match (v.verdict, urgent) {
-                _ if v.better_before => format!("{} 동기화 전 {part}{} 더 나았어요.", v.reason_ko, particle(part, "이", "가")),
+                _ if v.better_before => match Lang::current() {
+                    Lang::Ko => format!("{} 동기화 전 {part}{} 더 나았어요.", v.reason_ko, particle(part, "이", "가")),
+                    Lang::En => format!("{} Previous {} was better.", v.reason_ko, part),
+                },
                 (Verdict::Maybe, Some(e)) if open_suffix > 0 => {
-                    format!("접미 {open_suffix}자리가 비어 있어 {} 저항을 노려 볼 만해요.", e.label_ko())
+                    tr_count!(open_suffix, "접미 {open_suffix}자리가 비어 있어 {} 저항을 노려 볼 만해요.", "{open_suffix} open suffix — good spot to craft {} Resistance.", "{open_suffix} open suffixes — good spot to craft {} Resistance.", e.label(Lang::current()))
                 }
                 _ => v.reason_ko.clone(),
             };
@@ -632,15 +670,15 @@ fn resist_line(resists: &Resists) -> String {
         .into_iter()
         .map(|e| {
             let r = resists.get(e);
-            let cap = if r.max != crate::gear::RESIST_CAP || r.total > r.max { format!("(최대 {}%)", r.max) } else { String::new() };
-            format!("{} {}%{cap}", e.label_ko(), r.total)
+            let cap = if r.max != crate::gear::RESIST_CAP || r.total > r.max { tr_format!("(최대 {}%)", "(cap {}%)", r.max) } else { String::new() };
+            format!("{} {}%{cap}", e.label(Lang::current()), r.total)
         })
         .collect();
     let source = match resists.source {
         ResistSource::Pob => "",
-        ResistSource::GearOnly => " (장비 옵션만 더한 값, 패시브 빠짐)",
+        ResistSource::GearOnly => tr!(" (장비 옵션만 더한 값, 패시브 빠짐)", " (summed from gear only, excluding passives)"),
     };
-    format!("지금 저항: {}{source}", parts.join(", "))
+    tr_format!("지금 저항: {}{source}", "Current resistances: {}{source}", parts.join(", "))
 }
 
 /// The "이 장비 AI 리뷰 받기" question for a slot: the item evaluation's detailed question, with the
@@ -648,17 +686,20 @@ fn resist_line(resists: &Resists) -> String {
 /// build has no stage for.
 pub fn review_request(store: &GearStore, plan: &ResolvedPlan, slot: GearSlot) -> Option<GearAsk> {
     let snap = store.current.as_ref()?;
-    let item = snap.items.get(&slot)?;
+    let item = &snap.items.get(&slot)?.localized(Lang::current());
     let stage = nearest_stage(plan, snap.level.unwrap_or(1))?;
     let Evaluated { parsed, reading, orbs, app, .. } = evaluate(item, Some((plan, stage)), slot);
     let mut request = item_eval_request_detailed(plan, stage, &parsed, &reading, &app, &orbs);
 
-    let part = slot.label_ko();
-    let mut gear = format!("장비 부위: {part}\n{}\n", resist_line(&snap.resists()));
+    let part = slot.label(Lang::current());
+    let mut gear = tr_format!("장비 부위: {part}\n{}\n", "Gear Slot: {part}\n{}\n", resist_line(&snap.resists()));
     if changed_slots(store).contains(&slot) {
         match store.before.get(&slot).and_then(Option::as_ref) {
-            Some(old) => gear.push_str(&format!("동기화 전에 끼던 {part} 옵션: {}\n", old.all_lines().collect::<Vec<_>>().join(", "))),
-            None => gear.push_str(&format!("동기화 전에는 {part}{} 비어 있었다.\n", particle(part, "이", "가"))),
+            Some(old) => gear.push_str(&tr_format!("동기화 전에 끼던 {part} 옵션: {}\n", "Previous {part} mods before sync: {}\n", old.localized(Lang::current()).all_lines().collect::<Vec<_>>().join(", "))),
+            None => gear.push_str(&match Lang::current() {
+                Lang::Ko => format!("동기화 전에는 {part}{} 비어 있었다.\n", particle(part, "이", "가")),
+                Lang::En => format!("The {} slot was empty before sync.\n", part),
+            }),
         }
     }
     let plain_user = std::mem::take(&mut request.user);

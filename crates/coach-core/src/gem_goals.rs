@@ -1,4 +1,5 @@
 //! Scheduled gem goals. These are the build's milestones, not inferred drops or ownership.
+use crate::Lang;
 use crate::plan::{ResolvedPlan, ResolvedSkill};
 use crate::progress::{current_stage, Marks};
 use serde::Serialize;
@@ -133,11 +134,11 @@ pub fn board(plan: &ResolvedPlan, marks: &Marks, level: u8) -> Option<Board> {
             if index < current || (!need_skill && pending.is_empty()) {
                 continue;
             }
-            let names = aliases(skill);
+            let names = if Lang::current() == Lang::Ko { aliases(skill) } else { Vec::new() };
             let spirit = SPIRIT.contains(id);
             let goal = Goal {
                 id: id.into(),
-                name: skill.name_ko.as_ref().unwrap_or(&skill.name_en).clone(),
+                name: Lang::current().display(skill.name_ko.as_deref(), &skill.name_en).into(),
                 name_en: skill.name_en.clone(),
                 level: due,
                 uncut_level: skill.uncut_level,
@@ -156,7 +157,7 @@ pub fn board(plan: &ResolvedPlan, marks: &Marks, level: u8) -> Option<Board> {
                     .note_ko
                     .as_deref()
                     .and_then(|n| n.lines().next())
-                    .filter(|s| spirit && need_skill && s.contains("정신력"))
+                    .filter(|s| spirit && need_skill && (s.contains("정신력") || s.to_ascii_lowercase().contains("spirit")))
                     .map(|s| s.split('.').next().unwrap_or_default().trim().to_owned()),
             };
             if active {

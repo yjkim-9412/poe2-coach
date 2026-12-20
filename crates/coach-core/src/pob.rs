@@ -23,7 +23,7 @@ pub struct PobTree {
     pub node_hashes: Vec<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PobError {
     Base64,
     Inflate,
@@ -34,10 +34,10 @@ pub enum PobError {
 impl fmt::Display for PobError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            PobError::Base64 => write!(f, "PoB 코드가 base64 형식이 아니에요."),
-            PobError::Inflate => write!(f, "PoB 코드의 압축을 풀지 못했어요."),
-            PobError::Xml(e) => write!(f, "PoB XML을 읽지 못했어요: {e}"),
-            PobError::NoBuild => write!(f, "PoB 코드에 Build 정보가 없어요."),
+            PobError::Base64 => write!(f, "{}", tr_format!("PoB 코드가 base64 형식이 아니에요.", "PoB code is not valid base64.")),
+            PobError::Inflate => write!(f, "{}", tr_format!("PoB 코드의 압축을 풀지 못했어요.", "Could not decompress PoB code.")),
+            PobError::Xml(e) => write!(f, "{}", tr_format!("PoB XML을 읽지 못했어요: {e}", "Could not parse PoB XML: {e}")),
+            PobError::NoBuild => write!(f, "{}", tr_format!("PoB 코드에 Build 정보가 없어요.", "PoB code does not contain a <Build> section.")),
         }
     }
 }

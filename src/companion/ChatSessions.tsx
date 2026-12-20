@@ -1,3 +1,4 @@
+import { tx, dateLocale } from "../shared/i18n";
 import type { ChatIndex } from "../shared/types";
 
 interface Props {
@@ -10,33 +11,34 @@ interface Props {
   onDelete: (id: number) => void;
 }
 
-const date = new Intl.DateTimeFormat("ko-KR", {
+const sessionDateFormat = () => new Intl.DateTimeFormat(dateLocale(), {
   year: "2-digit", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false,
 });
 
 export function ChatSessions({ index, busy, hasTurns, confirming, onConfirm, onSelect, onDelete }: Props) {
   const { active, sessions, warning } = index;
+  const date = sessionDateFormat();
   return (
     <>
       <div className="chat-sessions">
-        <label htmlFor="chat-session" className="muted small">대화 기록 {sessions.length}</label>
+        <label htmlFor="chat-session" className="muted small">{tx("chat.sessions.label", { count: sessions.length })}</label>
         <select id="chat-session" disabled={busy || confirming || sessions.length === 0}
           value={active ?? ""} onChange={(e) => onSelect(Number(e.target.value))}>
-          {active === null && <option value="" disabled>새 대화</option>}
+          {active === null && <option value="" disabled>{tx("chat.sessions.newChat")}</option>}
           {sessions.map((s) => (
             <option key={s.id} value={s.id}>
-              {s.title} · 질문 {s.count}개 · {date.format(s.updatedAt)} · #{s.id}
+              {tx("chat.sessions.option", { title: s.title, count: s.count, date: date.format(s.updatedAt), id: s.id })}
             </option>
           ))}
         </select>
-        <button type="button" disabled={busy || confirming || !hasTurns} onClick={() => onSelect(null)}>새 대화</button>
-        <button type="button" disabled={busy || confirming || active === null} onClick={() => onConfirm(true)}>삭제</button>
+        <button type="button" disabled={busy || confirming || !hasTurns} onClick={() => onSelect(null)}>{tx("chat.sessions.newChat")}</button>
+        <button type="button" disabled={busy || confirming || active === null} onClick={() => onConfirm(true)}>{tx("app.delete")}</button>
       </div>
       {confirming && active !== null && (
-        <div role="group" aria-label="대화 삭제 확인" className="chat-confirm">
-          <span>이 대화를 삭제할까요? 삭제한 기록은 복구할 수 없어요.</span>
-          <button type="button" disabled={busy} onClick={() => onConfirm(false)}>취소</button>
-          <button type="button" disabled={busy} onClick={() => onDelete(active)}>대화 삭제</button>
+        <div role="group" aria-label={tx("chat.sessions.confirmAria")} className="chat-confirm">
+          <span>{tx("chat.sessions.confirmText")}</span>
+          <button type="button" disabled={busy} onClick={() => onConfirm(false)}>{tx("app.cancel")}</button>
+          <button type="button" disabled={busy} onClick={() => onDelete(active)}>{tx("chat.sessions.confirmDelete")}</button>
         </div>
       )}
       {warning && <p className="message error" role="alert">{warning}</p>}

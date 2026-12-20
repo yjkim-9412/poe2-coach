@@ -1,12 +1,13 @@
+import { tx } from "../../shared/i18n";
 // 도전과제: each stage as a chapter of target nodes to collect, with the next target up front.
 
 import { useState } from "react";
 import { nameOf, stageProgressText } from "../../shared/format";
 import { onMainTree, type RoadModel, type RoadTarget, type TreeData } from "../../shared/tree";
 import { NodeIcon, useCountUp } from "./parts";
-import { OFF_UNCOUNTED, POINTS_NOTE, costText, lookOf, noNextText, offNames, stageStateText, stageTone, statText } from "./shared";
+import { offUncounted, pointsNote, costText, lookOf, noNextText, offNames, stageStateText, stageTone, statText } from "./shared";
 
-const BADGE: Record<Exclude<RoadTarget["state"], "locked">, string> = { done: "✓ 달성", next: "● 다음 목표", plan: "예정" };
+const badgeLabels = (): Record<Exclude<RoadTarget["state"], "locked">, string> => ({ done: tx("roadmap.achievements.badgeDone"), next: tx("roadmap.achievements.badgeNext"), plan: tx("roadmap.achievements.badgePlan") });
 
 /** The last stage the player saw the "완료" banner for, kept per build. */
 function cheerKey(build: string) {
@@ -55,7 +56,7 @@ export function Achievements({
   return (
     <div className="rm-ach-page">
       {cheer && (
-        <section className="rm-cheer" aria-live="polite" aria-label="단계 완료">
+        <section className="rm-cheer" aria-live="polite" aria-label={tx("roadmap.achievements.cheerAria")}>
           <Sparkle style={{ left: 70, top: 10 }} />
           <Sparkle style={{ left: 18, bottom: 12, animationDelay: ".6s" }} />
           <Sparkle style={{ right: "30%", top: 14, animationDelay: "1.1s" }} />
@@ -65,25 +66,25 @@ export function Achievements({
             <path d="M23 32 L29 38 L41 26" fill="none" stroke="#1A140A" strokeWidth="4" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
           <div className="rm-cheer-text">
-            <p className="rm-callout-kicker">단계 완료</p>
+            <p className="rm-callout-kicker">{tx("roadmap.achievements.cheerKicker")}</p>
             <p className="rm-cheer-title">
-              {cheer.index + 1}단계 ‘{cheer.titleKo}’ 완료!
+              {tx("roadmap.achievements.cheerTitle", { stage: cheer.index + 1, title: cheer.titleKo })}
             </p>
             <p className="small">
-              목표 노드 {cheer.targets.length}개를 모두 찍었어요.
+              {tx("roadmap.achievements.cheerSummary", { count: cheer.targets.length })}
               {after
-                ? ` 다음은 ${after.index + 1}단계 ‘${after.titleKo}’(레벨 ${after.levels[0]}~${after.levels[1]})이며, 목표 노드는 ${after.targets.length}개예요.`
-                : " 빌드의 모든 단계를 마쳤어요."}
+                ? " " + tx("roadmap.achievements.cheerNext", { stage: after.index + 1, title: after.titleKo, start: after.levels[0], end: after.levels[1], count: after.targets.length })
+                : " " + tx("roadmap.achievements.cheerAllDone")}
             </p>
           </div>
           <button type="button" onClick={closeCheer}>
-            닫기
+            {tx("app.close")}
           </button>
         </section>
       )}
 
       <div className="rm-ach-top">
-        <section className="rm-hero" aria-label="다음 목표">
+        <section className="rm-hero" aria-label={tx("roadmap.achievements.nextAria")}>
           {next ? (
             <>
               {next.node && (
@@ -92,7 +93,7 @@ export function Achievements({
                 </span>
               )}
               <div className="rm-hero-text">
-                <p className="rm-callout-kicker">다음 목표 #{next.order}</p>
+                <p className="rm-callout-kicker">{tx("roadmap.tree.nextCalloutKicker", { order: next.order })}</p>
                 <p className="rm-hero-name">{nameOf(next.target)}</p>
                 {next.node?.stats[0] && <p className="rm-stat">{statText(next.node.stats[0])}</p>}
                 <p className="small">{costText(model, next)}</p>
@@ -100,11 +101,11 @@ export function Achievements({
               <div className="rm-hero-actions">
                 {next.node && onMainTree(next.node) && (
                   <button type="button" className="primary" onClick={() => onShow(next.target.nodeId)}>
-                    트리에서 보기
+                    {tx("roadmap.tree.viewOnTree")}
                   </button>
                 )}
                 <button type="button" onClick={() => onMark(next.target.nodeId, true)}>
-                  직접 완료 표시
+                  {tx("roadmap.achievements.markDoneManual")}
                 </button>
               </div>
             </>
@@ -113,52 +114,52 @@ export function Achievements({
           )}
         </section>
 
-        <section className="rm-points" aria-label="포인트">
+        <section className="rm-points" aria-label={tx("roadmap.achievements.pointsAria")}>
           {model.hasTree ? (
             <>
-              <p className="small muted">확인된 포인트{model.level ? ` · 현재 레벨 ${model.level}` : ""}</p>
+              <p className="small muted">{model.level ? tx("roadmap.achievements.confirmedPointsLevel", { level: model.level }) : tx("roadmap.confirmedPoints")}</p>
               <p className="rm-points-big">
                 {Math.round(model.points * cu)}{" "}
                 <span>
-                  / 추천 {model.planPoints}
-                  {model.estimated && " (추정)"}
+                  {tx("roadmap.recommendedPoints", { points: model.planPoints })}
+                  {model.estimated && tx("roadmap.estimatedSuffix")}
                 </span>
               </p>
               <div
                 className="rm-stack"
                 role="img"
-                aria-label={`추천 트리 ${model.planPoints}포인트 중 추천 경로에서 찍은 ${model.onRoute}, 계획 밖 ${model.off.length}, 남은 추천 ${left}`}
+                aria-label={tx("roadmap.achievements.stackAria", { planPoints: model.planPoints, onRoute: model.onRoute, off: model.off.length, left })}
               >
                 <span className="in" style={{ width: `${((model.onRoute / total) * 100 * cu).toFixed(1)}%` }} />
                 <span className="off" style={{ width: `${((model.off.length / total) * 100 * cu).toFixed(1)}%` }} />
               </div>
               <div className="rm-key">
                 <span>
-                  <i className="in" /> 추천 경로 {model.onRoute}
+                  <i className="in" /> {tx("roadmap.achievements.keyOnRoute", { count: model.onRoute })}
                 </span>
                 {model.offCounted && (
                   <span>
-                    <i className="off" /> 계획 밖 {model.off.length}
+                    <i className="off" /> {tx("roadmap.achievements.keyOffPlan", { count: model.off.length })}
                   </span>
                 )}
                 <span>
-                  <i /> 남은 추천 {left}
+                  <i /> {tx("roadmap.achievements.keyRemaining", { count: left })}
                 </span>
               </div>
               <p className="small dim">
-                {POINTS_NOTE}
-                {!model.offCounted && ` · ${OFF_UNCOUNTED}`} · 빠진 노드가 있으면 최신 PoB 코드로 맞춰 주세요.
+                {pointsNote()}
+                {!model.offCounted && ` · ${offUncounted()}`} · <span>{tx("roadmap.achievements.missingNodesHint")}</span>
               </p>
             </>
           ) : (
             <>
-              <p className="small muted">목표 노드 · 직접 체크 기준</p>
+              <p className="small muted">{tx("roadmap.achievements.manualTargetsLabel")}</p>
               <p className="rm-points-big">
                 {Math.round(model.targetsDone * cu)} <span>/ {model.targets.length}</span>
               </p>
-              <p className="small dim">PoB 코드를 붙여 넣으면 찍은 노드를 하나하나 확인하고 계획 밖 노드도 찾아 줘요</p>
+              <p className="small dim">{tx("roadmap.achievements.manualTargetsHint")}</p>
               <button type="button" onClick={onOpenPipeline}>
-                내 캐릭터 비교하기
+                {tx("build.characterPaste.heading")}
               </button>
             </>
           )}
@@ -170,17 +171,17 @@ export function Achievements({
         const p = s.progress;
         const base = p.pathTotal ? p.pathTaken / p.pathTotal : p.targetsTotal ? p.targetsDone / p.targetsTotal : 0;
         return (
-          <section key={s.index} className={`rm-chapter tone-${tone}`} aria-label={`${s.index + 1}단계 ${s.titleKo}`}>
+          <section key={s.index} className={`rm-chapter tone-${tone}`} aria-label={tx("roadmap.stageHeader", { stage: s.index + 1, title: s.titleKo })}>
             <div className="rm-chapter-head">
               <span className="rm-medal" aria-hidden="true">
                 {s.complete ? "✓" : s.index + 1}
               </span>
               <div className="rm-chapter-title">
                 <h2>
-                  {s.index + 1}단계 · {s.titleKo}
+                  {tx("roadmap.stageHeader", { stage: s.index + 1, title: s.titleKo })}
                 </h2>
                 <p className="small muted">
-                  레벨 {s.levels[0]}~{s.levels[1]} · {stageProgressText(p)}
+                  {tx("roadmap.stageLevels", { start: s.levels[0], end: s.levels[1], progress: stageProgressText(p) })}
                 </p>
               </div>
               <span className="rm-stage-state">{stageStateText(model, s)}</span>
@@ -191,7 +192,7 @@ export function Achievements({
             <div className="rm-ach-grid">
               {s.targets.map((t) => {
                 const clickable = t.node !== null && onMainTree(t.node);
-                const badge = t.state === "locked" ? `레벨 ${s.levels[0]}부터` : BADGE[t.state];
+                const badge = t.state === "locked" ? tx("roadmap.achievements.badgeLocked", { level: s.levels[0] }) : badgeLabels()[t.state];
                 return (
                   <button
                     key={t.target.nodeId}
@@ -199,7 +200,7 @@ export function Achievements({
                     className={`rm-ach state-${t.state}`}
                     disabled={!clickable}
                     onClick={() => onShow(t.target.nodeId)}
-                    aria-label={`#${t.order} ${nameOf(t.target)} — ${badge}${clickable ? ", 트리에서 보기" : ""}`}
+                    aria-label={tx(clickable ? "roadmap.achievements.nodeButtonAriaClickable" : "roadmap.achievements.nodeButtonAria", { order: t.order, name: nameOf(t.target), badge })}
                   >
                     {t.node && <NodeIcon tree={tree} node={t.node} look={lookOf(t.state)} size={56} />}
                     <span className="rm-ach-text">
@@ -210,7 +211,7 @@ export function Achievements({
                       {t.node?.stats[0] && <span className="small muted">{statText(t.node.stats[0])}</span>}
                       <span className="rm-badge">
                         {badge}
-                        {t.taken && !t.inTree && " · 직접 체크"}
+                        {t.taken && !t.inTree && " · " + tx("roadmap.achievements.badgeManual")}
                       </span>
                     </span>
                   </button>
@@ -223,32 +224,32 @@ export function Achievements({
 
       {hand.length > 0 && (
         <p className="small muted">
-          직접 체크한 목표 {hand.length}개 ·{" "}
+          {tx("roadmap.achievements.manualCheckedCount", { count: hand.length }) + " · "}
           <button type="button" className="link" onClick={() => onMark(hand[hand.length - 1], false)}>
-            마지막 체크 취소
+            {tx("roadmap.achievements.undoLastManual")}
           </button>
         </p>
       )}
 
       {offFirst && (
-        <section className="rm-callout off wide" aria-label="계획 밖 노드">
+        <section className="rm-callout off wide" aria-label={tx("roadmap.tree.offPlanAria")}>
           <NodeIcon tree={tree} node={offFirst} look={2} size={56} />
           <div className="rm-hero-text">
             <p className="rm-callout-title">
-              계획 밖에 찍은 노드 {model.off.length}개 —{" "}
-              {offNames(model, model.offNodes, 3)}
+              {tx("roadmap.achievements.offPlanSummary", { count: model.off.length, names: offNames(model, model.offNodes, 3) })}
+
             </p>
             <p className="small">
-              도전과제에는 포함되지 않아요. 다음 리스펙 때 되돌릴 후보예요.
+              {tx("roadmap.achievements.offPlanNote")}
             </p>
           </div>
           <button type="button" onClick={() => onShow(offFirst.id)}>
-            트리에서 보기
+            {tx("roadmap.tree.viewOnTree")}
           </button>
         </section>
       )}
 
-      <p className="rm-foot">노드 아이콘과 효과 문구: GGG 공식 패시브 트리 데이터 · 한국어 이름과 메모: 빌드 계획 파일</p>
+      <p className="rm-foot">{tx("roadmap.achievements.footer")}</p>
     </div>
   );
 }

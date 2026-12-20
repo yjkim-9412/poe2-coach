@@ -1,26 +1,25 @@
+import { tx, dateLocale } from "../shared/i18n";
 import type { Comparison, Equipped, ItemCard, ParsedItem } from "../shared/types";
-import { SWAP_LABEL, verdictOrbText } from "../shared/format";
+import { swapLabel, verdictOrbText } from "../shared/format";
 
 type Ready = Extract<Comparison, { state: "ready" }>;
-const CHANGE = { gained: "얻음", lost: "잃음", changed: "변화" };
 
 function source(value: Ready) {
   const saved = new Date(value.savedAt * 1000);
   const time = saved.toDateString() === new Date().toDateString()
-    ? saved.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false })
-    : `${saved.getMonth() + 1}/${saved.getDate()}`;
-  return (value.current.copied ? "복사 장비" : "내 장비") + " · " + time;
+    ? saved.toLocaleTimeString(dateLocale(), { hour: "2-digit", minute: "2-digit", hour12: false })
+    : saved.toLocaleDateString(dateLocale(), { month: "numeric", day: "numeric" });
+  return tx(value.current.copied ? "overlay.comparison.sourceCopied" : "overlay.comparison.sourceSynced", { time });
 }
 
 export function ReferenceAction({ card }: { card: ItemCard }) {
   const { comparison, referenceKey, ai } = card;
   if (!comparison || !referenceKey || ai.state === "waiting") return null;
   const copied = comparison.state === "ready" && comparison.current.copied;
+  const [before, after] = tx(copied ? "overlay.comparison.actionReturn" : "overlay.comparison.actionSwitch", { key: "{key}" }).split("{key}");
   return (
     <p className={"card-note reference-action" + (copied ? " copied" : "")}>
-      {copied
-        ? <>이 카드만 적용 · <kbd>{referenceKey}</kbd> 내 장비로 복귀</>
-        : <>다른 장비 복사 후 <kbd>{referenceKey}</kbd> 이 카드와 비교</>}
+      {before}<kbd>{referenceKey}</kbd>{after}
     </p>
   );
 }
@@ -29,7 +28,7 @@ export function QuickComparison({ value }: { value: Comparison }) {
   if (value.state === "deferred") {
     return (
       <div className="compare compare-note">
-        <p className="card-note">비교 보류 · {value.reason}</p>
+        <p className="card-note">{tx("overlay.comparison.deferred", { reason: value.reason })}</p>
       </div>
     );
   }
@@ -39,9 +38,9 @@ export function QuickComparison({ value }: { value: Comparison }) {
         <b>{value.slot} · {value.current.name ? `${value.current.name} (${value.current.base})` : value.current.base}</b>
         <span className={value.current.copied ? "copied" : "synced"}>{source(value)}</span>
       </p>
-      {!value.lines.length && <p className="card-note">비교한 옵션 차이 없음</p>}
+      {!value.lines.length && <p className="card-note">{tx("overlay.comparison.noDifferences")}</p>}
       {value.lines.slice(0, 2).map(({ kind, text }, i) => (
-        <p className={"difference " + kind} key={i}><strong>{CHANGE[kind]}</strong>{text}</p>
+        <p className={"difference " + kind} key={i}><strong>{tx(`overlay.comparison.change.${kind}`)}</strong>{text}</p>
       ))}
     </div>
   );
@@ -50,7 +49,7 @@ export function QuickComparison({ value }: { value: Comparison }) {
 function GearName({ label, item }: { label: string; item: Equipped | ParsedItem }) {
   const detail = [
     item.name && item.base, item.itemLevel != null && "iLv. " + item.itemLevel,
-    item.quality ? "퀄리티 " + item.quality + "%" : null, item.corrupted && "타락",
+    item.quality ? tx("items.metaQuality", { quality: item.quality }) : null, item.corrupted && tx("items.metaCorrupted"),
   ].filter(Boolean).join(" · ");
   return (
     <div className="gear-name">
@@ -71,36 +70,36 @@ export function GearComparison({ card, value }: { card: ItemCard; value: Ready }
     <div className="swap">
       {verdict && (
         <div className={"swap-advice " + (swap?.choice ?? "check")}>
-          <strong>{swap ? SWAP_LABEL[swap.choice] : "교체 의견 없음"}</strong>
-          <span>{swap?.reason || "AI가 후보만 평가했어요. 아래 옵션을 직접 비교해 주세요."}</span>
+          <strong>{swap ? swapLabel(swap.choice) : tx("overlay.comparison.noSwapOpinion")}</strong>
+          <span>{swap?.reason || tx("overlay.comparison.noSwapReason")}</span>
         </div>
       )}
       <div className="swap-meta">
-        <strong>{value.slot} · 옵션 비교</strong>
+        <strong>{tx("overlay.comparison.metaTitle", { slot: value.slot })}</strong>
         <span className={value.current.copied ? "copied" : "synced"}>{source(value)}</span>
       </div>
       <div className="swap-table">
         <div className="swap-row gear-pair">
-          <GearName label={value.current.copied ? "복사한 기준" : "동기화 기준"} item={value.current} />
+          <GearName label={value.current.copied ? tx("overlay.comparison.labelCopied") : tx("overlay.comparison.labelSynced")} item={value.current} />
           <span aria-hidden="true">→</span>
-          <GearName label="교체 후보" item={card.item} />
+          <GearName label={tx("overlay.comparison.labelCandidate")} item={card.item} />
         </div>
-        {!value.lines.length && <p className="swap-rest">비교한 옵션 차이 없음</p>}
+        {!value.lines.length && <p className="swap-rest">{tx("overlay.comparison.noDifferences")}</p>}
         {value.lines.slice(0, limit).map(({ kind, before, after }, i) => (
           <div key={i} className={"swap-row roll-pair " + kind}>
             <span>{before || "—"}</span>
-            <strong>{CHANGE[kind]}</strong>
+            <strong>{tx(`overlay.comparison.change.${kind}`)}</strong>
             <span>{after || "—"}</span>
           </div>
         ))}
-        {value.lines.length > limit && <p className="swap-rest">이 외 옵션 변화 {value.lines.length - limit}개</p>}
+        {value.lines.length > limit && <p className="swap-rest">{tx("overlay.comparison.moreChanges", { count: value.lines.length - limit })}</p>}
       </div>
       <div className="candidate-note">
-        <b>후보 평가</b> {verdict?.summary || card.app.lineKo}
+        <b>{tx("overlay.comparison.candidateEval")}</b> {verdict?.summary || card.app.lineKo}
       </div>
       {verdict && <p className="card-note">{verdictOrbText(verdict)}</p>}
-      {ai.state === "waiting" && <p className="card-note">빌드 기준과 두 장비의 옵션을 비교하고 있어요.</p>}
-      {ai.state === "answered" && ai.reused && <p className="card-note">같은 장비 조합의 이전 AI 답변이에요.</p>}
+      {ai.state === "waiting" && <p className="card-note">{tx("overlay.comparison.comparingAi")}</p>}
+      {ai.state === "answered" && ai.reused && <p className="card-note">{tx("overlay.comparison.reusedPair")}</p>}
     </div>
   );
 }

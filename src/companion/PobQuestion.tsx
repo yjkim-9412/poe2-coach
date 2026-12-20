@@ -2,6 +2,7 @@
 // screen's preview, the 내 장비 sync line and settings › 캐릭터; and the PoB line those two show around it.
 
 import { useEffect, useState } from "react";
+import { tx, useLanguage } from "../shared/i18n";
 import { api, errorText } from "../shared/api";
 import { agoText } from "../shared/gear";
 import { pobCell } from "../shared/characters";
@@ -25,7 +26,9 @@ export function PobQuestion({
   onAsking?: (asking: boolean) => void;
 }) {
   const [proposal, setProposal] = useState<PobProposal | null>(null);
+  const language = useLanguage();
   const [status, setStatus] = useState<Status | null>(null);
+  useEffect(() => setStatus(null), [language]);
   const [busy, setBusy] = useState(false);
   const [reads, setReads] = useState(0);
 
@@ -41,7 +44,7 @@ export function PobQuestion({
       live = false;
     };
     // A new `onAsking` is no reason to ask again.
-  }, [id, stamp, reads]);
+  }, [id, stamp, reads, language]);
 
   /** `action` resolves to the line to show, or null when nothing changed (the file dialog was closed). */
   const answer = async (action: Promise<string | null>) => {
@@ -56,25 +59,25 @@ export function PobQuestion({
       setReads((n) => n + 1);
     }
   };
-  const other = () => void answer(api.choosePobFile(id).then((name) => (name === null ? null : `고른 파일을 연결했어요 · ${name}`)));
+  const other = () => void answer(api.choosePobFile(id).then((name) => (name === null ? null : tx("characters.pob.linkedChosen", { name }))));
 
   if (!proposal) return <StatusLine status={status} />;
-  const pob = [`PoB ${proposal.className}`, proposal.level !== null && `레벨 ${proposal.level}`].filter(Boolean).join(" · ");
+  const pob = [tx("characters.pob.pobClass", { className: proposal.className }), proposal.level !== null && tx("characters.level", { level: proposal.level })].filter(Boolean).join(" · ");
   return (
-    <div className="pob-ask" role="group" aria-label="PoB 파일 확인">
-      <p className="pob-ask-title">이 파일이 맞나요?</p>
+    <div className="pob-ask" role="group" aria-label={tx("characters.pob.confirmGroupAria")}>
+      <p className="pob-ask-title">{tx("characters.pob.askTitle")}</p>
       <p>
         <span className="mono">{proposal.fileName}</span>
         <span className="muted">
           {" "}
-          · {pob} · {agoText(proposal.savedAt)} 저장
+          · {pob} · {tx("characters.pob.savedAgo", { ago: agoText(proposal.savedAt) })}
         </span>
       </p>
       {proposal.similar > 0 && (
         <p className="small muted">
-          비슷한 파일 {proposal.similar}개 ·{" "}
+          {tx("characters.pob.similarFiles", { count: proposal.similar })} ·{" "}
           <button type="button" className="link" disabled={busy} onClick={other}>
-            바꾸기
+            {tx("characters.pob.changeLink")}
           </button>
         </p>
       )}
@@ -83,12 +86,12 @@ export function PobQuestion({
           type="button"
           className="accent"
           disabled={busy}
-          onClick={() => void answer(api.confirmPobFile(id, proposal.path).then(() => "이 파일을 연결했어요."))}
+          onClick={() => void answer(api.confirmPobFile(id, proposal.path).then(() => tx("characters.pob.linkedConfirmed")))}
         >
-          맞아요
+          {tx("characters.pob.confirmButton")}
         </button>
         <button type="button" disabled={busy} onClick={other}>
-          다른 파일
+          {tx("characters.pob.otherFileButton")}
         </button>
       </div>
       <StatusLine status={status} />
@@ -103,7 +106,9 @@ export function PobQuestion({
  */
 export function PobFileLine({ id, pob, stamp, search = false }: { id: string; pob: PobLine; stamp: unknown; search?: boolean }) {
   const [asking, setAsking] = useState(false);
+  const language = useLanguage();
   const [status, setStatus] = useState<Status | null>(null);
+  useEffect(() => setStatus(null), [language]);
   const [busy, setBusy] = useState(false);
   const cell = pobCell(pob);
   const ask = search || cell.kind === "asking" || cell.kind === "notFound";
@@ -111,7 +116,7 @@ export function PobFileLine({ id, pob, stamp, search = false }: { id: string; po
     setBusy(true);
     try {
       const name = await api.choosePobFile(id);
-      if (name !== null) setStatus({ ok: true, text: `고른 파일을 연결했어요 · ${name}` });
+      if (name !== null) setStatus({ ok: true, text: tx("characters.pob.linkedChosen", { name }) });
     } catch (e) {
       setStatus({ ok: false, text: errorText(e) });
     } finally {

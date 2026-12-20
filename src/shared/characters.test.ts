@@ -1,6 +1,7 @@
-import { describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { applyLanguage, tx } from "./i18n";
 import {
-  classLevel, compareRows, josaReul, withReul, josaRo, newestOnly, pobCell, selectView, shouldShowStartLine, startLine, switchLine, undoLabel,
+  classLevel, compareRows, josaReul, withReul, josaRo, nameParams, newestOnly, pobCell, selectView, shouldShowStartLine, startLine, switchLine, undoLabel,
 } from "./characters";
 import type { CharacterCard, RosterView } from "./types";
 
@@ -229,5 +230,47 @@ describe("short texts shared by the character screens", () => {
   test("the build row is the one shown strong", () => {
     const roster: RosterView = { current: "c1", autoSwitch: true, toastOnSwitch: false, characters: [card("c1")], seen: [], hiddenCount: 0 };
     expect(compareRows(roster, NOW).filter((r) => r.strong).map((r) => r.label)).toEqual(["고른 빌드"]);
+  });
+});
+
+describe("English character screens", () => {
+  beforeEach(() => applyLanguage("en"));
+  afterEach(() => applyLanguage("ko"));
+
+  test("switch and startup notices never append Korean particles, even to a Hangul name", () => {
+    expect(switchLine("Ash", "log", 45)).toBe("Switched to Ash after seeing a level-up (Lv. 45) in the game log.");
+    expect(switchLine("Ash", "log", null)).toBe("Switched to Ash after seeing a death in the game log.");
+    expect(switchLine("검", "startup", null)).toBe("Switched to 검 — most recently played in your game log.");
+    expect(startLine("Ash")).toBe("Started with your previous character, Ash. If you log in on another character, Coach will switch automatically on their first level-up.");
+    expect(undoLabel("검")).toBe("Switch back to 검");
+    for (const name of ["Ash", "검", "별", "하나"]) {
+      expect([josaRo(name), josaReul(name), withReul(name)]).toEqual(["", "", name]);
+      expect(tx("characters.settings.archivedNotice", nameParams(name))).toBe(`Archived ${name}.`);
+    }
+  });
+
+  test("formats cards and comparison cells in the active language", () => {
+    const character = { ...monk, name: "Ash", class: "Monk", buildTitle: "Spark", nextTarget: "Speed" };
+    const r = roster("c1", [character, card("c2", { lastPlayed: SEC - 90000 }), old]);
+    const selected = selectView(r, "c2", NOW);
+    expect(selected.startLabel).toBe("Start with This Character");
+    expect(selected.cards[0].line).toBe("Monk · Lv. 45 · Act 3");
+    expect(selected.cards[0].bars.map((b) => b.text)).toEqual(["38 / 112 allocated", "9 / 14 equipped", "7 / 10 slots"]);
+    expect(selected.cards[0].bars[0].aria).toBe("Passive Roadmap: 38 of 112");
+    expect(selected.preview).toMatchObject({
+      name: "Unnamed Character", line: "Class Unknown · Level Unknown",
+      build: "No build selected", lastLine: "Last played Yesterday",
+    });
+    const rows = compareRows(r, NOW);
+    expect(rows.find((r) => r.label === "Deaths (This Stage)")?.cells).toEqual(["2", "—"]);
+    expect(rows.find((r) => r.label === "Gear Sync")?.cells).toEqual(["Watch PoB File", "Build Code Sync"]);
+    expect(classLevel("Monk", 45)).toBe("Monk Lv. 45");
+    expect(JSON.stringify([selected, rows])).not.toMatch(/[가-힣]/);
+  });
+
+  test("keeps the localized PoB status and offers the action for each state", () => {
+    for (const [state, action] of [["none", "Choose File"], ["asking", null], ["linked", "Change"], ["notFound", "Choose Another"]] as const) {
+      expect(pobCell({ state, fileName: null, textKo: "Status", treeKo: null })).toMatchObject({ head: "Status", action });
+    }
   });
 });

@@ -297,7 +297,7 @@ fn by_id_finds_a_record() {
     assert!(r.by_id("c9").is_none());
     r.by_id_mut("c2").unwrap().level = 77;
     assert_eq!(r.by_id("c2").unwrap().level, 77);
-    assert_eq!(r.remove("c9"), Err(coach_core::roster::UNKNOWN));
+    assert_eq!(r.remove("c9"), Err(coach_core::roster::unknown_character()));
 }
 
 #[test]

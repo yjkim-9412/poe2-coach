@@ -1,5 +1,6 @@
 //! GGG Build Planner `.build` files (spec 6.3), written into the game's BuildPlanner folder.
 
+use crate::Lang;
 use crate::plan::{ResolvedPlan, SlotPlan};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -8,6 +9,9 @@ use std::path::{Path, PathBuf};
 
 pub const AUTHOR: &str = "AI 코치";
 pub const FILE_PREFIX: &str = "AI코치 - ";
+
+pub fn author() -> &'static str { tr!(AUTHOR, "AI Coach") }
+pub fn file_prefix() -> &'static str { tr!(FILE_PREFIX, "AI Coach - ") }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BuildFile {
@@ -111,15 +115,15 @@ fn upsert<'l, 'p, T>(
 }
 
 fn slot_text(stage_title: &str, s: &SlotPlan) -> String {
-    let mut lines = vec![heading(&format!("{stage_title} · {}", s.slot.label_ko()))];
+    let mut lines = vec![heading(&format!("{stage_title} · {}", s.slot.label(Lang::current())))];
     let bases = plain_all(&s.base_types_ko);
     if !bases.is_empty() {
-        lines.push(grey(&format!("베이스: {}", bases.join(", "))));
+        lines.push(grey(&tr_format!("베이스: {}", "Bases: {}", bases.join(", "))));
     }
     lines.extend(plain_all(&s.wanted_mods_ko).iter().enumerate().map(|(i, m)| format!("{}. {m}", i + 1)));
     let avoid = plain_all(&s.avoid_ko);
     if !avoid.is_empty() {
-        lines.push(red(&format!("피할 것: {}", avoid.join(", "))));
+        lines.push(red(&tr_format!("피할 것: {}", "Avoid: {}", avoid.join(", "))));
     }
     lines.extend(s.note_ko.as_deref().and_then(plain_opt));
     lines.join("\n")
@@ -132,7 +136,7 @@ pub fn to_build_file(plan: &ResolvedPlan) -> BuildFile {
     for stage in &plan.stages {
         let n = stage.targets.len();
         for (k, t) in stage.targets.iter().enumerate() {
-            let text = with_note(heading(&format!("{} 목표 {}/{}", stage.title_ko, k + 1, n)), t.note_ko.as_deref());
+            let text = with_note(heading(&tr_format!("{} 목표 {}/{}", "{} Target {}/{}", stage.title_ko, k + 1, n)), t.note_ko.as_deref());
             let p = upsert(&mut passives, &mut passive_at, &t.node_id, || BuildPassive {
                 id: t.node_id.clone(),
                 level_interval: stage.levels,
@@ -179,7 +183,7 @@ pub fn to_build_file(plan: &ResolvedPlan) -> BuildFile {
     }
     for k in &mut skills {
         let note = k.additional_text.take();
-        k.additional_text = Some(with_note(gold(&format!("{}레벨부터", k.level_interval[0])), note.as_deref()));
+        k.additional_text = Some(with_note(gold(&tr_format!("{}레벨부터", "From Lv. {}", k.level_interval[0])), note.as_deref()));
     }
 
     let inventory_slots = plan
@@ -197,10 +201,10 @@ pub fn to_build_file(plan: &ResolvedPlan) -> BuildFile {
     let src = &plan.plan;
     BuildFile {
         name: plain(&src.name),
-        author: AUTHOR.to_string(),
+        author: author().to_string(),
         link: src.sources.iter().map(|s| s.trim()).find(|s| !s.is_empty()).map(str::to_string),
-        description: format!(
-            "{}\n조사: {} · 기준 패치 {}",
+        description: tr_format!(
+            "{}\n조사: {} · 기준 패치 {}", "{}\nResearched by: {} · Patch {}",
             plain(&src.summary_ko),
             plain(&src.researched_by),
             plain(&src.patch)
@@ -223,8 +227,8 @@ pub fn file_name(plan_name: &str) -> String {
         .map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { '_' } else { c })
         .collect();
     let safe = safe.trim().trim_end_matches(['.', ' ']);
-    let safe = if safe.is_empty() { "빌드" } else { safe };
-    format!("{FILE_PREFIX}{safe}.build")
+    let safe = if safe.is_empty() { tr!("빌드", "Build") } else { safe };
+    format!("{}{safe}.build", file_prefix())
 }
 
 /// `<Documents>\My Games\Path of Exile 2\BuildPlanner`, when the game has created its `Path of Exile 2` folder.
@@ -243,8 +247,8 @@ pub enum WriteError {
 impl std::fmt::Display for WriteError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            WriteError::NotOurs(p) => write!(f, "'{}' 파일이 이미 있어 덮어쓰지 않았어요.", p.display()),
-            WriteError::Io(e) => write!(f, "가이드 파일을 저장하지 못했어요: {e}"),
+            WriteError::NotOurs(p) => write!(f, "{}", tr_format!("'{}' 파일이 이미 있어 덮어쓰지 않았어요.", "'{}' already exists and was not overwritten.", p.display())),
+            WriteError::Io(e) => write!(f, "{}", tr_format!("가이드 파일을 저장하지 못했어요: {e}", "Could not save guide file: {e}")),
         }
     }
 }
@@ -294,7 +298,7 @@ pub fn export_guide(dir: &Path, mut guide: BuildFile) -> Result<GuideExport, Wri
         match write_build(dir, &guide) {
             Err(WriteError::NotOurs(_)) if copy < 100 => {
                 copy += 1;
-                guide.name = format!("{original} (코치 사본 {copy})");
+                guide.name = tr_format!("{original} (코치 사본 {copy})", "{original} (Coach Copy {copy})");
             }
             other => return other.map(|path| GuideExport { path, copy: copy != 0 }),
         }

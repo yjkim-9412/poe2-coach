@@ -22,9 +22,9 @@ export interface GuideExport {
 }
 
 /**
- * The app's commands (src-tauri/src/commands.rs). Failures reject with a Korean message. A command that writes a
+ * The app's commands (src-tauri/src/commands.rs). Failures reject with a localized message. A command that writes a
  * character's records takes the id of the character the page was rendered for (`id`): one from before a switch is
- * refused with "캐릭터가 바뀌는 중이었어요…", and the page reads again.
+ * refused, and the page reads again.
  */
 export const api = {
   listBuilds: () => invoke<BuildEntry[]>("list_builds"),
@@ -54,6 +54,7 @@ export const api = {
   /** Copies the selected build's PoB code and opens Solved Exile in the browser. */
   openInSolvedExile: () => invoke<void>("open_in_solved_exile"),
   getSettings: () => invoke<Settings>("get_settings"),
+  setLanguage: (language: Settings["language"]) => invoke<void>("set_language", { language }),
   getSelectedBuild: () => invoke<string | null>("get_selected_build"),
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
   listEvents: (day: string) => invoke<HistoryLine[]>("list_events", { day }),
@@ -126,7 +127,7 @@ export const api = {
  * (`AccountView[]`), `character-switched` (`CharacterSwitched`; the switch also sends the changed events of what the
  * tabs show), `characters-changed` (the roster: seen names, levels, last play, a name registered or hidden, a character
  * archived or deleted, the switch settings; read it again with `listCharacters`), `startup-notice` (`StartupNotice`),
- * `overlay-notice` (`OverlayNotice`, to the overlay only).
+ * `character-switch-notice` (`OverlayNotice`, to the overlay only).
  */
 export function onEvent<T>(name: string, handler: (payload: T) => void): Promise<UnlistenFn> {
   return listen<T>(name, (e) => handler(e.payload));

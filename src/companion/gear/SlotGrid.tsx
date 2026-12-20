@@ -1,3 +1,4 @@
+import { tx } from "../../shared/i18n";
 import { GameArt } from "../../shared/GameArt";
 import { RARITY_COLOR, SLOT_AREA, verdictTone, type GearSlot, type SlotView } from "../../shared/gear";
 import { itemIcon, useIcons, type IconTable } from "../../shared/icons";
@@ -40,7 +41,7 @@ export function SlotGrid({
           className={`panel gr-slot ${s.slot === "weapon" || s.slot === "offhand" ? "tall" : ""}`}
           style={{ gridArea: SLOT_AREA[s.slot] }}
           aria-pressed={s.slot === selected}
-          aria-label={`${s.partKo}: ${s.nameKo}, ${s.verdictKo}`}
+          aria-label={tx("gear.slotGrid.slotAria", { part: s.partKo, name: s.nameKo, verdict: s.verdictKo })}
           onClick={() => onPick(s.slot)}
         >
           <span className="gr-part">{s.partKo}</span>
@@ -49,7 +50,7 @@ export function SlotGrid({
             {s.nameKo}
           </span>
           <span className={`gr-verdict ${verdictTone(s.verdict)}`}>{s.verdictKo}</span>
-          {s.changed && !hideChanges && <span className="gr-changed">● 이번 동기화에서 바뀜</span>}
+          {s.changed && !hideChanges && <span className="gr-changed">{tx("gear.slotGrid.changedBadge")}</span>}
         </button>
       ))}
     </div>

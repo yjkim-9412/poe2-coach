@@ -1,0 +1,46 @@
+name: Bug Report
+description: Report a bug in POE2 AI Coach
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: dropdown
+    id: language
+    attributes:
+      label: App Language
+      options:
+        - English
+        - 한국어 (Korean)
+    validations:
+      required: true
+  - type: dropdown
+    id: client
+    attributes:
+      label: POE2 Client
+      options:
+        - Global (Client.txt / English)
+        - Kakao Korea (KakaoClient.txt / Korean)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: patch
+    attributes:
+      label: POE2 Patch / App Version
+      placeholder: e.g., PoE2 0.2.x / POE2 AI Coach 0.1.0
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Please remove any personal character/account names before pasting logs.
+      placeholder: |
+        1. Open...
+        2. Press hotkey...
+        3. Observe...
+    validations:
+      required: true

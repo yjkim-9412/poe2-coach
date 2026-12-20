@@ -1,3 +1,4 @@
+import { tx } from "../shared/i18n";
 import type { GemBoard, GemGoal, Guide } from "../shared/types";
 import { GameArt } from "../shared/GameArt";
 import { gemIcon, useIcons, type IconTable } from "../shared/icons";
@@ -31,8 +32,8 @@ function UncutLevel({ gem, type }: { gem: Named & { uncutLevel: number | null };
   const n = gem.uncutLevel;
   if (!n || n < 1) return null;
   return (
-    <small className="uncut-level" aria-label={`${gem.name}에 필요한 미가공 ${type} 젬 최소 ${n}레벨`}>
-      젬 Lv.{n}+
+    <small className="uncut-level" aria-label={tx("overlay.gemGuide.uncutAria", { name: gem.name, type, level: n })}>
+      {tx("overlay.gemGuide.uncutLabel", { level: n })}
     </small>
   );
 }
@@ -42,7 +43,7 @@ function GemRow({ goal, selected, level, icons }: { goal: GemGoal; selected: boo
   const primary = goal.needSkill ? goal : goal.supports[0] ?? goal;
   const extra = goal.needSkill ? goal.supports : goal.supports.slice(1);
   const remaining = goal.level - level;
-  const kind = { link: "보조", skill: "스킬", spirit: "정신력" }[type];
+  const kind = { link: tx("overlay.gemGuide.kind.link"), skill: tx("overlay.gemGuide.kind.skill"), spirit: tx("overlay.gemGuide.kind.spirit") }[type];
   return (
     <li className={"gem-row " + type} aria-current={selected || undefined}>
       <div className="gem-kind"><GemArt table={icons} gem={primary} size={34} />{kind}</div>
@@ -53,21 +54,21 @@ function GemRow({ goal, selected, level, icons }: { goal: GemGoal; selected: boo
         </div>
         {extra.length > 0 && (
           <span className="gem-links">
-            {goal.needSkill && <b>보조</b>}
+            {goal.needSkill && <b>{tx("overlay.gemGuide.supportsLabel")}</b>}
             {extra.map((s, i) => (
               <span key={s.nameEn + i}>
-                <GemArt table={icons} gem={s} size={20} />{s.name}<UncutLevel gem={s} type="보조" />
+                <GemArt table={icons} gem={s} size={20} />{s.name}<UncutLevel gem={s} type={tx("overlay.gemGuide.kind.link")} />
               </span>
             ))}
           </span>
         )}
-        {!goal.needSkill && <span className="gem-parent">↳ <GemArt table={icons} gem={goal} size={18} />{goal.name}에 연결</span>}
+        {!goal.needSkill && <span className="gem-parent">↳ <GemArt table={icons} gem={goal} size={18} />{tx("overlay.gemGuide.linkToParent", { name: goal.name })}</span>}
         {selected && goal.hint && <span>{goal.hint}</span>}
       </div>
       <div className="gem-due">
-        <small>캐릭터</small>
-        <span>Lv.{goal.level}</span>
-        {remaining > 0 ? <b>+{remaining}레벨</b> : remaining === 0 && <b>지금</b>}
+        <small>{tx("overlay.gemGuide.charLabel")}</small>
+        <span>{tx("overlay.alert.levelUpHead", { level: goal.level })}</span>
+        {remaining > 0 ? <b>{tx("overlay.gemGuide.remainingLevels", { count: remaining })}</b> : remaining === 0 && <b>{tx("overlay.gemGuide.dueNow")}</b>}
       </div>
     </li>
   );
@@ -76,7 +77,7 @@ function GemRow({ goal, selected, level, icons }: { goal: GemGoal; selected: boo
 const PAGE_SIZE = 2;
 function Group({ board, soon, cursor, icons }: { board: GemBoard; soon: boolean; cursor: number; icons: IconTable | null }) {
   const goals = soon ? board.soon : board.now;
-  const title = soon ? "곧 찍을 젬" : "지금 찍을 젬";
+  const title = soon ? tx("overlay.gemGuide.sectionSoon") : tx("overlay.gemGuide.sectionNow");
   const index = cursor - (soon ? board.now.length : 0);
   const start = index < 0 || index >= goals.length ? 0 : Math.floor(index / PAGE_SIZE) * PAGE_SIZE;
   const items = goals.slice(start, start + PAGE_SIZE);
@@ -84,7 +85,7 @@ function Group({ board, soon, cursor, icons }: { board: GemBoard; soon: boolean;
     <div className={soon ? "gem-section soon" : "gem-section now"}>
       <div className="gem-heading">
         <strong>{title}</strong>
-        <span>{goals.length > PAGE_SIZE && (start + 1) + "–" + (start + items.length) + " / "}{goals.length}묶음</span>
+        <span>{tx(goals.length > PAGE_SIZE ? "overlay.gemGuide.groupRange" : "overlay.gemGuide.groupCount", { start: start + 1, end: start + items.length, count: goals.length })}</span>
       </div>
       {items.length > 0 ? (
         <ul aria-label={title}>
@@ -94,13 +95,13 @@ function Group({ board, soon, cursor, icons }: { board: GemBoard; soon: boolean;
         </ul>
       ) : (
         <p className="gem-empty">
-          {!soon ? "지금 필요한 젬을 모두 확인했어요." : board.later ? (
-            <>3레벨 안에 없음 · 다음 예정 Lv.{board.later.level}<br />{board.later.needSkill
-              ? <>{board.later.name} <UncutLevel gem={board.later} type={board.later.spirit ? "정신력" : "스킬"} /></>
-              : <>{board.later.name} 보조 · {board.later.supports.map(s => (
-                  <span key={s.nameEn}> {s.name} <UncutLevel gem={s} type="보조" /></span>
+          {!soon ? tx("overlay.gemGuide.nowEmpty") : board.later ? (
+            <>{tx("overlay.gemGuide.soonEmptyLater", { level: board.later.level })}<br />{board.later.needSkill
+              ? <>{board.later.name} <UncutLevel gem={board.later} type={board.later.spirit ? tx("overlay.gemGuide.kind.spirit") : tx("overlay.gemGuide.kind.skill")} /></>
+              : <>{tx("overlay.gemGuide.laterSupports", { name: board.later.name })} {board.later.supports.map(s => (
+                  <span key={s.nameEn}> {s.name} <UncutLevel gem={s} type={tx("overlay.gemGuide.kind.link")} /></span>
                 ))}</>}</>
-          ) : "3레벨 안에 예정된 젬이 없어요."}
+          ) : tx("overlay.gemGuide.soonEmptyNone")}
         </p>
       )}
     </div>
@@ -114,30 +115,30 @@ export function GemGuide({ guide, board }: { guide: Guide; board: GemBoard }) {
   const count = board.now.length + board.soon.length;
   const canMark = selected < board.now.length;
   return (
-    <section className="card gem-guide" aria-label="젬 육성 가이드">
+    <section className="card gem-guide" aria-label={tx("overlay.gemGuide.ariaLabel")}>
       <div className="card-head">
         <CompassIcon size={16} color="var(--accent)" />
-        <span className="who">{guide.levelUp ? "레벨업 · 젬 가이드" : "젬 가이드"}</span>
-        <span className="when"><span role="timer" aria-live="off">{guideTime(guide)}</span>{key && <> · <kbd>{key}</kbd> 닫기</>}</span>
+        <span className="who">{guide.levelUp ? tx("overlay.gemGuide.whoLevelUp") : tx("overlay.gemGuide.whoManual")}</span>
+        <span className="when"><span role="timer" aria-live="off">{guideTime(guide)}</span>{key && <> · <kbd>{key}</kbd> {tx("overlay.guide.closeHint")}</>}</span>
       </div>
       <p className="card-title">{title}</p>
       {guide.gemSync?.at && (
         <p className="gem-sync-line">
-          {guide.gemSync.warning ? "이전 장착 기록" : "장착 확인"}
-          {guide.gemSync.level ? ` · Lv.${guide.gemSync.level}` : ""}
-          {" · 스킬 "}{guide.gemSync.skills}개 · 보조 연결 {guide.gemSync.links}개
+          {guide.gemSync.warning ? tx("overlay.gemGuide.syncPrevious") : tx("overlay.gemGuide.syncConfirmed")}
+          {guide.gemSync.level ? " · " + tx("overlay.alert.levelUpHead", { level: guide.gemSync.level }) : ""}
+          {" · " + tx("overlay.gemGuide.syncSummary", { skills: guide.gemSync.skills, links: guide.gemSync.links })}
         </p>
       )}
       <Group board={board} icons={icons} cursor={selected} soon={false} />
       <Group board={board} icons={icons} cursor={selected} soon />
-      {target && <p className="gem-passive"><span>패시브 목표</span><strong>{targetOrder && "#" + targetOrder + " "}{target}</strong></p>}
+      {target && <p className="gem-passive"><span>{tx("overlay.gemGuide.passiveTarget")}</span><strong>{targetOrder && "#" + targetOrder + " "}{target}</strong></p>}
       {warning && <p className="gem-warning" role="status">{warning}</p>}
-      {undo && <p className="gem-success" role="status">✓ {undo} 묶음 완료</p>}
+      {undo && <p className="gem-success" role="status">{tx("overlay.gemGuide.undoDone", { name: undo })}</p>}
       {(count > 0 || undo) && (
         <div className="gem-keys">
-          {nextKey && (count > 1 || undo) && <span><kbd>{nextKey}</kbd> {undo ? "계속" : "다음"}</span>}
-          {doneKey && (canMark || undo) && <span><kbd>{doneKey}</kbd> {undo ? "완료 취소" : "묶음 완료"}</span>}
-          {!canMark && !undo && <span>예정 · 미리 보기</span>}
+          {nextKey && (count > 1 || undo) && <span><kbd>{nextKey}</kbd> {undo ? tx("overlay.gemGuide.keyContinue") : tx("overlay.gemGuide.keyNext")}</span>}
+          {doneKey && (canMark || undo) && <span><kbd>{doneKey}</kbd> {undo ? tx("overlay.gemGuide.keyUndo") : tx("overlay.gemGuide.keyMarkDone")}</span>}
+          {!canMark && !undo && <span>{tx("overlay.gemGuide.previewOnly")}</span>}
         </div>
       )}
     </section>

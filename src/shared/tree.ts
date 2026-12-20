@@ -1,3 +1,4 @@
+import { tx, displayName } from "./i18n";
 // The passive tree the 패시브 로드맵 screen draws (public/tree/, made by tools/gen-tree.mjs from GGG's official
 // export), and what the build plan and the player's marks make of it.
 
@@ -92,7 +93,7 @@ export function keepApart<T extends { l: number; t: number }>(items: T[], w: num
   return kept;
 }
 
-/** A node that costs a passive point: on the main tree and not a class start (see POINTS_NOTE). */
+/** A node that costs a passive point: on the main tree and not a class start (see pointsNote()). */
 export function isPoint(n: TreeNode): boolean {
   return onMainTree(n) && n.kind !== "start";
 }
@@ -145,7 +146,7 @@ let loading: Promise<TreeData> | null = null;
 export function loadTree(): Promise<TreeData> {
   loading ??= fetch(`${TREE_BASE}tree.json`)
     .then((r) => {
-      if (!r.ok) throw new Error(`패시브 트리 데이터를 읽지 못했어요 (${r.status}).`);
+      if (!r.ok) throw new Error(tx("roadmap.tree.treeLoadError", { status: r.status }));
       return r.json() as Promise<RawTree>;
     })
     .then(parseTree)
@@ -408,25 +409,13 @@ export function buildModel(tree: TreeData, plan: ResolvedPlan, marks: Marks, roa
   };
 }
 
-const KIND_LABELS: Record<NodeKind, string> = {
-  small: "일반 패시브",
-  notable: "주요 패시브",
-  keystone: "핵심 패시브",
-  jewel: "주얼 소켓",
-  start: "시작 지점",
-  mastery: "특화",
-  ascSmall: "전직 패시브",
-  ascNotable: "전직 주요 패시브",
-  ascStart: "전직 시작",
-};
-
 export function kindLabel(kind: NodeKind): string {
-  return KIND_LABELS[kind];
+  return tx(`roadmap.tree.nodeKinds.${kind}`);
 }
 
-/** The plan's Korean name for a target, else the export's English name. */
+/** Display the localized target name or the official tree name. */
 export function nodeName(model: RoadModel | null, node: TreeNode): string {
-  return model?.targetOf.get(node.id)?.target.nameKo ?? node.name;
+  return displayName(model?.targetOf.get(node.id)?.target.nameKo, node.name);
 }
 
 export interface SearchHit {

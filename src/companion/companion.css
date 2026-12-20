@@ -30,7 +30,7 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font-family: "Noto Sans KR", system-ui, sans-serif;
+  font-family: "Segoe UI", system-ui, "Noto Sans KR", sans-serif;
   font-size: 14px;
 }
 
@@ -117,6 +117,35 @@ p {
   gap: 8px;
   margin-left: auto;
   font-size: 12px;
+}
+
+.languages {
+  display: inline-flex;
+  padding: 3px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--bg);
+  gap: 3px;
+}
+.languages button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 10px;
+  min-height: 32px;
+  border-radius: 6px;
+  border-color: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+}
+.languages svg { border-radius: 2px; }
+.languages button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.languages button:hover { background: var(--line-soft); color: var(--text); }
+.languages button[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--line-strong);
+  background: var(--accent-bg);
 }
 
 .chip {
@@ -893,6 +922,9 @@ button.link {
 /* The character button in the header (spec 6.7): it opens the selection screen. */
 .character-button {
   display: inline-flex;
+  min-width: 0;
+  max-width: min(100%, 28rem);
+  white-space: nowrap;
   align-items: center;
   gap: 10px;
   padding: 0 14px;
@@ -910,6 +942,22 @@ button.link {
 
 .character-button .name {
   font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 1140px) {
+  .header .languages { margin-left: auto; }
+  .header .chips {
+    flex-basis: 100%;
+    order: 1;
+    padding-left: 34px;
+  }
+}
+
+@media (max-width: 740px) {
+  .header .character-button { order: 1; }
+  .header .chips { padding-left: 0; }
 }
 
 .character-button .new-names,
@@ -1399,6 +1447,7 @@ button.accent {
 
 /* 설정 › 캐릭터 (canvas "설정 › 캐릭터"). */
 .chars {
+  overflow-x: auto;
   display: flex;
   flex-direction: column;
   gap: 18px;

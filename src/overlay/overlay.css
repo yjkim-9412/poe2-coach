@@ -13,7 +13,7 @@ body {
 }
 
 body {
-  font-family: "Noto Sans KR", system-ui, sans-serif;
+  font-family: "Segoe UI", system-ui, "Noto Sans KR", sans-serif;
   color: var(--text);
 }
 
@@ -34,6 +34,7 @@ body {
 }
 
 .card {
+  position: relative;
   flex: none;
   overflow-wrap: anywhere;
   background: rgba(23, 21, 15, 0.94);
@@ -353,6 +354,93 @@ kbd {
   }
 }
 
+/* The verdict as a rail, a shape and a word, not as a text colour alone. */
+.card.tone-fit { border-top: 3px solid #9ad49a; }
+.card.tone-maybe { border-top: 3px solid var(--accent); }
+.card.tone-poor { border-top: 3px solid #f09a8a; }
+.card.tone-strong { border-top: 3px solid #ffd27a; }
+
+.card-title.verdict {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 11px 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+
+
+.ai-action.used { color: var(--text-soft); opacity: 0.45; }
+
+/* What the coach raised by itself: one line, lighter than a card the player asked for. */
+.card.alert {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-color: transparent;
+  border-radius: 7px;
+  background: rgba(23, 21, 15, 0.82);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.alert strong { flex: none; white-space: nowrap; }
+.alert-mark { flex: none; }
+
+.alert-text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-soft);
+}
+
+.compact .card.alert { padding: 6px 10px; }
+
+/* How long until the card closes by itself. */
+.countdown {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 0;
+  height: 2px;
+  overflow: hidden;
+  background: #2e281d;
+}
+
+.countdown::after {
+  content: "";
+  display: block;
+  height: 100%;
+  background: #8f7a52;
+  transform-origin: left;
+  animation: countdown var(--seconds, 8s) linear var(--elapsed, 0s) forwards;
+}
+
+/* Hidden by the player: the only thing left over the game, so a forgotten hide never looks broken. */
+.overlay-feedback.hidden-chip {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border-color: #6b6250;
+  background: rgba(23, 21, 15, 0.82);
+  font-size: 13px;
+  color: var(--text-soft);
+  animation: none;
+}
+
+.hidden-chip strong { color: var(--accent); white-space: nowrap; }
+
+@keyframes countdown {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .card,
   .card-title.strong,
@@ -360,6 +448,8 @@ kbd {
   .analysis-track::after {
     animation: none;
   }
+
+  .countdown { display: none; }
 }
 
 /* The two columns keep the same reading order from item name to last modifier. */

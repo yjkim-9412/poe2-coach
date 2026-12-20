@@ -234,7 +234,7 @@ async fn read_codex_usage(
     let opening = line(serde_json::json!({
         "id": 1,
         "method": "initialize",
-        "params": { "clientInfo": { "name": "poe2_coach", "title": "POE2 AI 코치", "version": env!("CARGO_PKG_VERSION") } }
+        "params": { "clientInfo": { "name": "poe2_coach", "title": tr!("POE2 AI 코치", "POE2 AI Coach"), "version": env!("CARGO_PKG_VERSION") } }
     }));
     let next = line(serde_json::json!({ "method": "initialized" }))
         + &line(serde_json::json!({ "id": 2, "method": "account/rateLimits/read" }));
@@ -335,10 +335,10 @@ fn login_args(p: Provider) -> &'static str {
 /// when it closes, the AI is checked again.
 #[tauri::command]
 pub fn ai_login(app: AppHandle, provider: Provider) -> Result<(), String> {
-    let exe = provider.locate().ok_or_else(|| format!("{}이(가) 설치되어 있지 않아요.", provider.label()))?;
+    let exe = provider.locate().ok_or_else(|| tr_format!("{}이(가) 설치되어 있지 않아요.", "{} is not installed.", provider.label()))?;
     let accounts = app.state::<Accounts>();
     if !accounts.signing_in.lock().unwrap().insert(provider) {
-        return Err("이미 로그인 창이 열려 있어요.".into());
+        return Err(tr!("이미 로그인 창이 열려 있어요.", "A sign-in window is already open.").into());
     }
     let dir = ai::work_dir();
     let _ = std::fs::create_dir_all(&dir);
@@ -356,7 +356,7 @@ pub fn ai_login(app: AppHandle, provider: Provider) -> Result<(), String> {
         Ok(child) => child,
         Err(e) => {
             accounts.signing_in.lock().unwrap().remove(&provider);
-            return Err(format!("로그인 창을 열지 못했어요: {e}"));
+            return Err(tr_format!("로그인 창을 열지 못했어요: {e}", "Could not open the sign-in window: {e}"));
         }
     };
     announce(&app);

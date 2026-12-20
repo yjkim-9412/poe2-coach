@@ -2,14 +2,18 @@
 // settings, archived characters and what the app found on this computer. Names stay on this computer.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { tx, useLanguage } from "../shared/i18n";
 import { api, errorText } from "../shared/api";
 import { useEvent } from "../shared/useEvent";
-import { activeCharacters, autoNote, classLevel, lastPlayedText, nameOf, newestOnly, withReul } from "../shared/characters";
+import { activeCharacters, autoNote, classLevel, lastPlayedText, nameOf, newestOnly, nameParams } from "../shared/characters";
 import type { BuildEntry, CharacterCard, FoundPaths, RosterView } from "../shared/types";
 import { PobFileLine } from "./PobQuestion";
 import { StatusLine, type Status } from "./common";
 
-export function CharactersSettings() {
+type LogPicker = { onLogChosen: (path: string) => void };
+
+export function CharactersSettings({ onLogChosen }: LogPicker) {
+  const language = useLanguage();
   const [roster, setRoster] = useState<RosterView | null>(null);
   const [builds, setBuilds] = useState<BuildEntry[]>([]);
   const [found, setFound] = useState<FoundPaths | null>(null);
@@ -18,14 +22,15 @@ export function CharactersSettings() {
 
   const show = useMemo(() => newestOnly(setRoster), []);
   const read = useCallback(() => void show(api.listCharacters()), [show]);
-  useEffect(read, [read]);
+  useEffect(read, [read, language]);
   useEvent("characters-changed", read);
   useEvent("character-switched", read);
   useEvent("gear-changed", read);
   useEffect(() => {
+    setStatus(null);
     void api.listBuilds().then(setBuilds);
     void api.foundPaths().then(setFound);
-  }, []);
+  }, [language]);
   useEvent("builds-changed", () => void api.listBuilds().then(setBuilds));
 
   /** Runs one button's command; `ok` is the line shown after it. Every change comes back by `characters-changed`. */
@@ -49,18 +54,18 @@ export function CharactersSettings() {
 
   return (
     <section className="panel chars" aria-labelledby="chars-title">
-      <h2 id="chars-title">캐릭터</h2>
-      <p className="chars-intro muted small">빌드, PoB 파일, 진행 기록은 캐릭터마다 따로 있어요. 이름은 이 컴퓨터 밖으로 나가지 않아요.</p>
+      <h2 id="chars-title">{tx("characters.settings.heading")}</h2>
+      <p className="chars-intro muted small">{tx("characters.settings.intro")}</p>
 
       <table className="chars-table">
         <thead>
           <tr>
-            <th scope="col">캐릭터</th>
-            <th scope="col">빌드</th>
-            <th scope="col">PoB 파일</th>
-            <th scope="col">마지막 플레이</th>
+            <th scope="col">{tx("characters.settings.colCharacter")}</th>
+            <th scope="col">{tx("characters.settings.colBuild")}</th>
+            <th scope="col">{tx("characters.settings.colPobFile")}</th>
+            <th scope="col">{tx("characters.settings.colLastPlayed")}</th>
             <th scope="col">
-              <span className="sr-only">동작</span>
+              <span className="sr-only">{tx("characters.settings.colActions")}</span>
             </th>
           </tr>
         </thead>
@@ -74,45 +79,45 @@ export function CharactersSettings() {
       <SeenNames roster={roster} busy={busy} run={run} />
 
       <div className="chars-box">
-        <h3>자동 전환</h3>
+        <h3>{tx("characters.settings.autoSwitchHeading")}</h3>
         <label className="check">
           <input type="checkbox" checked={roster.autoSwitch} disabled={busy}
             onChange={(e) => void run(() => api.setAutoSwitch(e.target.checked), null)} />
-          로그에 다른 캐릭터가 보이면 그 캐릭터로 바꾸기
+          {tx("characters.settings.autoSwitchLabel")}
         </label>
         <label className="check">
           <input type="checkbox" checked={roster.toastOnSwitch} disabled={busy || !roster.autoSwitch}
             onChange={(e) => void run(() => api.setToastOnSwitch(e.target.checked), null)} />
-          자동으로 바뀔 때 게임 위에 알리기
+          {tx("characters.settings.autoSwitchOverlayLabel")}
         </label>
         <p className="chars-note small muted">{autoNote(roster.autoSwitch)}</p>
       </div>
 
       {archived.length > 0 && (
         <div className="chars-box">
-          <h3>보관한 캐릭터</h3>
+          <h3>{tx("characters.settings.archivedHeading")}</h3>
           {archived.map((c) => (
             <div className="chars-item" key={c.id}>
               <span className="grow">
                 {nameOf(c)} <span className="muted small">{classLevel(c.class, c.level)}</span>
               </span>
-              <button type="button" disabled={busy} onClick={() => void run(() => api.unarchiveCharacter(c.id), `${withReul(nameOf(c))} 되살렸어요.`)}>
-                되살리기
+              <button type="button" disabled={busy} onClick={() => void run(() => api.unarchiveCharacter(c.id), tx("characters.settings.restoredNotice", nameParams(nameOf(c))))}>
+                {tx("characters.settings.restoreButton")}
               </button>
               <button type="button" className="danger" disabled={busy}
                 onClick={() => {
-                  if (window.confirm(`${nameOf(c)}의 기록을 지울까요? 되돌릴 수 없어요.`)) {
-                    void run(() => api.deleteCharacter(c.id), `${nameOf(c)}의 기록을 지웠어요. 폴더는 휴지통에 있어요.`);
+                  if (window.confirm(tx("characters.settings.deleteConfirm", { name: nameOf(c) }))) {
+                    void run(() => api.deleteCharacter(c.id), tx("characters.settings.deletedNotice", { name: nameOf(c) }));
                   }
                 }}>
-                기록 지우기
+                {tx("characters.settings.deleteRecordsButton")}
               </button>
             </div>
           ))}
         </div>
       )}
 
-      {found && <FoundOnThisComputer found={found} onFound={setFound} />}
+      {found && <FoundOnThisComputer key={language} onLogChosen={onLogChosen} found={found} onFound={setFound} />}
       <StatusLine status={status} />
     </section>
   );
@@ -127,13 +132,13 @@ function CharacterRow({ c, roster, builds, now, busy, run }: {
   return (
     <tr aria-current={current ? "true" : undefined}>
       <th scope="row">
-        {current && <span className="dot" aria-label="지금 캐릭터" />} {nameOf(c)}
+        {current && <span className="dot" aria-label={tx("characters.settings.activeDotAria")} />} {nameOf(c)}
         <div className="muted small">{classLevel(c.class, c.level)}</div>
       </th>
       <td>
-        <select aria-label={`${nameOf(c)}의 빌드`} value={c.buildFile ?? ""} disabled={busy}
+        <select aria-label={tx("characters.settings.buildSelectAria", { name: nameOf(c) })} value={c.buildFile ?? ""} disabled={busy}
           onChange={(e) => e.target.value && void run(() => api.selectBuild(c.id, e.target.value), null)}>
-          <option value="">빌드 고르기</option>
+          <option value="">{tx("characters.settings.chooseBuildPlaceholder")}</option>
           {builds.filter((b) => b.errors.length === 0).map((b) => (
             <option key={b.file} value={b.file}>{b.name}</option>
           ))}
@@ -146,8 +151,8 @@ function CharacterRow({ c, roster, builds, now, busy, run }: {
       <td className="chars-actions">
         {!current && (
           <>
-            <button type="button" disabled={busy} onClick={() => void run(() => api.switchCharacter(c.id), null)}>이 캐릭터로</button>
-            <button type="button" disabled={busy} onClick={() => void run(() => api.archiveCharacter(c.id), `${withReul(nameOf(c))} 보관했어요.`)}>보관</button>
+            <button type="button" disabled={busy} onClick={() => void run(() => api.switchCharacter(c.id), null)}>{tx("characters.switchButton")}</button>
+            <button type="button" disabled={busy} onClick={() => void run(() => api.archiveCharacter(c.id), tx("characters.settings.archivedNotice", nameParams(nameOf(c))))}>{tx("characters.settings.archiveButton")}</button>
           </>
         )}
       </td>
@@ -160,75 +165,82 @@ function SeenNames({ roster, busy, run }: { roster: RosterView; busy: boolean; r
   const [manual, setManual] = useState({ name: "", cls: "", level: "1" });
   return (
     <div className="chars-box">
-      <h3>로그에서 본 이름</h3>
+      <h3>{tx("characters.settings.seenHeading")}</h3>
       {roster.seen.map((s) => (
         <div className="chars-item" key={s.name}>
           <span className="grow">
             {s.name} <span className="muted small">{classLevel(s.class, s.level)}</span>
           </span>
-          <button type="button" disabled={busy} onClick={() => void run(() => api.registerCharacter(s.name), `${withReul(s.name)} 내 캐릭터로 등록했어요.`)}>
-            + 내 캐릭터로 등록
+          <button type="button" disabled={busy} onClick={() => void run(() => api.registerCharacter(s.name), tx("characters.settings.registeredNotice", nameParams(s.name)))}>
+            {tx("characters.settings.registerButton")}
           </button>
-          <button type="button" className="link" disabled={busy} onClick={() => void run(() => api.hideName(s.name), null)}>숨기기</button>
+          <button type="button" className="link" disabled={busy} onClick={() => void run(() => api.hideName(s.name), null)}>{tx("characters.settings.hideButton")}</button>
         </div>
       ))}
-      {roster.seen.length === 0 && <p className="muted small">새로 본 이름이 없어요.</p>}
+      {roster.seen.length === 0 && <p className="muted small">{tx("characters.settings.noSeenNames")}</p>}
       {roster.hiddenCount > 0 && (
         <p className="small muted">
-          숨긴 이름 {roster.hiddenCount}개 ·{" "}
-          <button type="button" className="link" disabled={busy} onClick={() => void run(() => api.showHiddenNames(), null)}>다시 보기</button>
+          {tx("characters.settings.hiddenCount", { count: roster.hiddenCount })} ·{" "}
+          <button type="button" className="link" disabled={busy} onClick={() => void run(() => api.showHiddenNames(), null)}>{tx("characters.settings.showHiddenButton")}</button>
         </p>
       )}
       {roster.seen.length === 0 && (
         <form className="chars-manual" onSubmit={(e) => {
           e.preventDefault();
           const name = manual.name.trim();
-          if (name) void run(() => api.registerManual(name, manual.cls.trim(), Number(manual.level) || 1), `${withReul(name)} 등록했어요.`);
+          if (name) void run(() => api.registerManual(name, manual.cls.trim(), Number(manual.level) || 1), tx("characters.settings.manualAddedNotice", nameParams(name)));
         }}>
-          <label>이름 <input value={manual.name} onChange={(e) => setManual({ ...manual, name: e.target.value })} /></label>
-          <label>직업 <input value={manual.cls} onChange={(e) => setManual({ ...manual, cls: e.target.value })} /></label>
-          <label>레벨 <input type="number" min={1} max={100} value={manual.level} onChange={(e) => setManual({ ...manual, level: e.target.value })} /></label>
-          <button type="submit" disabled={busy || !manual.name.trim()}>직접 적어서 등록</button>
+          <label>{tx("characters.settings.manualNameLabel")} <input value={manual.name} onChange={(e) => setManual({ ...manual, name: e.target.value })} /></label>
+          <label>{tx("characters.settings.manualClassLabel")} <input value={manual.cls} onChange={(e) => setManual({ ...manual, cls: e.target.value })} /></label>
+          <label>{tx("characters.settings.manualLevelLabel")} <input type="number" min={1} max={100} value={manual.level} onChange={(e) => setManual({ ...manual, level: e.target.value })} /></label>
+          <button type="submit" disabled={busy || !manual.name.trim()}>{tx("characters.settings.manualSubmitButton")}</button>
         </form>
       )}
     </div>
   );
 }
 
-const FOUND_ROWS: [keyof FoundPaths, string][] = [
-  ["log", "게임 로그"],
-  ["pobBuilds", "PoB 빌드 폴더"],
-  ["buildPlanner", "빌드 플래너"],
-  ["builds", "에이전트 빌드 폴더"],
-];
+const FOUND_ROWS = ["log", "pobBuilds", "buildPlanner", "builds"] as const;
 
 /** "이 컴퓨터에서 자동으로 찾은 것" (spec 6.8): four lines; the log has [다시 찾기] and, when missing, [직접 고르기]. */
-function FoundOnThisComputer({ found, onFound }: { found: FoundPaths; onFound: (f: FoundPaths) => void }) {
+function FoundOnThisComputer({ found, onFound, onLogChosen }: LogPicker & { found: FoundPaths; onFound: (f: FoundPaths) => void }) {
   const [status, setStatus] = useState<Status | null>(null);
-  const act = (p: Promise<unknown>) => p.then(() => api.foundPaths().then(onFound), (e) => setStatus({ ok: false, text: errorText(e) }));
+  const find = async (browse: boolean) => {
+    setStatus(null);
+    try {
+      if (browse) {
+        const path = await api.chooseLogFile();
+        if (!path) return;
+        onLogChosen(path);
+      }
+      onFound(await (browse ? api.foundPaths() : api.refindLog()));
+    } catch (e) {
+      setStatus({ ok: false, text: errorText(e) });
+    }
+  };
   return (
     <div className="chars-box">
-      <h3>이 컴퓨터에서 자동으로 찾은 것</h3>
+      <h3>{tx("characters.settings.foundHeading")}</h3>
       <table className="chars-found">
         <tbody>
-          {FOUND_ROWS.map(([key, label]) => (
+          {FOUND_ROWS.map((key) => (
             <tr key={key}>
-              <th scope="row">{label}</th>
-              <td className={found[key] ? "found-yes" : "found-no"}>{found[key] ? "찾음" : "못 찾음"}</td>
+              <th scope="row">{tx(`characters.settings.foundLabels.${key}`)}</th>
+              <td className={found[key] ? "found-yes" : "found-no"}>{found[key] ? tx("characters.settings.foundYes") : tx("characters.settings.foundNo")}</td>
               <td className="path mono small">{found[key] ?? ""}</td>
               <td>
                 {key === "log" && (
                   <>
-                    <button type="button" className="link" onClick={() => void act(api.refindLog())}>다시 찾기</button>
+                    <button type="button" className="link" onClick={() => void find(false)}>{tx("characters.settings.refindButton")}</button>
                     {!found.log && (
                       <>
                         {" · "}
-                        <button type="button" className="link" onClick={() => void act(api.chooseLogFile())}>직접 고르기</button>
+                        <button type="button" className="link" onClick={() => void find(true)}>{tx("characters.settings.browseButton")}</button>
                       </>
                     )}
                   </>
                 )}
-                {key === "pobBuilds" && !found.pobBuilds && <span className="muted small">캐릭터 줄의 [파일 고르기]로 골라요</span>}
+                {key === "pobBuilds" && !found.pobBuilds && <span className="muted small">{tx("characters.settings.pobBuildsHint")}</span>}
               </td>
             </tr>
           ))}

@@ -1,6 +1,7 @@
 //! What the app keeps between runs, in its data folder (`%APPDATA%\com.poe2coach.app`):
 //! `settings.json`, `state.json` and `history/events-YYYY-MM-DD.jsonl`.
 
+use coach_core::Lang;
 use crate::ai::Provider;
 use crate::overlay::Corner;
 use coach_core::progress::Marks;
@@ -9,8 +10,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-
-pub const DEFAULT_LOG_PATH: &str = r"C:\Kakaogames\Path of Exile2\logs\KakaoClient.txt";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -68,6 +67,7 @@ pub const DEFAULT_EVAL_LEVEL: u8 = 65;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub language: Lang,
     pub log_path: PathBuf,
     pub corner: Corner,
     pub hotkey_eval: String,
@@ -94,30 +94,91 @@ pub struct Settings {
     pub selected_build: Option<String>,
     /// Set from the chat tab only.
     pub chat_ai: ChatAi,
+    /// Which default key layout the file was saved under. Files from before the field are layout 1.
+    #[serde(default = "legacy_keys")]
+    pub keys_version: u8,
+    /// This run moved old default keys to the new ones: the overlay says so once.
+    #[serde(skip)]
+    pub moved_keys: bool,
 }
+
+/// The default key layout: F2 item, F3 guide, F4 hide (design 2026-12-20 overlay keys, plan A).
+pub const KEYS_VERSION: u8 = 2;
+
+fn legacy_keys() -> u8 { 1 }
 
 impl Default for Settings {
     fn default() -> Self {
         Settings {
-            log_path: PathBuf::from(DEFAULT_LOG_PATH),
+            language: Lang::Ko,
+            log_path: crate::paths::default_log(Lang::Ko),
             corner: Corner::default(),
             hotkey_eval: "F2".into(),
             hotkey_eval_detailed: "Shift+F2".into(),
-            hotkey_toggle: "F3".into(),
+            hotkey_toggle: "F4".into(),
             hotkey_reference: "Ctrl+F2".into(),
-            hotkey_guide: String::new(),
+            hotkey_guide: "F3".into(),
             guide_pinned: false,
             guide_on_level: true,
             gem_alerts: true,
             hotkey_gem_next: "Shift+F3".into(),
-            hotkey_gem_done: "Ctrl+Shift+F3".into(),
+            hotkey_gem_done: "Ctrl+F3".into(),
             item_eval_mode: ItemEvalMode::default(),
             eval_level: DEFAULT_EVAL_LEVEL,
             card_mode: CardMode::default(),
             character: None,
             selected_build: None,
             chat_ai: ChatAi::Auto,
+            keys_version: KEYS_VERSION,
+            moved_keys: false,
         }
+    }
+}
+
+type Key = tauri_plugin_global_shortcut::Shortcut;
+
+fn key(text: &str) -> Option<Key> {
+    text.trim().parse().ok()
+}
+
+impl Settings {
+    fn keys(&self) -> [&String; 7] {
+        [&self.hotkey_toggle, &self.hotkey_eval, &self.hotkey_eval_detailed, &self.hotkey_reference,
+            &self.hotkey_guide, &self.hotkey_gem_next, &self.hotkey_gem_done]
+    }
+
+    /// Whether `text` is a key no action uses.
+    fn free(&self, text: &str) -> bool {
+        let wanted = key(text);
+        wanted.is_some() && !self.keys().iter().any(|k| key(k) == wanted)
+    }
+
+    /// Moves the keys still on layout 1's defaults to layout 2's, unless that would take a key the player
+    /// gave another action. Returns whether anything the player used moved.
+    fn move_default_keys(&mut self) -> bool {
+        if self.keys_version >= KEYS_VERSION { return false; }
+        self.keys_version = KEYS_VERSION;
+        let mut moved = false;
+        if key(&self.hotkey_toggle) == key("F3") && self.free("F4") {
+            self.hotkey_toggle = "F4".into();
+            moved = true;
+        }
+        if key(&self.hotkey_gem_done) == key("Ctrl+Shift+F3") && self.free("Ctrl+F3") {
+            self.hotkey_gem_done = "Ctrl+F3".into();
+            moved = true;
+        }
+        // A missing field already took the new default; give way to the player's own keys.
+        if key(&self.hotkey_gem_done) == key("Ctrl+F3") && key(&self.hotkey_guide) == key("Ctrl+F3") {
+            self.hotkey_gem_done = "Ctrl+Shift+F3".into();
+        }
+        if key(&self.hotkey_guide) == key("F3") && key(&self.hotkey_toggle) == key("F3") {
+            self.hotkey_guide.clear();
+        }
+        if self.hotkey_guide.trim().is_empty() && self.free("F3") {
+            self.hotkey_guide = "F3".into();
+            moved = true;
+        }
+        moved
     }
 }
 
@@ -141,6 +202,32 @@ pub struct DeathMark {
     pub at: i64,
 }
 
+/// Why the tree in a character's PoB file was not kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum TreeFailure {
+    /// Nothing to keep it with: no build selected, or another character or build in place by then.
+    Skipped,
+    /// It does not fit the selected build (the reason a paste gets), or the file holds no tree. Reading the same file
+    /// again cannot help.
+    Unfit(coach_core::roadmap::TreeError),
+    /// `state.json` could not be saved; nothing changed, in memory either. Trying again may help.
+    Unsaved(String),
+    /// Older character files stored the full Korean error string.
+    #[serde(untagged)]
+    Legacy(String),
+}
+
+impl TreeFailure {
+    pub fn message(&self) -> Option<String> {
+        match self {
+            Self::Skipped => None,
+            Self::Unfit(error) => Some(error.to_string()),
+            Self::Unsaved(e) => Some(tr_format!("패시브 트리를 저장하지 못했어요: {e}", "Could not save passive tree: {e}")),
+            Self::Legacy(text) => Some(Lang::current().display(Some(text), "").to_owned()),
+        }
+    }
+}
+
 /// The Path of Building file a character is linked to (spec 6.6). Found files are linked unconfirmed and never read
 /// into the gear or tree before the player confirms them ([맞아요]); a file the player chose is confirmed at once.
 /// `path` is compared as Windows names files (`pob_pick::same_file`), so a file linked to one character is not offered
@@ -161,7 +248,7 @@ pub struct PobLink {
     /// Why the tree in the file was not kept at the last read (it does not fit the selected build, or it could not be
     /// saved), shown on the sync line until the file is read again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tree_error: Option<String>,
+    pub tree_error: Option<TreeFailure>,
 }
 
 impl PobLink {
@@ -225,7 +312,20 @@ pub(crate) fn save_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> 
 }
 
 pub fn load_settings(dir: &Path) -> Settings {
-    let mut s: Settings = load_json(&dir.join(SETTINGS_FILE));
+    let path = dir.join(SETTINGS_FILE);
+    let json: serde_json::Value = load_json(&path);
+    let has_log = json.get("log_path").is_some();
+    let mut s: Settings = serde_json::from_value(json).unwrap_or_default();
+    if !has_log {
+        s.log_path = crate::paths::default_log(s.language);
+    }
+    if s.keys_version < KEYS_VERSION && path.exists() {
+        s.moved_keys = s.move_default_keys();
+        // Save at once, so the move and its notice happen once. A failed save only repeats them next run.
+        if let Err(e) = save_json(&path, &s) {
+            s.language.with(|| eprintln!("{}", tr_format!("바뀐 기본 단축키를 저장하지 못했어요: {e}", "Could not save migrated default hotkeys: {e}")));
+        }
+    }
     // An older configuration may already use the new default for another action.
     if let Ok(reference) = s.hotkey_reference.trim().parse::<tauri_plugin_global_shortcut::Shortcut>() {
         if [&s.hotkey_toggle, &s.hotkey_eval, &s.hotkey_eval_detailed, &s.hotkey_guide]
@@ -251,7 +351,7 @@ pub fn load_settings(dir: &Path) -> Settings {
 
 pub fn save_settings(dir: &Path, s: &Settings) -> io::Result<()> {
     if !(1..=100).contains(&s.eval_level) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "상세 평가 시작 레벨은 1부터 100까지예요."));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, tr!("상세 평가 시작 레벨은 1부터 100까지예요.", "Detailed evaluation start level must be between 1 and 100.")));
     }
     save_json(&dir.join(SETTINGS_FILE), s)
 }
@@ -357,16 +457,18 @@ mod tests {
         let s = load_settings(dir.path());
         assert_eq!(s.corner, Corner::TopLeft);
         assert_eq!(s.hotkey_eval, "F2");
-        assert_eq!(s.hotkey_toggle, "F3");
+        assert_eq!(s.hotkey_toggle, "F4");
         assert_eq!(s.hotkey_eval_detailed, "Shift+F2");
         assert_eq!(s.hotkey_reference, "Ctrl+F2");
         assert!(s.gem_alerts);
         assert_eq!(s.hotkey_gem_next, "Shift+F3");
-        assert_eq!(s.hotkey_gem_done, "Ctrl+Shift+F3");
-        assert!(s.hotkey_guide.is_empty() && !s.guide_pinned && s.guide_on_level);
+        assert_eq!(s.hotkey_gem_done, "Ctrl+F3");
+        assert_eq!(s.hotkey_guide, "F3");
+        assert!(!s.guide_pinned && s.guide_on_level);
+        assert!(!s.moved_keys, "nothing of the old defaults was stored");
         assert_eq!(s.item_eval_mode, ItemEvalMode::Auto);
         assert_eq!(s.eval_level, 65);
-        assert_eq!(s.log_path, PathBuf::from(DEFAULT_LOG_PATH));
+        assert_eq!(s.log_path, PathBuf::from(r"C:\Kakaogames\Path of Exile2\logs\KakaoClient.txt"));
         assert_eq!(s.card_mode, CardMode::Overlay);
     }
 
@@ -378,7 +480,8 @@ mod tests {
         assert_eq!(s.hotkey_eval, "control+f2");
         assert!(s.hotkey_reference.is_empty());
         assert!(crate::hotkeys::Bindings::parse(&s).is_ok());
-        for key in ["Ctrl+F2", "F3", "Shift+F2", "ctrl+f3", "BadKey"] {
+        assert_eq!(s.hotkey_gem_done, "Ctrl+Shift+F3", "the new done default gives way to the guide key they chose");
+        for key in ["Ctrl+F2", "F4", "Shift+F2", "ctrl+f3", "BadKey"] {
             s.hotkey_reference = key.into();
             assert!(crate::hotkeys::Bindings::parse(&s).is_err());
         }
@@ -401,11 +504,56 @@ mod tests {
         std::fs::write(dir.path().join("settings.json"),
             r#"{"hotkey_eval":"shift+F3","hotkey_guide":"control+shift+f3","gem_alerts":false}"#).unwrap();
         let s = load_settings(dir.path());
-        assert!(s.hotkey_gem_next.is_empty() && s.hotkey_gem_done.is_empty());
+        assert!(s.hotkey_gem_next.is_empty());
+        assert_eq!(s.hotkey_gem_done, "Ctrl+F3");
         assert!(!s.gem_alerts);
         assert_eq!(s.hotkey_eval, "shift+F3");
         assert_eq!(s.hotkey_guide, "control+shift+f3");
         assert!(crate::hotkeys::Bindings::parse(&s).is_ok());
+    }
+
+    #[test]
+    fn language_supplies_a_missing_log_path_but_never_replaces_a_user_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        std::fs::write(&file, r#"{"language":"en"}"#).unwrap();
+        assert!(load_settings(dir.path()).log_path.ends_with("Client.txt"));
+        std::fs::write(&file, r#"{"language":"en","log_path":"mine/KakaoClient.txt"}"#).unwrap();
+        assert_eq!(load_settings(dir.path()).log_path, PathBuf::from("mine/KakaoClient.txt"));
+    }
+
+    #[test]
+    fn the_old_default_keys_move_once_and_chosen_keys_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        std::fs::write(&file, r#"{"corner":"top_right","hotkey_toggle":"F3","hotkey_guide":"","hotkey_gem_next":"Shift+F3","hotkey_gem_done":"Ctrl+Shift+F3"}"#).unwrap();
+        let s = load_settings(dir.path());
+        assert_eq!((s.hotkey_toggle.as_str(), s.hotkey_guide.as_str(), s.hotkey_gem_done.as_str()), ("F4", "F3", "Ctrl+F3"));
+        assert!(s.moved_keys);
+        assert_eq!(s.corner, Corner::TopRight, "a stored corner stays");
+        let again = load_settings(dir.path());
+        assert_eq!(again.hotkey_toggle, "F4");
+        assert!(!again.moved_keys, "moved once, told once");
+        assert!(crate::hotkeys::Bindings::parse(&again).is_ok());
+
+        std::fs::write(&file, r#"{"hotkey_toggle":"F8","hotkey_guide":"Ctrl+F5","hotkey_gem_done":"Ctrl+Shift+F3"}"#).unwrap();
+        let s = load_settings(dir.path());
+        assert_eq!((s.hotkey_toggle.as_str(), s.hotkey_guide.as_str()), ("F8", "Ctrl+F5"));
+        assert_eq!(s.hotkey_gem_done, "Ctrl+F3");
+
+        // F4 already evaluates: the hide key stays on F3 and the guide stays off rather than clash.
+        std::fs::write(&file, r#"{"hotkey_toggle":"F3","hotkey_eval":"F4","hotkey_guide":""}"#).unwrap();
+        let s = load_settings(dir.path());
+        assert_eq!((s.hotkey_toggle.as_str(), s.hotkey_eval.as_str(), s.hotkey_guide.as_str()), ("F3", "F4", ""));
+        assert!(!s.moved_keys);
+        assert!(crate::hotkeys::Bindings::parse(&s).is_ok());
+    }
+
+    #[test]
+    fn a_new_profile_starts_in_the_middle_right() {
+        assert_eq!(Settings::default().corner, Corner::MiddleRight);
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(load_settings(dir.path()).corner, Corner::MiddleRight);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Build plan files written by research agents (spec 6.2): loading, checking, resolving names to game ids.
 
+use crate::Lang;
 use crate::gamedata::{Gem, GameData, PassiveNode};
 use crate::item::AffixKind;
 use crate::mods::ModData;
@@ -21,6 +22,7 @@ pub struct BuildPlan {
     pub sources: Vec<String>,
     pub patch: String,
     pub ascendancy: String,
+    #[serde(alias = "summary")]
     pub summary_ko: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pob_code: Option<String>,
@@ -45,6 +47,7 @@ pub struct KeyItem {
     /// The English name (Exiled Exchange 2 `refName`); the Korean one is looked up.
     #[serde(rename = "ref")]
     pub item_ref: String,
+    #[serde(alias = "why")]
     pub why_ko: String,
     /// The stage number (from 1) to start looking for it in; every stage without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -66,6 +69,7 @@ pub struct WantedStat {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StagePlan {
+    #[serde(alias = "title")]
     pub title_ko: String,
     pub levels: [u8; 2],
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -75,6 +79,7 @@ pub struct StagePlan {
     pub skills: Vec<SkillPlan>,
     pub slots: Vec<SlotPlan>,
     #[serde(default)]
+    #[serde(alias = "tips")]
     pub tips_ko: Vec<String>,
 }
 
@@ -83,8 +88,10 @@ pub struct StagePlan {
 pub struct PassiveTarget {
     pub node: String,
     #[serde(default)]
+    #[serde(alias = "name")]
     pub name_ko: Option<String>,
     #[serde(default)]
+    #[serde(alias = "note")]
     pub note_ko: Option<String>,
 }
 
@@ -97,8 +104,10 @@ pub struct SkillPlan {
     #[serde(default)]
     pub from_level: Option<u8>,
     #[serde(default)]
+    #[serde(alias = "name")]
     pub name_ko: Option<String>,
     #[serde(default)]
+    #[serde(alias = "note")]
     pub note_ko: Option<String>,
 }
 
@@ -107,11 +116,15 @@ pub struct SkillPlan {
 pub struct SlotPlan {
     pub slot: SlotKind,
     #[serde(default)]
+    #[serde(alias = "base_types")]
     pub base_types_ko: Vec<String>,
+    #[serde(alias = "wanted_mods")]
     pub wanted_mods_ko: Vec<String>,
     #[serde(default)]
+    #[serde(alias = "avoid")]
     pub avoid_ko: Vec<String>,
     #[serde(default)]
+    #[serde(alias = "note")]
     pub note_ko: Option<String>,
     /// `wanted_mods_ko` as stat numbers, rank for rank.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -151,17 +164,21 @@ impl SlotKind {
     }
 
     pub fn label_ko(self) -> &'static str {
+        self.label(Lang::Ko)
+    }
+
+    pub fn label(self, lang: Lang) -> &'static str {
         match self {
-            SlotKind::Weapon => "무기",
-            SlotKind::Offhand => "보조 무기",
-            SlotKind::Helmet => "투구",
-            SlotKind::Body => "갑옷",
-            SlotKind::Gloves => "장갑",
-            SlotKind::Boots => "장화",
-            SlotKind::Belt => "허리띠",
-            SlotKind::Amulet => "목걸이",
-            SlotKind::Ring1 => "반지 1",
-            SlotKind::Ring2 => "반지 2",
+            SlotKind::Weapon => lang.pick("무기", "Weapon"),
+            SlotKind::Offhand => lang.pick("보조 무기", "Off-hand"),
+            SlotKind::Helmet => lang.pick("투구", "Helmet"),
+            SlotKind::Body => lang.pick("갑옷", "Body Armour"),
+            SlotKind::Gloves => lang.pick("장갑", "Gloves"),
+            SlotKind::Boots => lang.pick("장화", "Boots"),
+            SlotKind::Belt => lang.pick("허리띠", "Belt"),
+            SlotKind::Amulet => lang.pick("목걸이", "Amulet"),
+            SlotKind::Ring1 => lang.pick("반지 1", "Ring 1"),
+            SlotKind::Ring2 => lang.pick("반지 2", "Ring 2"),
         }
     }
 }
@@ -245,10 +262,10 @@ impl Issue {
 
 impl fmt::Display for Issue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let at = if self.path.is_empty() { "파일" } else { &self.path };
+        let at = if self.path.is_empty() { tr!("파일", "File") } else { &self.path };
         write!(f, "- {at}: {}", self.message_ko)?;
         if !self.candidates.is_empty() {
-            write!(f, "\n  후보: {}", self.candidates.join(", "))?;
+            write!(f, "{}", tr_format!("\n  후보: {}", "\n  Candidates: {}", self.candidates.join(", ")))?;
         }
         Ok(())
     }
@@ -260,19 +277,19 @@ pub struct Report {
     pub warnings: Vec<Issue>,
 }
 
-/// Korean text for people and agents. Starts with "문제 없음" when there are no errors.
+/// Localized validation report for people and agents.
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.errors.is_empty() {
-            writeln!(f, "문제 없음")?;
+            writeln!(f, "{}", tr_format!("문제 없음", "No issues"))?;
         } else {
-            writeln!(f, "오류 {}개 (고쳐야 게임 가이드를 만들 수 있어요)", self.errors.len())?;
+            writeln!(f, "{}", tr_count!(self.errors.len(), "오류 {}개 (고쳐야 게임 가이드를 만들 수 있어요)", "{} error (must be fixed before generating an in-game guide)", "{} errors (must be fixed before generating an in-game guide)", self.errors.len()))?;
             for e in &self.errors {
                 writeln!(f, "{e}")?;
             }
         }
         if !self.warnings.is_empty() {
-            writeln!(f, "경고 {}개", self.warnings.len())?;
+            writeln!(f, "{}", tr_count!(self.warnings.len(), "경고 {}개", "{} warning", "{} warnings", self.warnings.len()))?;
             for w in &self.warnings {
                 writeln!(f, "{w}")?;
             }
@@ -289,7 +306,7 @@ const NO_NAME_KO: &str = "name_ko가 없어서 화면에 영어 이름이 보여
 /// Reads a plan file's text. Accepts a UTF-8 BOM. Syntax errors carry line and column.
 pub fn load_plan(text: &str) -> Result<BuildPlan, Issue> {
     serde_json::from_str(crate::strip_bom(text)).map_err(|e| {
-        Issue::new("", format!("파일을 읽지 못했어요: {}번째 줄 {}번째 칸 — {}", e.line(), e.column(), e))
+        Issue::new("", tr_format!("파일을 읽지 못했어요: {}번째 줄 {}번째 칸 — {}", "Could not parse file: line {}, column {} — {}", e.line(), e.column(), e))
     })
 }
 
@@ -309,7 +326,7 @@ pub fn validate(plan: &BuildPlan, data: &GameData) -> (Option<ResolvedPlan>, Rep
     c.check_header(plan, pob_code.is_some());
     let pob = pob_code.and_then(|code| c.decode_pob(code, &plan.ascendancy));
     if plan.stages.is_empty() {
-        c.err("stages", "단계가 하나 이상 있어야 해요.");
+        c.err("stages", tr!("단계가 하나 이상 있어야 해요.", "At least one stage is required."));
     }
 
     let mut prev_end = None;
@@ -352,9 +369,9 @@ fn has_hangul(s: &str) -> bool {
 
 fn not_found(path: &str, what: &str, text: &str) -> Issue {
     let msg = if has_hangul(text) {
-        format!("{what} 검색에는 한국어 이름을 사용할 수 없어요. 영어 이름이나 ID를 입력해 주세요. {FIND_HINT}")
+        tr_format!("{what} 검색에는 한국어 이름을 사용할 수 없어요. 영어 이름이나 ID를 입력해 주세요. {FIND_HINT}", "Use English names or IDs to look up {what}. Use `poe2-coach-cli find <name>` to look it up.")
     } else {
-        format!("{what} 검색 결과가 없어요('{text}'). 영어 이름이나 ID를 확인해 주세요. {FIND_HINT}")
+        tr_format!("{what} 검색 결과가 없어요('{text}'). 영어 이름이나 ID를 확인해 주세요. {FIND_HINT}", "No {what} found matching '{text}'. Check the English name or ID. Use `poe2-coach-cli find <name>` to look it up.")
     };
     Issue::new(path, msg)
 }
@@ -379,25 +396,25 @@ impl<'a> Checker<'a> {
     }
 
     fn warn_if_no_name_ko(&mut self, path: String, name_ko: &Option<String>) {
-        if name_ko.is_none() {
+        if name_ko.is_none() && Lang::current() == Lang::Ko {
             self.warn(path, NO_NAME_KO);
         }
     }
 
     fn check_header(&mut self, plan: &BuildPlan, has_pob_code: bool) {
         if plan.format != FORMAT && plan.format != FORMAT_V1 {
-            self.err("format", format!("format은 \"{FORMAT}\"이어야 해요."));
+            self.err("format", tr_format!("format은 \"{FORMAT}\"이어야 해요.", "format must be \"{FORMAT}\"."));
         }
         if plan.sources.iter().all(|s| s.trim().is_empty()) {
-            self.warn("sources", "조사한 출처 URL이 없어요.");
+            self.warn("sources", tr!("조사한 출처 URL이 없어요.", "No reference source URLs listed."));
         }
         if !has_pob_code {
-            self.warn("pob_code", "pob_code가 없어서 게임 내 패시브 안내에는 목표 노드만 표시되고, Solved Exile·PoB에서 열 수 없어요.");
+            self.warn("pob_code", tr!("pob_code가 없어서 게임 내 패시브 안내에는 목표 노드만 표시되고, Solved Exile·PoB에서 열 수 없어요.", "Missing pob_code: the in-game guide will highlight target nodes only and cannot open in Solved Exile or PoB."));
         }
         if self.asc.is_none() {
             self.err(
                 "ascendancy",
-                format!("'{}' 전직이 없어요. 전직 ID(예: Monk3)나 영어 이름을 입력해 주세요.", plan.ascendancy),
+                tr_format!("'{}' 전직이 없어요. 전직 ID(예: Monk3)나 영어 이름을 입력해 주세요.", "Unknown Ascendancy '{}'. Enter an Ascendancy ID (e.g., Monk3) or English name.", plan.ascendancy),
             );
         }
     }
@@ -413,7 +430,7 @@ impl<'a> Checker<'a> {
         if let Some(name) = &build.ascendancy_name {
             let pob_asc = self.data.ascendancy(name).map(|a| a.id.as_str());
             if self.asc.is_some() && pob_asc != self.asc {
-                self.err("pob_code", format!("PoB 코드의 전직({name})이 ascendancy({plan_ascendancy})와 달라요."));
+                self.err("pob_code", tr_format!("PoB 코드의 전직({name})이 ascendancy({plan_ascendancy})와 달라요.", "PoB code Ascendancy ({name}) does not match ascendancy ({plan_ascendancy})."));
             }
         }
         Some(build)
@@ -422,11 +439,11 @@ impl<'a> Checker<'a> {
     fn check_levels(&mut self, sp: &str, [start, end]: [u8; 2], prev_end: &mut Option<u8>) {
         let expected = prev_end.map_or(1, |e| e.saturating_add(1));
         if start > end || start < 1 || end > 100 {
-            self.err(format!("{sp}.levels"), "레벨 구간은 [시작, 끝]이고 1 ≤ 시작 ≤ 끝 ≤ 100이어야 해요.");
+            self.err(format!("{sp}.levels"), tr!("레벨 구간은 [시작, 끝]이고 1 ≤ 시작 ≤ 끝 ≤ 100이어야 해요.", "levels must be [start, end] with 1 ≤ start ≤ end ≤ 100."));
         } else if start != expected {
             self.err(
                 format!("{sp}.levels"),
-                format!("이 단계는 {expected}레벨에서 시작해야 해요(구간에 빈틈이나 겹침이 없어야 해요)."),
+                tr_format!("이 단계는 {expected}레벨에서 시작해야 해요(구간에 빈틈이나 겹침이 없어야 해요).", "This stage must start at level {expected} (no gaps or overlaps)."),
             );
         }
         *prev_end = Some(end);
@@ -437,14 +454,14 @@ impl<'a> Checker<'a> {
         let Some(title) = title else { return Vec::new() };
         let path = format!("{sp}.pob_tree");
         if !has_code {
-            self.err(path, "pob_tree를 쓰려면 pob_code가 있어야 해요.");
+            self.err(path, tr!("pob_tree를 쓰려면 pob_code가 있어야 해요.", "pob_tree requires pob_code to be set."));
             return Vec::new();
         }
         // A code that does not decode is already reported at `pob_code`.
         let Some(pob) = pob else { return Vec::new() };
         let Some(tree) = pob.trees.iter().find(|t| t.title.trim() == title.trim()) else {
             let titles = pob.trees.iter().map(|t| t.title.clone()).collect();
-            let msg = format!("PoB 코드에 '{title}' 제목의 트리가 없어요. 아래 제목 중 하나를 입력해 주세요.");
+            let msg = tr_format!("PoB 코드에 '{title}' 제목의 트리가 없어요. 아래 제목 중 하나를 입력해 주세요.", "No tree titled '{title}' found in the PoB code. Choose one of the titles below.");
             self.rep.errors.push(Issue::new(path, msg).with_candidates(titles));
             return Vec::new();
         };
@@ -454,7 +471,7 @@ impl<'a> Checker<'a> {
         if unknown > 0 {
             self.warn(
                 path,
-                format!("이 트리의 노드 {unknown}개는 현재 게임 데이터에 없어서 뺐어요(패치로 바뀐 노드일 수 있어요)."),
+                tr_count!(unknown, "이 트리의 노드 {unknown}개는 현재 게임 데이터에 없어서 뺐어요(패치로 바뀐 노드일 수 있어요).", "Excluded {unknown} node missing from current game data (may have changed in a patch).", "Excluded {unknown} nodes missing from current game data (may have changed in a patch)."),
             );
         }
         nodes
@@ -462,7 +479,7 @@ impl<'a> Checker<'a> {
 
     fn resolve_targets(&mut self, sp: &str, passives: &[PassiveTarget]) -> Vec<ResolvedTarget> {
         if passives.is_empty() {
-            self.err(format!("{sp}.passives"), "목표 노드가 하나 이상 있어야 해요.");
+            self.err(format!("{sp}.passives"), tr!("목표 노드가 하나 이상 있어야 해요.", "At least one target passive node is required."));
         }
         let mut targets = Vec::new();
         for (pi, t) in passives.iter().enumerate() {
@@ -481,18 +498,18 @@ impl<'a> Checker<'a> {
     fn resolve_passive(&mut self, path: &str, text: &str) -> Option<&'a PassiveNode> {
         match self.data.find_passives(text).as_slice() {
             [] => {
-                self.rep.errors.push(not_found(path, "노드", text));
+                self.rep.errors.push(not_found(path, tr!("노드", "passive node"), text));
                 None
             }
             [n] => match &n.ascendancy {
                 Some(other) if self.asc.is_some_and(|asc| asc != other) => {
-                    self.err(path, format!("'{}' 노드는 다른 전직({other})에 속해요.", n.name));
+                    self.err(path, tr_format!("'{}' 노드는 다른 전직({other})에 속해요.", "Node '{}' belongs to a different Ascendancy ({other}).", n.name));
                     None
                 }
                 _ => Some(*n),
             },
             many => {
-                let msg = format!("'{text}' 이름의 노드가 {}개예요. 아래 ID 중 하나를 입력해 주세요.", many.len());
+                let msg = tr_format!("'{text}' 이름의 노드가 {}개예요. 아래 ID 중 하나를 입력해 주세요.", "Found {} nodes named '{text}'. Specify one of the IDs below.", many.len());
                 let ids = many.iter().map(|n| n.id.clone()).collect();
                 self.rep.errors.push(Issue::new(path, msg).with_candidates(ids));
                 None
@@ -506,7 +523,7 @@ impl<'a> Checker<'a> {
         for (ki, s) in stage.skills.iter().enumerate() {
             let kp = format!("{sp}.skills[{ki}]");
             if s.from_level.is_some_and(|l| l < start || l > end) {
-                self.err(format!("{kp}.from_level"), format!("from_level은 단계 구간 {start}~{end} 안이어야 해요."));
+                self.err(format!("{kp}.from_level"), tr_format!("from_level은 단계 구간 {start}~{end} 안이어야 해요.", "from_level must be within the stage range {start}–{end}."));
             }
             let gem = self.resolve_gem(&format!("{kp}.gem"), &s.gem, false);
             let mut supports = Vec::new();
@@ -535,22 +552,22 @@ impl<'a> Checker<'a> {
     fn resolve_gem(&mut self, path: &str, text: &str, support: bool) -> Option<&'a Gem> {
         let gem = match self.data.find_gems(text).as_slice() {
             [] => {
-                self.rep.errors.push(not_found(path, "젬", text));
+                self.rep.errors.push(not_found(path, tr!("젬", "gem"), text));
                 return None;
             }
             [g] => *g,
             many => {
                 let ids = many.iter().map(|g| g.game_id.clone()).collect();
-                let msg = format!("'{text}' 이름의 젬이 여러 개예요. 아래 ID 중 하나를 입력해 주세요.");
+                let msg = tr_format!("'{text}' 이름의 젬이 여러 개예요. 아래 ID 중 하나를 입력해 주세요.", "Multiple gems match '{text}'. Specify one of the IDs below.");
                 self.rep.errors.push(Issue::new(path, msg).with_candidates(ids));
                 return None;
             }
         };
         if gem.support != support {
             let msg = if support {
-                format!("'{}' 젬은 보조 젬이 아니에요.", gem.name)
+                tr_format!("'{}' 젬은 보조 젬이 아니에요.", "'{}' is not a Support Gem.", gem.name)
             } else {
-                format!("'{}' 젬은 보조 젬이에요. supports에 넣어 주세요.", gem.name)
+                tr_format!("'{}' 젬은 보조 젬이에요. supports에 넣어 주세요.", "'{}' is a Support Gem. Put it in supports instead.", gem.name)
             };
             self.err(path, msg);
             return None;
@@ -567,8 +584,8 @@ impl<'a> Checker<'a> {
         if slot.wanted_stats.len() != slot.wanted_mods_ko.len() {
             self.err(
                 format!("{path}.wanted_stats"),
-                format!(
-                    "wanted_stats 항목을 wanted_mods_ko와 같은 순서로 {}개 입력해 주세요. 현재 {}개예요.",
+                tr_format!(
+                    "wanted_stats 항목을 wanted_mods_ko와 같은 순서로 {}개 입력해 주세요. 현재 {}개예요.", "Provide {} wanted_stats entries matching wanted_mods order (found {}).",
                     slot.wanted_mods_ko.len(),
                     slot.wanted_stats.len()
                 ),
@@ -578,21 +595,24 @@ impl<'a> Checker<'a> {
         for (wi, w) in slot.wanted_stats.iter().enumerate() {
             let wp = format!("{path}.wanted_stats[{wi}]");
             if w.stats.is_empty() {
-                self.err(format!("{wp}.stats"), "옵션 번호가 하나 이상 있어야 해요.");
+                self.err(format!("{wp}.stats"), tr!("옵션 번호가 하나 이상 있어야 해요.", "At least one stat hash is required."));
             }
             for (i, hash) in w.stats.iter().enumerate() {
                 if data.stat(*hash).is_none() {
-                    self.err(format!("{wp}.stats[{i}]"), format!("등록되지 않은 옵션 번호예요({hash}). {FIND_STAT_HINT}"));
+                    self.err(format!("{wp}.stats[{i}]"), tr_format!("등록되지 않은 옵션 번호예요({hash}). {FIND_STAT_HINT}", "Unrecognized stat hash ({hash}). Use `poe2-coach-cli find stat <mod text>` to look it up."));
                 }
             }
             let sides = data.sides_of(&w.stats);
             match w.affix {
                 None if sides.len() > 1 => self.err(
                     format!("{wp}.affix"),
-                    "이 옵션은 접두·접미 양쪽에 붙어요. affix에 \"prefix\"나 \"suffix\"를 적어 주세요.",
+                    tr!("이 옵션은 접두·접미 양쪽에 붙어요. affix에 \"prefix\"나 \"suffix\"를 적어 주세요.", "This stat can roll as both prefix and suffix. Set affix to \"prefix\" or \"suffix\"."),
                 ),
                 Some(a) if !sides.is_empty() && !sides.contains(&a) => {
-                    self.err(format!("{wp}.affix"), format!("이 옵션은 {}({}) 자리에 붙지 않아요.", a.label_ko(), a.as_str()));
+                    self.err(format!("{wp}.affix"), match Lang::current() {
+                        Lang::Ko => format!("이 옵션은 {}({}) 자리에 붙지 않아요.", a.label(Lang::current()), a.as_str()),
+                        Lang::En => format!("This stat cannot roll as a {}.", a.as_str()),
+                    });
                 }
                 _ => {}
             }
@@ -609,23 +629,23 @@ impl<'a> Checker<'a> {
         for (ki, item) in items.iter().enumerate() {
             let path = format!("key_items[{ki}]");
             if item.from_stage.is_some_and(|n| n == 0 || usize::from(n) > stage_count) {
-                self.err(format!("{path}.from_stage"), format!("from_stage에 1부터 {stage_count}까지의 단계 번호를 입력해 주세요."));
+                self.err(format!("{path}.from_stage"), tr_format!("from_stage에 1부터 {stage_count}까지의 단계 번호를 입력해 주세요.", "from_stage must be a stage number between 1 and {stage_count}."));
             }
             let unique = data.unique_by_en(&item.item_ref).map(|u| u.ko.clone());
             let base = data.base_by_en(&item.item_ref).map(|b| b.ko.clone());
             // `other`: it is the other kind, which `is` names for the error.
             let (found, other, is, kind) = match item.kind {
-                KeyKind::Unique => (unique, base.is_some(), "베이스예요", "base"),
-                KeyKind::Base => (base, unique.is_some(), "고유 아이템이에요", "unique"),
+                KeyKind::Unique => (unique, base.is_some(), tr!("베이스예요", "base item"), "base"),
+                KeyKind::Base => (base, unique.is_some(), tr!("고유 아이템이에요", "unique item"), "unique"),
             };
             match found {
                 Some(name_ko) => out.push(ResolvedKeyItem { item: item.clone(), name_ko }),
                 None if other => {
-                    self.err(format!("{path}.kind"), format!("'{}' 항목은 {is}. kind에 \"{kind}\" 값을 입력해 주세요.", item.item_ref));
+                    self.err(format!("{path}.kind"), tr_format!("'{}' 항목은 {is}. kind에 \"{kind}\" 값을 입력해 주세요.", "'{}' is a {is}. Set kind to \"{kind}\".", item.item_ref));
                 }
                 None => {
                     let candidates = data.find_items(&item.item_ref, 5).into_iter().map(|h| h.en).collect();
-                    let msg = format!("'{}' 아이템을 찾을 수 없어요. 영어 이름을 확인해 주세요. {FIND_ITEM_HINT}", item.item_ref);
+                    let msg = tr_format!("'{}' 아이템을 찾을 수 없어요. 영어 이름을 확인해 주세요. {FIND_ITEM_HINT}", "Item '{}' not found. Check the English name. Use `poe2-coach-cli find item <name>` to look it up.", item.item_ref);
                     self.rep.errors.push(Issue::new(format!("{path}.ref"), msg).with_candidates(candidates));
                 }
             }
@@ -635,18 +655,18 @@ impl<'a> Checker<'a> {
 
     fn check_slots(&mut self, sp: &str, slots: &[SlotPlan]) {
         if slots.is_empty() {
-            self.err(format!("{sp}.slots"), "장비 기준(slots)이 하나 이상 있어야 해요.");
+            self.err(format!("{sp}.slots"), tr!("장비 기준(slots)이 하나 이상 있어야 해요.", "At least one gear slot criterion is required."));
         }
         let mut seen = HashSet::new();
         for (li, slot) in slots.iter().enumerate() {
             if !seen.insert(slot.slot) {
-                self.err(format!("{sp}.slots[{li}].slot"), format!("'{}' 부위가 이 단계에 두 번 나와요.", slot.slot.label_ko()));
+                self.err(format!("{sp}.slots[{li}].slot"), tr_format!("'{}' 부위가 이 단계에 두 번 나와요.", "Slot '{}' appears more than once in this stage.", slot.slot.label(Lang::current())));
             }
             self.check_wanted_stats(&format!("{sp}.slots[{li}]"), slot);
             if slot.wanted_mods_ko.iter().all(|m| m.trim().is_empty()) {
                 self.warn(
-                    format!("{sp}.slots[{li}].wanted_mods_ko"),
-                    "원하는 옵션이 없어서 이 장비 부위의 추천 옵션이 표시되지 않아요.",
+                    tr_format!("{sp}.slots[{li}].wanted_mods_ko", "{sp}.slots[{li}].wanted_mods"),
+                    tr!("원하는 옵션이 없어서 이 장비 부위의 추천 옵션이 표시되지 않아요.", "No wanted modifiers listed; recommended mods will not be shown for this slot."),
                 );
             }
         }

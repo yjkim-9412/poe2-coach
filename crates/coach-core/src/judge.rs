@@ -1,6 +1,7 @@
 //! The app's own verdict on an item, without the AI (design 2026-12-19-item-eval-tiers 5.2 and 5.5):
 //! does it carry the slot's wanted modifiers, is it a strong pick, and is a cheap orb worth it.
 
+use crate::Lang;
 use crate::item::{AffixKind, ParsedItem, Rarity};
 use crate::mods::{ModData, Pool, ROLL};
 use crate::odds::{orb_odds, OrbOdds, WantedRank, HIGH_ROLL_SLACK};
@@ -92,25 +93,33 @@ pub fn particle<'a>(word: &str, with: &'a str, without: &'a str) -> &'a str {
 
 /// Words that name several stats at once in build files.
 const ALIASES: &[(&str, &[&str])] = &[
+    ("Elemental Resistances", &["Fire Resistance", "Cold Resistance", "Lightning Resistance", "all Elemental Resistances"]),
+    ("Added Elemental Damage", &["Adds Lightning Damage", "Adds Cold Damage", "Adds Fire Damage"]),
     ("원소 저항", &["화염 저항", "냉기 저항", "번개 저항", "모든 원소 저항"]),
     ("번개·냉기·화염 피해 추가", &["번개 피해 추가", "냉기 피해 추가", "화염 피해 추가"]),
 ];
 
-/// Wanted ranks guessed from the Korean words of an older build file (no `wanted_stats`): a stat whose
-/// Korean text holds every word of the wish. Not exact, so strong pick B stays off (design 5.8).
+/// Older plans without wanted_stats can describe modifiers in either client language.
+/// These matches are deliberately inexact, so they never trigger strong pick B.
 pub fn guess_ranks(data: &ModData, pool: Option<&Pool>, wanted_ko: &[String]) -> Vec<WantedRank> {
     let in_pool = |hash: u32| pool.is_none_or(|p| p.mods.iter().any(|m| m.def.stats.contains(&hash)));
     wanted_ko
         .iter()
         .map(|wish| {
-            let phrases: Vec<&str> = ALIASES.iter().find(|(k, _)| *k == wish.trim()).map_or(vec![wish.as_str()], |(_, v)| v.to_vec());
+            let phrases = ALIASES.iter().find(|(k, _)| k.eq_ignore_ascii_case(wish.trim()))
+                .map_or_else(|| vec![wish.as_str()], |(_, v)| v.to_vec());
+            let terms: Vec<Vec<_>> = phrases.iter().filter(|p| !p.trim().is_empty())
+                .map(|p| p.split_whitespace().map(str::to_ascii_lowercase).collect()).collect();
             let stats = data
                 .stats
                 .iter()
                 .filter(|s| in_pool(s.hash))
-                .filter(|s| {
-                    s.ko.iter().any(|ko| phrases.iter().any(|p| p.split_whitespace().all(|word| ko.contains(word))))
-                })
+                .filter(|s| s.ko.iter().chain([&s.en]).any(|line| {
+                    let line = line.to_ascii_lowercase();
+                    terms.iter().any(|words| words.iter().all(|word| {
+                        line.contains(word) || (word == "added" && line.contains("adds"))
+                    }))
+                }))
                 .map(|s| s.hash)
                 .collect();
             WantedRank { label_ko: wish.clone(), stats, affix: None, exact: false }
@@ -137,7 +146,7 @@ pub fn key_targets(plan: &ResolvedPlan, slot: SlotKind, stage: usize) -> Vec<Key
         .filter(|k| k.item.slot == slot && k.item.from_stage.is_none_or(|from| stage + 1 >= usize::from(from)))
         .map(|k| KeyTarget {
             unique: k.item.kind == KeyKind::Unique,
-            ko: k.name_ko.clone(),
+            ko: Lang::current().pick(&k.name_ko, &k.item.item_ref).clone(),
             why_ko: k.item.why_ko.clone(),
             min_item_level: k.item.min_item_level,
         })
@@ -164,13 +173,16 @@ pub fn roll_pct(item: &ParsedItem) -> Option<u8> {
 }
 
 fn key_item(item: &ParsedItem, reading: &Reading, keys: &[KeyTarget]) -> Option<Strong> {
-    let base_ko = reading.base.map(|b| b.ko.as_str());
+    let data = ModData::bundled();
     keys.iter().find_map(|k| {
         let hit = if k.unique {
-            item.rarity == Rarity::Unique && item.name.as_deref() == Some(k.ko.as_str())
+            item.rarity == Rarity::Unique && item.name.as_deref().is_some_and(|name| {
+                name.eq_ignore_ascii_case(&k.ko) || data.uniques.iter().any(|u|
+                    (u.ko == k.ko || u.en.eq_ignore_ascii_case(&k.ko)) && (u.ko == name || u.en.eq_ignore_ascii_case(name)))
+            })
         } else {
             item.rarity == Rarity::Normal
-                && base_ko == Some(k.ko.as_str())
+                && reading.base.is_some_and(|b| b.ko == k.ko || b.en.eq_ignore_ascii_case(&k.ko))
                 && k.min_item_level.is_none_or(|min| item.item_level.is_some_and(|l| l >= min))
         };
         hit.then(|| Strong::KeyItem { name_ko: k.ko.clone(), why_ko: k.why_ko.clone(), roll_pct: if k.unique { roll_pct(item) } else { None } })
@@ -202,9 +214,12 @@ fn short_orb(fit: Fit, odds: &[OrbOdds]) -> Option<ShortOrb> {
     let chance = o.wanted.unwrap_or(0.0);
     let apply = fit == Fit::Fit && chance >= SHORT_ORB_MIN;
     let line_ko = if apply {
-        format!("{}{} 사용해 보세요 — 원하는 옵션이 붙을 확률 {}% (추정)", o.name_ko, particle(&o.name_ko, "을", "를"), pct(chance))
+        match Lang::current() {
+            Lang::Ko => format!("{}{} 사용해 보세요 — 원하는 옵션이 붙을 확률 {}% (추정)", o.name_ko, particle(&o.name_ko, "을", "를"), pct(chance)),
+            Lang::En => format!("Try {} — {}% chance to hit a wanted mod (est.)", o.name_ko, pct(chance)),
+        }
     } else {
-        NO_SHORT_ORB.to_string()
+        tr!(NO_SHORT_ORB, "No basic orb recommended.").to_string()
     };
     Some(ShortOrb { orb_id: o.orb_id.clone(), name_ko: o.name_ko.clone(), apply, line_ko })
 }
@@ -230,8 +245,8 @@ fn high_tier_ko(reading: &Reading, wanted: &[WantedRank], item_level: u8) -> Str
         bests.extend(groups.into_iter().filter_map(|(g, affix)| pool.best_tier(g, affix, item_level)));
     }
     match bests.first() {
-        Some(b) if bests.len() == 1 => format!("상위 등급({b}~{}등급)", b + HIGH_ROLL_SLACK),
-        _ => "상위 등급(각 옵션의 최고 등급과 그다음 등급)".to_string(),
+        Some(b) if bests.len() == 1 => tr_format!("상위 등급({b}~{}등급)", "High Tier (T{b}–T{})", b + HIGH_ROLL_SLACK),
+        _ => tr!("상위 등급(각 옵션의 최고 등급과 그다음 등급)", "High Tier (top 2 tiers per mod)").to_string(),
     }
 }
 
@@ -268,10 +283,10 @@ pub fn app_eval(item: &ParsedItem, reading: &Reading, wanted: &[WantedRank], key
     let labels = |rs: &[&WantedRank]| rs.iter().map(|r| r.label_ko.as_str()).collect::<Vec<_>>().join(", ");
     let line_ko = match (&strong, fit) {
         (Some(Strong::KeyItem { why_ko, .. }), _) => why_ko.clone(),
-        (Some(Strong::HighTier), _) => format!("원하는 옵션이 높은 등급으로 붙어 있어요: {}", labels(&matched)),
-        (None, Fit::Fit) => format!("원하는 옵션이 붙어 있어요: {}", labels(&matched)),
-        (None, Fit::Maybe) => format!("원하는 옵션은 보이지 않지만 확인되지 않은 옵션이 {unknown}개 있어요."),
-        (None, Fit::Poor) => "이 단계에 필요한 옵션이 없어요.".to_string(),
+        (Some(Strong::HighTier), _) => tr_format!("원하는 옵션이 높은 등급으로 붙어 있어요: {}", "High-tier wanted mods present: {}", labels(&matched)),
+        (None, Fit::Fit) => tr_format!("원하는 옵션이 붙어 있어요: {}", "Wanted mods present: {}", labels(&matched)),
+        (None, Fit::Maybe) => tr_count!(unknown, "원하는 옵션은 보이지 않지만 확인되지 않은 옵션이 {unknown}개 있어요.", "No wanted mod spotted, but {unknown} mod could not be recognized.", "No wanted mods spotted, but {unknown} mods could not be recognized."),
+        (None, Fit::Poor) => tr!("이 단계에 필요한 옵션이 없어요.", "No wanted mods for this build stage.").to_string(),
     };
 
     let notes_ko = notes(item, reading, wanted, &found, keys, &odds);
@@ -284,27 +299,30 @@ fn notes(item: &ParsedItem, reading: &Reading, wanted: &[WantedRank], found: &[O
     let unknown = reading.unknown_count();
     let magic_or_rare = matches!(item.rarity, Rarity::Magic | Rarity::Rare);
     let mut notes_ko = Vec::new();
-    let base_is_key = keys.iter().any(|k| !k.unique && reading.base.is_some_and(|b| b.ko == k.ko));
+    let base_is_key = keys.iter().any(|k| !k.unique && reading.base.is_some_and(|b| b.ko == k.ko || b.en.eq_ignore_ascii_case(&k.ko)));
     if base_is_key && magic_or_rare {
-        notes_ko.push("빌드 핵심 베이스예요.".to_string());
+        notes_ko.push(tr!("빌드 핵심 베이스예요.", "Build key item base.").to_string());
     }
     if magic_or_rare && !item.has_headers {
-        notes_ko.push("⚠ 일반 복사로는 옵션 등급을 확인할 수 없어요.".to_string());
+        notes_ko.push(tr!("⚠ 일반 복사로는 옵션 등급을 확인할 수 없어요.", "⚠ Standard copy cannot read mod tiers (use Ctrl+Alt+C).").to_string());
     }
     if magic_or_rare && reading.slots.any.is_none() {
-        notes_ko.push("접두·접미 구분을 확인할 수 없어 오브 확률을 계산하지 못했어요.".to_string());
+        notes_ko.push(tr!("접두·접미 구분을 확인할 수 없어 오브 확률을 계산하지 못했어요.", "Could not separate prefixes/suffixes, so orb odds were not calculated.").to_string());
     }
     if unknown > 0 && odds.iter().any(|o| o.wanted.is_some()) {
-        notes_ko.push(format!("확인되지 않은 옵션 {unknown}개는 확률 계산에서 제외했어요."));
+        notes_ko.push(tr_count!(unknown, "확인되지 않은 옵션 {unknown}개는 확률 계산에서 제외했어요.", "Excluded {unknown} unrecognized mod from odds calculation.", "Excluded {unknown} unrecognized mods from odds calculation."));
     }
     if reading.pool.as_ref().is_some_and(|p| p.by_count) && odds.iter().any(|o| o.wanted.is_some()) {
-        notes_ko.push("이 아이템 종류는 가중치 데이터가 없어 옵션 개수로 계산했어요.".to_string());
+        notes_ko.push(tr!("이 아이템 종류는 가중치 데이터가 없어 옵션 개수로 계산했어요.", "No weight data for this item type; odds are estimated by mod count.").to_string());
     }
     // What is still missing, and whether the free room can take it (design 5.5 B): only an orb that
     // adds to the item as it is (augmentation, exalted) can find a side full.
     for (i, r) in wanted.iter().enumerate().filter(|(i, _)| found[*i].is_none()) {
         if let Some(side) = odds.iter().find_map(|o| o.ranks.get(i)?.blocked) {
-            notes_ko.push(format!("{} 자리가 가득 차서 {}{} 붙을 수 없어요.", side.label_ko(), r.label_ko, particle(&r.label_ko, "은", "는")));
+            notes_ko.push(match Lang::current() {
+                Lang::Ko => format!("{} 자리가 가득 차서 {}{} 붙을 수 없어요.", side.label(Lang::current()), r.label_ko, particle(&r.label_ko, "은", "는")),
+                Lang::En => format!("{} slots are full, so {} cannot roll.", side.label(Lang::current()), r.label_ko),
+            });
         }
     }
     notes_ko

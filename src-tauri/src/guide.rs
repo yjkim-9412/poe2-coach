@@ -38,19 +38,19 @@ struct Guide {
 
 fn gem(g: &Goal) -> String {
     let label = |name: &str, level: Option<u8>| match level {
-        Some(n) => format!("{name} (젬 Lv.{n}+)"),
+        Some(n) => tr_format!("{name} (젬 Lv.{n}+)", "{name} (Gem Lv.{n}+)"),
         None => name.to_owned(),
     };
     let name = if g.need_skill { label(&g.name, g.uncut_level) } else {
-        format!("{} 보조 · {}", g.name, g.supports.iter().map(|s| label(&s.name, s.uncut_level)).collect::<Vec<_>>().join(" / "))
+        tr_format!("{} 보조 · {}", "{} Supports · {}", g.name, g.supports.iter().map(|s| label(&s.name, s.uncut_level)).collect::<Vec<_>>().join(" / "))
     };
     format!("{name} · Lv.{}", g.level)
 }
 
 fn summary(plan: Option<&ResolvedPlan>, marks: &Marks, level: u8, act: Option<ActKey>) -> Guide {
     let mut guide = Guide {
-        title: "육성 가이드".into(),
-        now: "코치 창에서 빌드를 골라 주세요.".into(),
+        title: tr!("육성 가이드", "Leveling Guide").into(),
+        now: tr!("코치 창에서 빌드를 골라 주세요.", "Select a build in the Coach window.").into(),
         next: None,
         target: None,
         target_order: None,
@@ -61,32 +61,32 @@ fn summary(plan: Option<&ResolvedPlan>, marks: &Marks, level: u8, act: Option<Ac
         gems: None, gem_sync: Default::default(), selected: 0, undo: None, warning: None, next_key: String::new(), done_key: String::new(),
     };
     let Some(plan) = plan else {
-        if level > 0 { guide.title = format!("Lv.{level} · 육성 가이드"); }
+        if level > 0 { guide.title = tr_format!("Lv.{level} · 육성 가이드", "Lv.{level} · Leveling Guide"); }
         return guide;
     };
     if level == 0 {
-        guide.now = "코치 설정에서 캐릭터 레벨을 확인해 주세요.".into();
+        guide.now = tr!("코치 설정에서 캐릭터 레벨을 확인해 주세요.", "Check your character level in Coach Settings.").into();
         return guide;
     }
     guide.title = format!("Lv.{level}{}", act.map(|a| format!(" · {}", act_label(a))).unwrap_or_default());
     let Some(index) = current_stage(plan, level) else {
-        guide.now = "이 레벨에 해당하는 빌드 단계가 없어요.".into();
+        guide.now = tr!("이 레벨에 해당하는 빌드 단계가 없어요.", "No build stage matches this level.").into();
         return guide;
     };
     let stage = &plan.stages[index];
     guide.title.push_str(&format!(" · {}", stage.title_ko));
     if let Some(goals) = board(plan, marks, level) {
         guide.now = match goals.now.as_slice() {
-            [] => "지금 찍을 젬이 없어요.".to_string(),
+            [] => tr!("지금 찍을 젬이 없어요.", "No gems to pick up right now.").to_string(),
             [first] => gem(first),
-            [first, rest @ ..] => format!("{} 외 {}개", gem(first), rest.len()),
+            [first, rest @ ..] => tr_format!("{} 외 {}개", "{} +{} more", gem(first), rest.len()),
         };
         guide.next = goals.soon.first().or(goals.later.as_ref()).map(gem);
         guide.gems = Some(goals);
     }
     // This is the same function that sets Roadmap.next_target, including the pasted tree.
     if let Some(target) = next_target(plan, level, marks) {
-        guide.target = Some(target.name_ko.as_ref().unwrap_or(&target.name_en).clone());
+        guide.target = Some(coach_core::Lang::current().display(target.name_ko.as_deref(), &target.name_en).into());
         // Consecutive attribute nodes often share the same label. Match the roadmap's number.
         guide.target_order = plan.stages.iter().flat_map(|s| &s.targets)
             .position(|t| t.node_id == target.node_id).map(|i| i + 1);
@@ -184,15 +184,15 @@ impl Session {
         card.done_key = settings.hotkey_gem_done.trim().into();
         if settings.card_mode == CardMode::Toast {
             if level_up {
-                card.title = format!("레벨업 · {}", card.title);
+                card.title = tr_format!("레벨업 · {}", "Level Up · {}", card.title);
             }
-            let mut lines = vec![format!("지금 확인 · {}", card.now)];
+            let mut lines = vec![tr_format!("지금 확인 · {}", "Check Now · {}", card.now)];
             if let Some(gem) = card.next {
-                lines.push(format!("다음 젬 · {gem}"));
+                lines.push(tr_format!("다음 젬 · {gem}", "Next Gem · {gem}"));
             }
             if let Some(node) = card.target {
                 let order = card.target_order.map(|n| format!("#{n} ")).unwrap_or_default();
-                lines.push(format!("패시브 목표 · {order}{node}"));
+                lines.push(tr_format!("패시브 목표 · {order}{node}", "Passive Target · {order}{node}"));
             }
             let _ = app.notification().builder().title(card.title).body(lines.join("\n")).show();
             return;
@@ -244,8 +244,9 @@ pub fn level_up(app: &AppHandle) -> bool {
         let Some((_, plan)) = state.selected_plan() else { return false; };
         if !board(&plan, &state.selected_marks(), level).is_some_and(|b| b.approaching()) { return false; }
     }
+    // Hidden: let the plain level-up card through, so the overlay can count it as missed and show it on return.
     if settings.card_mode == CardMode::Overlay && app.state::<crate::OverlayState>().user_hidden.load(Ordering::Relaxed) {
-        return true;
+        return false;
     }
     app.state::<GuideState>().0.lock().unwrap().refresh(app, true, true);
     true
@@ -298,8 +299,17 @@ pub fn interactive(app: &AppHandle) -> bool {
     session.shown.as_ref().is_some_and(|g| g.undo.is_some() || g.gems.as_ref().is_some_and(|b| b.len_visible() > 0))
 }
 
+/// The gem keys move through or mark the shown gems. On a closed guide either one only opens it,
+/// so a key never silently does nothing; on a hidden, folded or plain guide they still do nothing.
 pub fn interact(app: &AppHandle, confirm: bool) {
-    if !interactive(app) { return; }
+    if !interactive(app) {
+        let hidden = app.state::<crate::OverlayState>().user_hidden.load(Ordering::Relaxed);
+        if hidden || crate::hotkeys::item_in_front(app) { return; }
+        let state = app.state::<GuideState>();
+        let mut session = state.0.lock().unwrap();
+        if session.shown.is_none() { session.refresh(app, false, true); }
+        return;
+    }
     let state = app.state::<GuideState>();
     let mut session = state.0.lock().unwrap();
     let app_state = app.state::<AppState>();
@@ -332,10 +342,10 @@ pub fn interact(app: &AppHandle, confirm: bool) {
                     if done { session.cursor = session.cursor.min(board.now.len().saturating_sub(2)); }
                     saved = true;
                 },
-                Err(_) => session.warning = Some("저장 실패 · 완료 표시를 바꾸지 않았어요.".into()),
+                Err(_) => session.warning = Some(tr!("저장 실패 · 완료 표시를 바꾸지 않았어요.", "Save failed · Marks were not changed.").into()),
             }
         } else {
-            session.warning = Some("예정된 젬은 해당 레벨에 완료할 수 있어요.".into());
+            session.warning = Some(tr!("예정된 젬은 해당 레벨에 완료할 수 있어요.", "Upcoming gems can be marked complete once you reach their level.").into());
         }
     }
     session.refresh(app, false, false);

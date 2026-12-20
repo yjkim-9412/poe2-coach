@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- 저장소 위치: `%USERPROFILE%\projects\poe2-coach`. 이 계획, 설계 문서, `docs/mockups/`, 테스트 파일 `AI-Coach-Test.build`가 이미 들어 있다(2026-12-19).
+- 저장소 위치: `<repo-root>\poe2-coach`. 이 계획, 설계 문서, `docs/mockups/`, 테스트 파일 `AI-Coach-Test.build`가 이미 들어 있다(2026-12-19).
 - Rust 1.94.1 이상(`anthropic` 크레이트 요구). 대상 `x86_64-pc-windows-msvc`, Windows 11만.
 - GGG 정책(설계 4.2): 게임 메모리 읽기·게임 파일 수정·게임 입력 보내기·화면 캡처 금지. 클립보드는 단축키를 누를 때 한 번만 읽고, 타이머로 읽지 않는다. 이 범위를 넘는 기능을 더하지 않는다(4.2.1).
 - 로그 기본 경로 `C:\Kakaogames\Path of Exile2\logs\KakaoClient.txt`. 게임 실행 파일 `PathOfExile_KG.exe`, `PathOfExile_x64_KG.exe`(해외판 `PathOfExile.exe`, `PathOfExile_x64.exe`도 인정).
@@ -73,7 +73,7 @@ poe2-coach/
   - `impl GameData`: `bundled() -> &'static GameData`, `passive_by_id(&str)`, `passive_by_hash(u32)`, `find_passives(name_or_id) -> Vec<&PassiveNode>`(ID가 맞으면 그 노드, 아니면 주요·핵심 패시브 이름, 대소문자 무시, 완전 일치), `find_gems(name_or_id) -> Vec<&Gem>`(이름·`game_id`·`pob_key`), `ascendancy(id_or_name) -> Option<&Ascendancy>`, `search(query, limit) -> Vec<SearchHit>`(부분 일치, CLI `find`용)
   - `pub struct SearchHit { pub id: String, pub kind: String, pub name: String }`
 
-- [ ] **Step 1: 도구 확인과 저장소 만들기.** `rustc --version`이 1.94.1 이상인지 확인한다(아니면 `rustup update stable`). `%USERPROFILE%\projects\poe2-coach`에서 `git init`을 하고, 이미 있는 `docs/`와 `AI-Coach-Test.build`를 첫 커밋에 넣는다. 워크스페이스 `Cargo.toml`(members 세 개, `resolver = "2"`)과 `coach-core` 라이브러리를 만든다.
+- [ ] **Step 1: 도구 확인과 저장소 만들기.** `rustc --version`이 1.94.1 이상인지 확인한다(아니면 `rustup update stable`). 저장소 루트에서 `git init`을 하고, 이미 있는 `docs/`와 `AI-Coach-Test.build`를 첫 커밋에 넣는다. 워크스페이스 `Cargo.toml`(members 세 개, `resolver = "2"`)과 `coach-core` 라이브러리를 만든다.
 
 - [ ] **Step 2: `tools/gen-data.mjs` 작성.** 입력 두 개를 내려받아 `data/`에 쓴다.
   - 패시브: GitHub `grindinggear/poe2-skilltree-export`의 최신 `data.json`. `nodes`의 키가 PoB 노드 번호(`hash`), 값의 `id`가 문자열 ID다. `kind`: `isKeystone` → keystone, `isNotable` → notable, `isMastery`/`isJewelSocket`/`isAscendancyStart`/`classStartIndex` 있음 → other, 나머지 small. 전직은 `classes[].ascendancies[]`의 `{id, name}` + 직업 이름.

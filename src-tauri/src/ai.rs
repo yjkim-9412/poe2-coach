@@ -216,7 +216,7 @@ fn read_line(p: Provider, line: &str) -> Option<Piece> {
             }
             "result" if v["subtype"] == "success" && v["is_error"] != true => Some(Piece::Answer(text_of(&v["result"]))),
             "result" => Some(Piece::Failed(
-                v["result"].as_str().or(v["subtype"].as_str()).unwrap_or("실패").to_string(),
+                v["result"].as_str().or(v["subtype"].as_str()).unwrap_or(tr!("실패", "Failed")).to_string(),
             )),
             _ => None,
         },
@@ -233,7 +233,7 @@ fn read_line(p: Provider, line: &str) -> Option<Piece> {
             }
             "result" if v["result"]["status"] == "SUCCESS" => Some(Piece::Answer(text_of(&v["result"]["response"]))),
             "result" => Some(Piece::Failed(
-                v["result"]["error"].as_str().or(v["result"]["status"].as_str()).unwrap_or("실패").to_string(),
+                v["result"]["error"].as_str().or(v["result"]["status"].as_str()).unwrap_or(tr!("실패", "Failed")).to_string(),
             )),
             "error" => Some(Piece::Failed(v["error"].as_str().map(str::to_string).unwrap_or_else(|| v["error"].to_string()))),
             _ => None,
@@ -270,10 +270,10 @@ impl Runner for Cli {
         on_text: F,
     ) -> Result<String, String> {
         if !fits_command_line(p, ask) {
-            return Err("질문이 너무 길어요".into());
+            return Err(tr!("질문이 너무 길어요", "The question is too long.").into());
         }
         let dir = work_dir();
-        std::fs::create_dir_all(&dir).map_err(|e| format!("작업 폴더를 만들지 못했어요: {e}"))?;
+        std::fs::create_dir_all(&dir).map_err(|e| tr_format!("작업 폴더를 만들지 못했어요: {e}", "Could not create working folder: {e}"))?;
         let args = args(p, ask, &dir, limits);
         run_process(exe, &args, &dir, stdin_text(p, ask), limits, |l| read_line(p, l), on_text).await
     }
@@ -345,7 +345,7 @@ async fn run_process<F: FnMut(&str) + Send>(
 ) -> Result<String, String> {
     let mut cmd = tool_command(exe, args, dir);
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| format!("실행하지 못했어요: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| tr_format!("실행하지 못했어요: {e}", "Failed to launch AI tool: {e}"))?;
     let pid = child.id();
     let mut stdin = child.stdin.take().expect("stdin is piped");
     let writer = tokio::spawn(async move {
@@ -364,8 +364,8 @@ async fn run_process<F: FnMut(&str) + Send>(
     let outcome = loop {
         let wait = limits.idle.min(deadline.saturating_duration_since(Instant::now()));
         let line = match tokio::time::timeout(wait, lines.next_line()).await {
-            Err(_) => break Some(Err("시간 초과".to_string())),
-            Ok(Err(e)) => break Some(Err(format!("출력을 읽지 못했어요: {e}"))),
+            Err(_) => break Some(Err(tr!("시간 초과", "Timed out").to_string())),
+            Ok(Err(e)) => break Some(Err(tr_format!("출력을 읽지 못했어요: {e}", "Could not read output: {e}"))),
             Ok(Ok(None)) => break None,
             Ok(Ok(Some(line))) => line,
         };
@@ -378,7 +378,7 @@ async fn run_process<F: FnMut(&str) + Send>(
                 on_text(&t);
                 message = Some(t);
             }
-            Some(Piece::Done) => break Some(message.take().ok_or_else(|| "빈 응답".to_string())),
+            Some(Piece::Done) => break Some(message.take().ok_or_else(|| tr!("빈 응답", "Empty response").to_string())),
             Some(Piece::Answer(t)) => break Some(Ok(t)),
             Some(Piece::Failed(why)) => break Some(Err(why)),
             None => {}
@@ -391,9 +391,9 @@ async fn run_process<F: FnMut(&str) + Send>(
     writer.abort();
     let stderr = tokio::time::timeout(Duration::from_secs(2), errors).await.ok().and_then(Result::ok).unwrap_or_default();
     match outcome {
-        Some(Ok(t)) if t.trim().is_empty() => Err("빈 응답".into()),
+        Some(Ok(t)) if t.trim().is_empty() => Err(tr!("빈 응답", "Empty response").into()),
         Some(result) => result,
-        None => Err(last_line(&stderr).unwrap_or_else(|| "응답 없이 종료되었어요".into())),
+        None => Err(last_line(&stderr).unwrap_or_else(|| tr!("응답 없이 종료되었어요", "Exited without a response").into())),
     }
 }
 
@@ -418,14 +418,14 @@ impl CoachError {
     pub fn message_ko(&self) -> String {
         match self {
             CoachError::NoTool => {
-                "AI 도구를 찾지 못했어요. Claude Code, Codex, agy 중 하나를 설치하고 로그인해 주세요.".into()
+                tr!("AI 도구를 찾지 못했어요. Claude Code, Codex, agy 중 하나를 설치하고 로그인해 주세요.", "No AI tool found. Please install and sign in to Claude Code, Codex, or agy.").into()
             }
             CoachError::Failed(tried) => {
                 let why: Vec<String> = tried
                     .iter()
                     .map(|(p, reason)| format!("{}: {}", p.short(), reason.chars().take(60).collect::<String>()))
                     .collect();
-                format!("AI가 답하지 못했어요. 로그인과 남은 사용량을 확인해 주세요. ({})", why.join(" · "))
+                tr_format!("AI가 답하지 못했어요. 로그인과 남은 사용량을 확인해 주세요. ({})", "AI could not answer. Check your sign-in status and remaining usage. ({})", why.join(" · "))
             }
         }
     }
@@ -525,7 +525,7 @@ async fn ask_chain<R: Runner, T>(
         match answer.and_then(|text| accept(&text)) {
             Ok(v) => return Ok((v, p, skips)),
             Err(why) => {
-                eprintln!("{} 응답 실패: {why}", p.label());
+                eprintln!("{}", tr_format!("{} 응답 실패: {why}", "{} failed to respond: {why}", p.label()));
                 if streamed {
                     on(ChatDelta::Restart);
                 }

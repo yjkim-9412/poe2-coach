@@ -1,3 +1,4 @@
+import { tx } from "../shared/i18n";
 // 내 장비 (design 2026-12-20): the gear a PoB code, a watched XML file or saved evaluations give, each slot's
 // instant verdict from the app, resistances, what to change first, and an AI review item by item.
 
@@ -48,7 +49,7 @@ export function GearTab({ onOpenSettings }: { onOpenSettings: () => void }) {
   useEvent<unknown>("builds-changed", () => load(setState));
 
   if (!state) {
-    return error ? <p className="message error">{error}</p> : <p className="muted">불러오는 중…</p>;
+    return error ? <p className="message error">{error}</p> : <p className="muted">{tx("app.loading")}</p>;
   }
 
   // Each write carries the character this tab shows (`state.id`); refused once another is current, it reads again.
@@ -90,10 +91,10 @@ export function GearTab({ onOpenSettings }: { onOpenSettings: () => void }) {
     <div className="gr">
       <div>
         <p className="kicker">
-          {plan ? `목표 빌드 · ${plan.plan.name} · 기준 패치 ${plan.plan.patch}` : "목표 빌드를 고르면 장비마다 판단해요"}
-          {view?.stageKo && ` · ${view.stageKo} 기준`}
+          {plan ? tx("gear.kickerWithPlan", { name: plan.plan.name, patch: plan.plan.patch }) : tx("gear.kickerNoPlan")}
+          {view?.stageKo && tx("gear.kickerStage", { stage: view.stageKo })}
         </p>
-        <h1 className="page-title">내 장비</h1>
+        <h1 className="page-title">{tx("gear.title")}</h1>
       </div>
 
       <SyncBar
@@ -136,12 +137,12 @@ export function GearTab({ onOpenSettings }: { onOpenSettings: () => void }) {
         </div>
       ) : (
         <div className="panel gr-empty">
-          <p className="head">장비를 아직 가져오지 않았어요</p>
+          <p className="head">{tx("gear.emptyTitle")}</p>
           <p className="line">
-            pob.co.kr(확장 설치 후 카카오 로그인)에서 내 캐릭터를 불러와 '코드 복사'를 누른 뒤 위의 '지금 동기화'를 눌러요. 앱은 그때
-            클립보드를 한 번만 읽어요.
+            {tx("gear.emptyLineCode")}
+
           </p>
-          <p className="line">Path of Building의 .xml 파일을 지켜보게 하려면 설정 › 장비 동기화에서 파일을 골라요.</p>
+          <p className="line">{tx("gear.emptyLineFile")}</p>
         </div>
       )}
     </div>
