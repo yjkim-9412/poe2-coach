@@ -13,7 +13,8 @@ const CHARACTER_FILE: &str = "character.json";
 /// The first character's id; made on every move, named or not.
 const FIRST: &str = "c1";
 /// The old files the move takes into the first character.
-const OLD_FILES: [&str; 2] = ["state.json", "gear.json"];
+/// `character.json` is one when the data folder is used as the old layout after a failed move.
+const OLD_FILES: [&str; 3] = ["state.json", "gear.json", CHARACTER_FILE];
 const OLD_HISTORY: &str = "history";
 
 /// `data_dir/characters/<id>`.
@@ -22,6 +23,7 @@ pub fn char_dir(data_dir: &Path, id: &str) -> PathBuf {
 }
 
 /// `None` when the file is missing or does not read.
+#[cfg(test)]
 pub fn load_roster(data_dir: &Path) -> Option<Roster> {
     serde_json::from_str(&std::fs::read_to_string(data_dir.join(ROSTER_FILE)).ok()?).ok()
 }
@@ -38,69 +40,150 @@ pub fn save_character_file(dir: &Path, file: &CharacterFile) -> io::Result<()> {
     store::save_json(&dir.join(CHARACTER_FILE), file)
 }
 
-/// The roster to start with. Runs the move when `characters.json` is missing, reading the log for the
-/// character's name when settings have none. Once the move has committed, the old `character` and
-/// `selected_build` keys leave `settings.json`.
-pub fn prepare(data_dir: &Path) -> io::Result<Roster> {
+/// Where the records are for this run.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Records {
+    /// `characters/<id>/` folders. `read_only` when `characters.json` could not be read this time: the roster
+    /// is built from the folders and must not be written.
+    Characters { roster: Roster, read_only: bool },
+    /// The move failed before it committed: this run keeps working on the old files in the data folder.
+    OldLayout,
+}
+
+/// The records to start with. Runs the move when it has not happened, reading the log for the character's name
+/// when settings have none. Once the move has committed, the old `character` and `selected_build` keys leave
+/// `settings.json`. Only the move itself can fail; everything else is logged and the run goes on.
+pub fn prepare(data_dir: &Path) -> io::Result<Records> {
     let mut settings = store::load_settings(data_dir);
-    let restored = if data_dir.join(ROSTER_FILE).exists() || !settings.log_path.is_file() {
-        None
-    } else {
+    let restored = if (!data_dir.join(ROSTER_FILE).exists() || marker(data_dir).exists()) && settings.log_path.is_file() {
         restore(&settings.log_path, RESTORE_BYTES).ok()
+    } else {
+        None
     };
-    let roster = migrate(data_dir, &settings, restored.as_ref())?;
-    if settings.character.is_some() || settings.selected_build.is_some() {
+    let (roster, read_only) = start(data_dir, &settings, restored.as_ref(), Ops::REAL)?;
+    if !read_only && (settings.character.is_some() || settings.selected_build.is_some()) {
         settings.character = None;
         settings.selected_build = None;
         if let Err(e) = store::save_settings(data_dir, &settings) {
             eprintln!("설정에서 옛 캐릭터 항목을 지우지 못했어요(다음에 켤 때 다시 해요): {e}");
         }
     }
-    Ok(roster)
+    Ok(Records::Characters { roster, read_only })
 }
 
-fn has_old_files(data_dir: &Path) -> bool {
-    OLD_FILES.iter().any(|n| data_dir.join(n).is_file()) || data_dir.join(OLD_HISTORY).is_dir()
+/// The file operations that can fail in ways a test has to cause.
+#[derive(Clone, Copy)]
+struct Ops {
+    read: fn(&Path) -> io::Result<String>,
+    save: fn(&Path, &Roster) -> io::Result<()>,
+    remove_old: fn(&Path) -> io::Result<()>,
 }
 
-/// Moves the old records into `characters/c1/` (spec 6.8). Copies, writes `characters.json` as the end mark,
-/// and only then deletes the old files; a delete that fails is left for the next start. With `characters.json`
-/// already there it only deletes leftovers. A lost or unreadable `characters.json` is rebuilt from the folders.
+impl Ops {
+    const REAL: Ops = Ops { read: |p| std::fs::read_to_string(p), save: save_roster, remove_old: remove_old_files };
+}
+
+/// The marker of a move in progress. While it exists the move has not committed and the old files are the truth;
+/// without it the character folders are.
+fn marker(data_dir: &Path) -> PathBuf {
+    data_dir.join("characters").join(".moving")
+}
+
+/// See `start`; the roster alone.
+#[cfg(test)]
 pub fn migrate(data_dir: &Path, legacy: &Settings, restored: Option<&Restored>) -> io::Result<Roster> {
-    migrate_with(data_dir, legacy, restored, remove_old_files)
+    start(data_dir, legacy, restored, Ops::REAL).map(|(roster, _)| roster)
 }
 
-fn migrate_with(
-    data_dir: &Path,
-    legacy: &Settings,
-    restored: Option<&Restored>,
-    remove_old: impl Fn(&Path) -> io::Result<()>,
-) -> io::Result<Roster> {
-    let leftovers = |data_dir: &Path| {
-        if let Err(e) = remove_old(data_dir) {
-            eprintln!("옮기고 남은 옛 기록 파일을 지우지 못했어요(다음에 켤 때 다시 지워요): {e}");
-        }
-    };
+/// Decides which side is the truth and returns the roster, and whether it is read-only (spec 6.8).
+/// Only a failing move (before `characters.json` is written) is an error.
+fn start(data_dir: &Path, legacy: &Settings, restored: Option<&Restored>, ops: Ops) -> io::Result<(Roster, bool)> {
     let roster_path = data_dir.join(ROSTER_FILE);
-    if roster_path.exists() {
-        if let Some(roster) = load_roster(data_dir) {
-            leftovers(data_dir);
-            return Ok(roster);
+    let moving = marker(data_dir).exists();
+    match (ops.read)(&roster_path) {
+        Ok(text) => match serde_json::from_str::<Roster>(&text) {
+            Ok(roster) => {
+                if moving {
+                    forget_marker(data_dir);
+                }
+                leftovers(data_dir, &ops);
+                return Ok((settle(data_dir, roster, &ops), false));
+            }
+            Err(e) => {
+                // Never overwritten: kept aside.
+                let aside = free_name(data_dir, "characters.json.broken");
+                match std::fs::rename(&roster_path, &aside) {
+                    Ok(()) => eprintln!("characters.json을 읽지 못해({e}) {}로 옮겨 두었어요.", aside.display()),
+                    Err(e) => {
+                        eprintln!("읽지 못한 characters.json을 옮기지 못했어요: {e}");
+                        return Ok((rebuild_in_memory(data_dir), true));
+                    }
+                }
+            }
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => {
+            eprintln!("characters.json을 지금은 읽지 못해요. 이번에는 폴더 목록으로만 쓰고 저장하지 않아요: {e}");
+            return Ok((rebuild_in_memory(data_dir), true));
         }
-        // Never overwritten: kept aside, and the roster is rebuilt from the character folders.
-        let aside = free_name(data_dir, "characters.json.broken");
-        std::fs::rename(&roster_path, &aside)?;
-        eprintln!("characters.json을 읽지 못해 {}로 옮겨 두었어요.", aside.display());
     }
-    if !has_old_files(data_dir) {
+    if !moving {
         if let Some(roster) = rebuild_from_folders(data_dir) {
-            save_roster(data_dir, &roster)?;
-            return Ok(roster);
+            if let Err(e) = (ops.save)(data_dir, &roster) {
+                eprintln!("캐릭터 목록을 저장하지 못했어요(다음에 켤 때 다시 해요): {e}");
+            }
+            leftovers(data_dir, &ops);
+            return Ok((roster, false));
         }
     }
+    Ok((do_move(data_dir, legacy, restored, &ops)?, false))
+}
+
+fn rebuild_in_memory(data_dir: &Path) -> Roster {
+    rebuild_from_folders(data_dir).unwrap_or_else(|| Roster {
+        current: Some(FIRST.into()),
+        characters: vec![CharacterRecord { id: FIRST.into(), ..CharacterRecord::default() }],
+        ..Roster::default()
+    })
+}
+
+/// A parsed roster whose current character is missing gets its first record (the first not archived) as current.
+fn settle(data_dir: &Path, mut roster: Roster, ops: &Ops) -> Roster {
+    let valid = roster.current.as_deref().is_some_and(|id| roster.characters.iter().any(|c| c.id == id));
+    if valid {
+        return roster;
+    }
+    let first = roster.characters.iter().find(|c| !c.archived).or(roster.characters.first()).map(|c| c.id.clone());
+    if first.is_some() {
+        roster.current = first;
+        if let Err(e) = (ops.save)(data_dir, &roster) {
+            eprintln!("캐릭터 목록을 저장하지 못했어요: {e}");
+        }
+    }
+    roster
+}
+
+fn leftovers(data_dir: &Path, ops: &Ops) {
+    if let Err(e) = (ops.remove_old)(data_dir) {
+        eprintln!("옮기고 남은 옛 기록 파일을 지우지 못했어요(다음에 켤 때 다시 지워요): {e}");
+    }
+}
+
+fn forget_marker(data_dir: &Path) {
+    if let Err(e) = std::fs::remove_file(marker(data_dir)) {
+        if e.kind() != io::ErrorKind::NotFound {
+            eprintln!("옮기는 중 표시를 지우지 못했어요(다음에 켤 때 다시 지워요): {e}");
+        }
+    }
+}
+
+/// Moves the old records into `characters/c1/`. The marker goes first and stays until `characters.json` is
+/// written, so a stop in between is redone from the old files; the old files are deleted last.
+fn do_move(data_dir: &Path, legacy: &Settings, restored: Option<&Restored>, ops: &Ops) -> io::Result<Roster> {
+    std::fs::create_dir_all(data_dir.join("characters"))?;
+    std::fs::write(marker(data_dir), "")?;
     let dir = char_dir(data_dir, FIRST);
-    // A run that stopped before `characters.json` left a partial folder; the old files are the truth.
-    if has_old_files(data_dir) && dir.exists() {
+    if dir.exists() {
         std::fs::remove_dir_all(&dir)?;
     }
     std::fs::create_dir_all(&dir)?;
@@ -114,10 +197,13 @@ fn migrate_with(
     if history.is_dir() {
         copy_dir(&history, &dir.join(OLD_HISTORY))?;
     }
-    save_character_file(&dir, &CharacterFile { selected_build: legacy.selected_build.clone(), ..CharacterFile::default() })?;
+    if !dir.join(CHARACTER_FILE).is_file() {
+        save_character_file(&dir, &CharacterFile { selected_build: legacy.selected_build.clone(), ..CharacterFile::default() })?;
+    }
     let roster = first_roster(legacy, restored);
-    save_roster(data_dir, &roster)?;
-    leftovers(data_dir);
+    (ops.save)(data_dir, &roster)?;
+    forget_marker(data_dir);
+    leftovers(data_dir, ops);
     Ok(roster)
 }
 
@@ -167,17 +253,20 @@ fn first_roster(legacy: &Settings, restored: Option<&Restored>) -> Roster {
     Roster { current: Some(FIRST.into()), characters: vec![record], ..Roster::default() }
 }
 
+/// Deletes every old file it can; the first error is returned.
 fn remove_old_files(data_dir: &Path) -> io::Result<()> {
-    for name in OLD_FILES {
-        match std::fs::remove_file(data_dir.join(name)) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => {}
+    let mut first_error = None;
+    let mut note = |r: io::Result<()>| match r {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => {
+            first_error.get_or_insert(e);
         }
+        _ => {}
+    };
+    for name in OLD_FILES {
+        note(std::fs::remove_file(data_dir.join(name)));
     }
-    match std::fs::remove_dir_all(data_dir.join(OLD_HISTORY)) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
-    }
+    note(std::fs::remove_dir_all(data_dir.join(OLD_HISTORY)));
+    first_error.map_or(Ok(()), Err)
 }
 
 fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
@@ -290,6 +379,7 @@ mod tests {
         std::fs::create_dir_all(c1.join("history")).unwrap();
         std::fs::write(c1.join("state.json"), "stale").unwrap();
         std::fs::write(c1.join("history").join("junk.jsonl"), "x").unwrap();
+        std::fs::write(dir.path().join("characters").join(".moving"), "").unwrap();
         assert!(load_roster(dir.path()).is_none());
         migrate(dir.path(), &legacy(dir.path()), None).unwrap();
         assert_eq!(std::fs::read_to_string(c1.join("state.json")).unwrap(), r#"{"marks":{}}"#);
@@ -317,9 +407,10 @@ mod tests {
     fn prepare_migrates_once() {
         let dir = tempfile::tempdir().unwrap();
         old_layout(dir.path(), "{}");
-        let roster = prepare(dir.path()).unwrap();
+        let Records::Characters { roster, read_only: false } = prepare(dir.path()).unwrap() else { panic!("characters expected") };
         assert_eq!(roster.current.as_deref(), Some("c1"));
-        assert_eq!(prepare(dir.path()).unwrap(), roster);
+        let Records::Characters { roster: again, .. } = prepare(dir.path()).unwrap() else { panic!("characters expected") };
+        assert_eq!(again, roster);
     }
 
 
@@ -331,12 +422,12 @@ mod tests {
     fn a_failed_delete_after_the_commit_point_keeps_the_roster_and_c1() {
         let dir = tempfile::tempdir().unwrap();
         old_layout(dir.path(), r#"{"character":"A"}"#);
-        let roster = migrate_with(dir.path(), &legacy(dir.path()), None, failing_remover).unwrap();
+        let roster = start(dir.path(), &legacy(dir.path()), None, Ops { remove_old: failing_remover, ..Ops::REAL }).map(|r| r.0).unwrap();
         assert_eq!(roster.current.as_deref(), Some("c1"));
         assert!(char_dir(dir.path(), "c1").join("state.json").is_file());
         assert!(dir.path().join("state.json").exists(), "the old file is left for the next start");
         // Next start: roster exists, the delete fails again, still the roster.
-        let again = migrate_with(dir.path(), &legacy(dir.path()), None, failing_remover).unwrap();
+        let again = start(dir.path(), &legacy(dir.path()), None, Ops { remove_old: failing_remover, ..Ops::REAL }).map(|r| r.0).unwrap();
         assert_eq!(again, roster);
         // A start whose delete works clears the leftovers.
         migrate(dir.path(), &legacy(dir.path()), None).unwrap();
@@ -377,11 +468,12 @@ mod tests {
     }
 
     #[test]
-    fn old_files_win_over_an_existing_c1_when_the_roster_is_missing() {
+    fn old_files_win_over_an_existing_c1_when_a_move_was_marked() {
         let dir = tempfile::tempdir().unwrap();
         old_layout(dir.path(), "{}");
         std::fs::create_dir_all(char_dir(dir.path(), "c1")).unwrap();
         std::fs::write(char_dir(dir.path(), "c1").join("state.json"), "stale").unwrap();
+        std::fs::write(dir.path().join("characters").join(".moving"), "").unwrap();
         migrate(dir.path(), &legacy(dir.path()), None).unwrap();
         assert_eq!(std::fs::read_to_string(char_dir(dir.path(), "c1").join("state.json")).unwrap(), r#"{"marks":{}}"#);
     }
@@ -398,6 +490,141 @@ mod tests {
         let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.path().join("settings.json")).unwrap()).unwrap();
         assert!(json.get("character").is_none() && json.get("selected_build").is_none(), "{json}");
         assert_eq!(load_character_file(&char_dir(dir.path(), "c1")).selected_build.as_deref(), Some("b.json"));
+    }
+
+
+    fn folders(dir: &Path, ids: &[&str]) {
+        for id in ids {
+            std::fs::create_dir_all(char_dir(dir, id)).unwrap();
+            std::fs::write(char_dir(dir, id).join("state.json"), format!("new-{id}")).unwrap();
+        }
+    }
+
+    fn text(path: PathBuf) -> String {
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    #[test]
+    fn unreadable_roster_with_leftover_old_files_keeps_c1_and_c2() {
+        let dir = tempfile::tempdir().unwrap();
+        old_layout(dir.path(), "{}");
+        folders(dir.path(), &["c1", "c2"]);
+        std::fs::write(dir.path().join("characters.json"), "{ not json").unwrap();
+        let roster = migrate(dir.path(), &legacy(dir.path()), None).unwrap();
+        assert_eq!(roster.characters.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), vec!["c1", "c2"]);
+        assert_eq!(text(char_dir(dir.path(), "c1").join("state.json")), "new-c1");
+        assert_eq!(text(char_dir(dir.path(), "c2").join("state.json")), "new-c2");
+        assert!(old_files_gone(dir.path()));
+        assert!(dir.path().join("characters.json.broken").is_file());
+        assert_eq!(load_roster(dir.path()), Some(roster));
+    }
+
+    #[test]
+    fn a_move_marker_means_the_old_files_are_the_truth() {
+        let dir = tempfile::tempdir().unwrap();
+        old_layout(dir.path(), "{}");
+        folders(dir.path(), &["c1"]);
+        std::fs::write(dir.path().join("characters").join(".moving"), "").unwrap();
+        migrate(dir.path(), &legacy(dir.path()), None).unwrap();
+        assert_eq!(text(char_dir(dir.path(), "c1").join("state.json")), r#"{"marks":{}}"#);
+        assert!(!dir.path().join("characters").join(".moving").exists());
+        assert!(old_files_gone(dir.path()));
+    }
+
+    #[test]
+    fn a_marker_with_an_unreadable_roster_redoes_the_move() {
+        let dir = tempfile::tempdir().unwrap();
+        old_layout(dir.path(), "{}");
+        folders(dir.path(), &["c1"]);
+        std::fs::write(dir.path().join("characters").join(".moving"), "").unwrap();
+        std::fs::write(dir.path().join("characters.json"), "garbage").unwrap();
+        migrate(dir.path(), &legacy(dir.path()), None).unwrap();
+        assert_eq!(text(char_dir(dir.path(), "c1").join("state.json")), r#"{"marks":{}}"#);
+        assert!(dir.path().join("characters.json.broken").is_file());
+    }
+
+    #[test]
+    fn a_readable_roster_with_a_leftover_marker_just_drops_the_marker() {
+        let dir = tempfile::tempdir().unwrap();
+        old_layout(dir.path(), "{}");
+        let first = migrate(dir.path(), &legacy(dir.path()), None).unwrap();
+        old_layout(dir.path(), "{}");
+        std::fs::write(dir.path().join("characters").join(".moving"), "").unwrap();
+        std::fs::write(char_dir(dir.path(), "c1").join("state.json"), "newer").unwrap();
+        assert_eq!(migrate(dir.path(), &legacy(dir.path()), None).unwrap(), first);
+        assert!(!dir.path().join("characters").join(".moving").exists());
+        assert_eq!(text(char_dir(dir.path(), "c1").join("state.json")), "newer");
+        assert!(old_files_gone(dir.path()));
+    }
+
+    #[test]
+    fn a_lost_roster_with_partial_leftovers_and_no_marker_keeps_c1() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("settings.json"), "{}").unwrap();
+        folders(dir.path(), &["c1"]);
+        std::fs::create_dir_all(dir.path().join("history")).unwrap();
+        std::fs::write(dir.path().join("history").join("items.jsonl"), "old").unwrap();
+        let roster = migrate(dir.path(), &legacy(dir.path()), None).unwrap();
+        assert_eq!(roster.current.as_deref(), Some("c1"));
+        assert_eq!(text(char_dir(dir.path(), "c1").join("state.json")), "new-c1");
+        assert!(!char_dir(dir.path(), "c1").join("history").exists());
+        assert!(old_files_gone(dir.path()));
+    }
+
+    fn locked(_: &Path) -> io::Result<String> {
+        Err(io::Error::new(io::ErrorKind::PermissionDenied, "locked"))
+    }
+
+    #[test]
+    fn a_locked_roster_is_left_alone_and_the_session_is_read_only() {
+        let dir = tempfile::tempdir().unwrap();
+        old_layout(dir.path(), "{}");
+        folders(dir.path(), &["c1", "c2"]);
+        std::fs::write(dir.path().join("characters.json"), "{}").unwrap();
+        let (roster, read_only) = start(dir.path(), &legacy(dir.path()), None, Ops { read: locked, ..Ops::REAL }).unwrap();
+        assert!(read_only);
+        assert_eq!(roster.characters.len(), 2);
+        assert_eq!(text(dir.path().join("characters.json")), "{}");
+        assert!(!dir.path().join("characters.json.broken").exists());
+        assert_eq!(text(char_dir(dir.path(), "c1").join("state.json")), "new-c1");
+        assert!(dir.path().join("state.json").exists(), "nothing is cleaned while read-only");
+    }
+
+    fn failing_save(_: &Path, _: &Roster) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::PermissionDenied, "no"))
+    }
+
+    #[test]
+    fn a_failing_save_of_a_rebuilt_roster_still_returns_it() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("settings.json"), "{}").unwrap();
+        folders(dir.path(), &["c1", "c2"]);
+        let (roster, read_only) = start(dir.path(), &legacy(dir.path()), None, Ops { save: failing_save, ..Ops::REAL }).unwrap();
+        assert!(!read_only);
+        assert_eq!(roster.characters.len(), 2);
+    }
+
+    #[test]
+    fn the_move_copies_an_existing_old_character_json() {
+        let dir = tempfile::tempdir().unwrap();
+        old_layout(dir.path(), r#"{"selected_build":"from-settings.json"}"#);
+        std::fs::write(dir.path().join("character.json"), r#"{"selected_build":"picked.json"}"#).unwrap();
+        migrate(dir.path(), &legacy(dir.path()), None).unwrap();
+        assert_eq!(load_character_file(&char_dir(dir.path(), "c1")).selected_build.as_deref(), Some("picked.json"));
+        assert!(!dir.path().join("character.json").exists());
+    }
+
+    #[test]
+    fn a_roster_without_current_gets_its_first_record() {
+        let dir = tempfile::tempdir().unwrap();
+        old_layout(dir.path(), "{}");
+        let mut roster = Roster::default();
+        roster.characters.push(CharacterRecord { id: "c1".into(), archived: true, ..CharacterRecord::default() });
+        roster.characters.push(CharacterRecord { id: "c2".into(), ..CharacterRecord::default() });
+        save_roster(dir.path(), &roster).unwrap();
+        let got = migrate(dir.path(), &legacy(dir.path()), None).unwrap();
+        assert_eq!(got.current.as_deref(), Some("c2"));
+        assert_eq!(load_roster(dir.path()).unwrap().current.as_deref(), Some("c2"));
     }
 
     #[test]

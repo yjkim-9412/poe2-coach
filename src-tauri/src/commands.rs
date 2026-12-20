@@ -1,7 +1,7 @@
 //! What the app's pages can ask for (Tauri commands) and the state behind it.
 
 use crate::hotkeys::EvalModeNow;
-use crate::characters;
+use crate::characters::{self, Records};
 use crate::store::{self, CharacterFile, ItemEvalMode, Settings, State as Stored};
 use crate::watch::{BuildEntry, Catalog};
 use coach_core::buildfile::{build_planner_dir, to_build_file, write_build};
@@ -37,6 +37,10 @@ pub struct AppState {
     pub builds_dir: Option<PathBuf>,
     pub settings: Mutex<Settings>,
     pub roster: Mutex<Roster>,
+    /// The old files in `data_dir` are the records (the move failed), not a character folder.
+    old_layout: bool,
+    /// `characters.json` could not be read this run: the roster is never written.
+    roster_read_only: bool,
     /// The current character's `character.json`.
     pub character: Mutex<CharacterFile>,
     /// The current character's `state.json`.
@@ -46,19 +50,25 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(data_dir: PathBuf, builds_dir: Option<PathBuf>, roster: Roster) -> Self {
-        let dir = Self::dir_of(&data_dir, &roster);
+    pub fn new(data_dir: PathBuf, builds_dir: Option<PathBuf>, records: Records) -> Self {
+        let (roster, old_layout, roster_read_only) = match records {
+            Records::Characters { roster, read_only } => (roster, false, read_only),
+            Records::OldLayout => (Roster::default(), true, false),
+        };
+        let dir = Self::dir_of(&data_dir, &roster, old_layout);
         let settings = store::load_settings(&data_dir);
-        let character = if roster.current.is_some() {
-            characters::load_character_file(&dir)
-        } else {
+        let character = if old_layout && !dir.join("character.json").is_file() {
             CharacterFile { selected_build: settings.selected_build.clone(), ..CharacterFile::default() }
+        } else {
+            characters::load_character_file(&dir)
         };
         AppState {
             settings: Mutex::new(settings),
             character: Mutex::new(character),
             stored: Mutex::new(store::load_state(&dir)),
             roster: Mutex::new(roster),
+            old_layout,
+            roster_read_only,
             builds: Mutex::new(Catalog::default()),
             tracking: Mutex::new(Tracking::default()),
             data_dir,
@@ -69,15 +79,24 @@ impl AppState {
     /// Where the current character's records are: `state.json`, `gear.json`, `character.json`, `history/`.
     /// After a failed move it is `data_dir` itself.
     pub fn char_dir(&self) -> PathBuf {
-        Self::dir_of(&self.data_dir, &self.roster.lock().unwrap())
+        Self::dir_of(&self.data_dir, &self.roster.lock().unwrap(), self.old_layout)
     }
 
-    fn dir_of(data_dir: &std::path::Path, roster: &Roster) -> PathBuf {
-        // No current character means the move failed: this run keeps working in the old layout, and the next start retries.
-        match roster.current.as_deref() {
-            Some(id) => characters::char_dir(data_dir, id),
-            None => data_dir.to_path_buf(),
+    fn dir_of(data_dir: &std::path::Path, roster: &Roster, old_layout: bool) -> PathBuf {
+        if old_layout {
+            return data_dir.to_path_buf();
         }
+        characters::char_dir(data_dir, roster.current.as_deref().unwrap_or("c1"))
+    }
+
+    /// Saves the roster; does nothing while it is read-only or the records are the old layout.
+    #[allow(dead_code)] // The switching task uses it.
+    pub fn save_roster(&self) -> Result<(), String> {
+        if self.roster_read_only || self.old_layout {
+            return Ok(());
+        }
+        let roster = self.roster.lock().unwrap().clone();
+        characters::save_roster(&self.data_dir, &roster).map_err(|e| format!("캐릭터 목록을 저장하지 못했어요: {e}"))
     }
 
     /// The selected build's file name and plan, when it is in the folder and has no errors.
@@ -381,5 +400,29 @@ mod tests {
         assert!(same_key(" F3", "f3"));
         assert!(!same_key("F2", "F3"));
         assert!(!same_key("Ctrl+F2", "F2"));
+    }
+
+    use crate::characters::Records;
+
+    #[test]
+    fn the_old_layout_session_works_in_data_dir_and_reads_its_character_json() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("settings.json"), r#"{"selected_build":"from-settings.json"}"#).unwrap();
+        let state = AppState::new(dir.path().to_path_buf(), None, Records::OldLayout);
+        assert_eq!(state.char_dir(), dir.path());
+        assert_eq!(state.character.lock().unwrap().selected_build.as_deref(), Some("from-settings.json"));
+        std::fs::write(dir.path().join("character.json"), r#"{"selected_build":"picked.json"}"#).unwrap();
+        let again = AppState::new(dir.path().to_path_buf(), None, Records::OldLayout);
+        assert_eq!(again.character.lock().unwrap().selected_build.as_deref(), Some("picked.json"));
+    }
+
+    #[test]
+    fn a_read_only_roster_is_not_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let roster = Roster { current: Some("c1".into()), ..Roster::default() };
+        let state = AppState::new(dir.path().to_path_buf(), None, Records::Characters { roster, read_only: true });
+        assert_eq!(state.char_dir(), characters::char_dir(dir.path(), "c1"));
+        state.save_roster().unwrap();
+        assert!(!dir.path().join("characters.json").exists());
     }
 }
