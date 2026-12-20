@@ -1,5 +1,6 @@
 pub mod agents;
 pub mod buildfile;
+pub mod classes;
 pub mod gamedata;
 pub mod gear;
 pub mod gear_sync;
@@ -16,6 +17,7 @@ pub mod prompts;
 pub mod reading;
 pub mod roster;
 pub mod pob;
+pub mod pob_pick;
 pub mod roadmap;
 pub mod text;
 
