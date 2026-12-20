@@ -469,6 +469,9 @@ mod tests {
         let signed_out = |at| AccountStatus { sign_in: SignIn::No, plan: None, windows: vec![], checked_at: at };
         accounts.finish(Provider::Claude, signed_out(0));
         accounts.finish(Provider::Codex, signed_out(1_000));
+        // A signed-in AI to ask, so the answer does not depend on which programs this PC has: with none usable,
+        // every AI is asked and none is left out.
+        accounts.finish(Provider::Agy, AccountStatus { sign_in: SignIn::Yes, ..signed_out(1_000) });
         let now = 1_000 + STALE_AFTER / 2;
         let (_, left_out) = crate::ai::order(None, |p| accounts.unavailable(p, now));
         assert_eq!(accounts.recheck(&left_out, now), vec![Provider::Claude], "a fresh record is left alone");
