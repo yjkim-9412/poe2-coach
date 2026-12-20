@@ -80,10 +80,10 @@ fn context(state: &AppState) -> (Option<std::sync::Arc<coach_core::plan::Resolve
         let t = state.tracking.lock().unwrap();
         (t.progress.level, t.progress.area_id.clone())
     };
-    let events = store::list_events(&state.data_dir, &store::today());
+    let events = store::list_events(&state.char_dir(), &store::today());
     let mut recent_events: Vec<String> = events.iter().rev().filter_map(event_line).take(RECENT_EVENTS).collect();
     recent_events.reverse();
-    let recent_evals = store::list_item_evals(&state.data_dir, RECENT_EVALS).iter().filter_map(eval_line).collect();
+    let recent_evals = store::list_item_evals(&state.char_dir(), RECENT_EVALS).iter().filter_map(eval_line).collect();
     let stage = plan.as_ref().and_then(|p| nearest_stage(p, level));
     (plan, ChatContext { stage, level, area_id, recent_events, recent_evals })
 }

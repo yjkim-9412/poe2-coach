@@ -243,7 +243,7 @@ fn evaluate(app: &AppHandle, generation: u64, detailed: bool) {
         return show(app, Card::ItemResult(Box::new(card)), generation);
     };
     let key = request_key(&request);
-    if let Some(verdict) = saved_verdict(&state.data_dir, &key) {
+    if let Some(verdict) = saved_verdict(&state.char_dir(), &key) {
         card.ai = AiPart::Answered { verdict, reused: true };
         return show(app, Card::ItemResult(Box::new(card)), generation);
     }
@@ -275,7 +275,7 @@ fn record(app: &AppHandle, build: Option<&str>, card: &ItemCard, model: &str, ke
     let record = serde_json::json!({
         "build": build, "stage": card.stage_title, "item": card.item, "openSlots": card.open_slots, "app": card.app, "mods": card.mods, "verdict": verdict, "model": model, "key": key,
     });
-    if let Err(e) = store::append_item_eval(&app.state::<AppState>().data_dir, &record) {
+    if let Err(e) = store::append_item_eval(&app.state::<AppState>().char_dir(), &record) {
         eprintln!("평가 기록을 저장하지 못했어요: {e}");
     }
     let _ = app.emit("items-changed", ());

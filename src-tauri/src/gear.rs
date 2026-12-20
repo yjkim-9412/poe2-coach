@@ -160,7 +160,7 @@ fn payload(app: &AppHandle) -> GearPayload {
     let store = app.state::<Gear>().store.lock().unwrap().clone();
     let view = gear_view(&store, plan.as_deref());
     let reviews = match (&plan, &view) {
-        (Some(plan), Some(_)) => reviews(&state.data_dir, &store, plan),
+        (Some(plan), Some(_)) => reviews(&state.char_dir(), &store, plan),
         _ => BTreeMap::new(),
     };
     let nudger = app.state::<Gear>().nudger.lock().unwrap().clone();
@@ -175,7 +175,7 @@ fn payload(app: &AppHandle) -> GearPayload {
 }
 
 fn save(app: &AppHandle, store: &GearStore) {
-    if let Err(e) = store.save(&app.state::<AppState>().data_dir) {
+    if let Err(e) = store.save(&app.state::<AppState>().char_dir()) {
         eprintln!("장비 목록을 저장하지 못했어요: {e}");
     }
 }
@@ -269,7 +269,7 @@ async fn review_slot(app: &AppHandle, slot: GearSlot, again: bool) -> Result<Rev
     let ask = review_request(&store, &plan, slot).ok_or("이 부위에는 리뷰할 장비가 없거나, 지금 레벨의 빌드 단계가 없어요.")?;
     let key = cache_key(&ask);
     if !again {
-        if let Some(answer) = store::find_item_eval(&state.data_dir, &key).as_ref().and_then(Answer::of) {
+        if let Some(answer) = store::find_item_eval(&state.char_dir(), &key).as_ref().and_then(Answer::of) {
             return Ok(Review::Saved(answer));
         }
     }
@@ -287,7 +287,7 @@ async fn review_slot(app: &AppHandle, slot: GearSlot, again: bool) -> Result<Rev
         "app": app_eval, "mods": mods, "verdict": verdict, "model": by.label(), "key": key,
         "itemKey": item_key, "source": "gear", "slot": slot,
     });
-    if let Err(e) = store::append_item_eval(&state.data_dir, &record) {
+    if let Err(e) = store::append_item_eval(&state.char_dir(), &record) {
         eprintln!("평가 기록을 저장하지 못했어요: {e}");
     }
     let _ = app.emit("items-changed", ());
@@ -323,7 +323,7 @@ pub fn gear_save_settings(app: AppHandle, settings: GearSettings) -> Result<Gear
         let gear = app.state::<Gear>();
         let mut store = gear.store.lock().unwrap();
         store.settings = settings;
-        store.save(&app.state::<AppState>().data_dir).map_err(|e| format!("설정을 저장하지 못했어요: {e}"))?;
+        store.save(&app.state::<AppState>().char_dir()).map_err(|e| format!("설정을 저장하지 못했어요: {e}"))?;
     }
     Ok(emit_changed(&app))
 }
@@ -344,7 +344,7 @@ pub async fn gear_pick_file(app: AppHandle) -> Result<Option<String>, String> {
 #[tauri::command]
 pub fn gear_save_evaluated(app: AppHandle, at: String) -> Result<String, String> {
     let state = app.state::<AppState>();
-    let record = store::list_item_evals(&state.data_dir, SAVED_SCAN)
+    let record = store::list_item_evals(&state.char_dir(), SAVED_SCAN)
         .into_iter()
         .find(|r| r["at"].as_str() == Some(at.as_str()))
         .ok_or("저장할 평가를 찾지 못했어요.")?;

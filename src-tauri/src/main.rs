@@ -3,6 +3,7 @@
 mod account_check;
 mod accounts;
 mod ai;
+mod characters;
 mod chat;
 mod commands;
 mod gamewin;
@@ -128,9 +129,15 @@ fn main() {
                     eprintln!("에이전트 안내 파일을 생성하지 못했어요({}): {e}", dir.display());
                 }
             }
-            let state = AppState::new(app.path().app_data_dir()?, agent_dir.map(|d| d.join("builds")));
+            let data_dir = app.path().app_data_dir()?;
+            // The old single-character records move into the first character before anything reads them (spec 6.8).
+            let roster = characters::prepare(&data_dir).unwrap_or_else(|e| {
+                eprintln!("기록을 캐릭터 폴더로 옮기지 못했어요. 다음에 켤 때 다시 해 볼게요: {e}");
+                coach_core::roster::Roster::default()
+            });
+            let state = AppState::new(data_dir, agent_dir.map(|d| d.join("builds")), roster);
             let settings = state.settings.lock().unwrap().clone();
-            app.manage(gear::Gear::load(&state.data_dir));
+            app.manage(gear::Gear::load(&state.char_dir()));
             app.manage(state);
             app.manage(OverlayState {
                 user_hidden: AtomicBool::new(false),

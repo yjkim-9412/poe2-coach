@@ -1,13 +1,15 @@
 //! What the app's pages can ask for (Tauri commands) and the state behind it.
 
 use crate::hotkeys::EvalModeNow;
-use crate::store::{self, ItemEvalMode, Settings, State as Stored};
+use crate::characters;
+use crate::store::{self, CharacterFile, ItemEvalMode, Settings, State as Stored};
 use crate::watch::{BuildEntry, Catalog};
 use coach_core::buildfile::{build_planner_dir, to_build_file, write_build};
 use coach_core::log::Restored;
 use coach_core::plan::ResolvedPlan;
 use coach_core::gamedata::GameData;
 use coach_core::progress::{current_stage, ActKey, Marks, Progress};
+use coach_core::roster::Roster;
 use coach_core::roadmap::{character_tree, roadmap, Roadmap};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -29,20 +31,28 @@ pub struct Tracking {
 
 /// Each lock is held briefly and never while taking another.
 pub struct AppState {
+    /// Shared by all characters: settings, AI accounts. The character's own records are in `char_dir()`.
     pub data_dir: PathBuf,
     /// The agent folder's `builds`; `None` without a user folder.
     pub builds_dir: Option<PathBuf>,
     pub settings: Mutex<Settings>,
+    pub roster: Mutex<Roster>,
+    /// The current character's `character.json`.
+    pub character: Mutex<CharacterFile>,
+    /// The current character's `state.json`.
     pub stored: Mutex<Stored>,
     pub builds: Mutex<Catalog>,
     pub tracking: Mutex<Tracking>,
 }
 
 impl AppState {
-    pub fn new(data_dir: PathBuf, builds_dir: Option<PathBuf>) -> Self {
+    pub fn new(data_dir: PathBuf, builds_dir: Option<PathBuf>, roster: Roster) -> Self {
+        let dir = Self::dir_of(&data_dir, &roster);
         AppState {
             settings: Mutex::new(store::load_settings(&data_dir)),
-            stored: Mutex::new(store::load_state(&data_dir)),
+            character: Mutex::new(characters::load_character_file(&dir)),
+            stored: Mutex::new(store::load_state(&dir)),
+            roster: Mutex::new(roster),
             builds: Mutex::new(Catalog::default()),
             tracking: Mutex::new(Tracking::default()),
             data_dir,
@@ -50,15 +60,25 @@ impl AppState {
         }
     }
 
+    /// Where the current character's records are: `state.json`, `gear.json`, `character.json`, `history/`.
+    /// A start with no readable roster uses a folder of its own, so the move is redone from the old files next time.
+    pub fn char_dir(&self) -> PathBuf {
+        Self::dir_of(&self.data_dir, &self.roster.lock().unwrap())
+    }
+
+    fn dir_of(data_dir: &std::path::Path, roster: &Roster) -> PathBuf {
+        characters::char_dir(data_dir, roster.current.as_deref().unwrap_or("_pending"))
+    }
+
     /// The selected build's file name and plan, when it is in the folder and has no errors.
     pub fn selected_plan(&self) -> Option<(String, Arc<ResolvedPlan>)> {
-        let file = self.settings.lock().unwrap().selected_build.clone()?;
+        let file = self.character.lock().unwrap().selected_build.clone()?;
         let plan = self.builds.lock().unwrap().resolved(&file)?;
         Some((file, plan))
     }
 
     pub fn selected_marks(&self) -> Marks {
-        let Some(file) = self.settings.lock().unwrap().selected_build.clone() else { return Marks::default() };
+        let Some(file) = self.character.lock().unwrap().selected_build.clone() else { return Marks::default() };
         self.stored.lock().unwrap().marks.get(&file).cloned().unwrap_or_default()
     }
 
@@ -113,7 +133,12 @@ pub fn list_builds(state: State<'_, AppState>) -> Vec<BuildEntry> {
 
 #[tauri::command]
 pub fn select_build(app: AppHandle, state: State<'_, AppState>, file: String) -> Result<(), String> {
-    state.update_settings(|s| s.selected_build = Some(file))?;
+    {
+        let mut next = state.character.lock().unwrap().clone();
+        next.selected_build = Some(file);
+        characters::save_character_file(&state.char_dir(), &next).map_err(|e| format!("고른 빌드를 저장하지 못했어요: {e}"))?;
+        *state.character.lock().unwrap() = next;
+    }
     emit_progress(&app);
     Ok(())
 }
@@ -162,10 +187,10 @@ pub fn set_level(app: AppHandle, state: State<'_, AppState>, level: u8) -> Resul
 }
 
 fn mark(state: &AppState, edit: impl FnOnce(&mut Marks)) -> Result<(), String> {
-    let file = state.settings.lock().unwrap().selected_build.clone().ok_or("빌드를 먼저 골라 주세요.")?;
+    let file = state.character.lock().unwrap().selected_build.clone().ok_or("빌드를 먼저 골라 주세요.")?;
     let mut stored = state.stored.lock().unwrap();
     edit(stored.marks.entry(file).or_default());
-    store::save_state(&state.data_dir, &stored).map_err(|e| format!("완료 표시를 저장하지 못했어요: {e}"))
+    store::save_state(&state.char_dir(), &stored).map_err(|e| format!("완료 표시를 저장하지 못했어요: {e}"))
 }
 
 fn set_done(set: &mut std::collections::HashSet<String>, id: String, done: bool) {
@@ -288,13 +313,13 @@ pub fn eval_mode_now(state: State<'_, AppState>, mode: Option<ItemEvalMode>, eva
 /// Past item evaluations, newest first.
 #[tauri::command]
 pub fn list_item_evals(state: State<'_, AppState>) -> Vec<serde_json::Value> {
-    store::list_item_evals(&state.data_dir, crate::hotkeys::ITEMS_SHOWN)
+    store::list_item_evals(&state.char_dir(), crate::hotkeys::ITEMS_SHOWN)
 }
 
 /// One day's events (`YYYY-MM-DD`), oldest first.
 #[tauri::command]
 pub fn list_events(state: State<'_, AppState>, day: String) -> Vec<serde_json::Value> {
-    store::list_events(&state.data_dir, &day)
+    store::list_events(&state.char_dir(), &day)
 }
 
 #[cfg(test)]

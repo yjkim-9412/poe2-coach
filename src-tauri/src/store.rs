@@ -78,9 +78,12 @@ pub struct Settings {
     /// The level the `Level` mode turns detailed at.
     pub eval_level: u8,
     pub card_mode: CardMode,
-    /// The character to follow. `None` follows the log's latest character.
+    /// Read from an old settings file for the move into the first character's folder (spec 6.8), never written.
+    /// The roster's current character is the one followed now.
+    #[serde(skip_serializing)]
     pub character: Option<String>,
-    /// File name in the agent folder's `builds`.
+    /// Read from an old settings file for the same move; the choice now lives in the character's `character.json`.
+    #[serde(skip_serializing)]
     pub selected_build: Option<String>,
     /// Set from the chat tab only.
     pub chat_ai: ChatAi,
@@ -111,16 +114,64 @@ pub struct State {
     pub marks: HashMap<String, Marks>,
 }
 
+/// How many deaths a character keeps.
+#[allow(dead_code)] // Used when deaths are recorded per character (later task).
+pub const DEATH_MARKS_KEPT: usize = 200;
+
+/// One death, to count the deaths of the current stage (the level range of the selected build's stage).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeathMark {
+    pub level: u8,
+    /// Unix seconds.
+    pub at: i64,
+}
+
+/// The Path of Building file a character is linked to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PobLink {
+    pub path: String,
+    pub confirmed: bool,
+    pub chosen_by_user: bool,
+}
+
+/// What belongs to one character beyond `state.json` and `gear.json` (spec 6.2): `character.json`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CharacterFile {
+    /// File name in the agent folder's `builds`.
+    pub selected_build: Option<String>,
+    /// The latest `DEATH_MARKS_KEPT` deaths, oldest first.
+    pub deaths: Vec<DeathMark>,
+    pub pob: Option<PobLink>,
+}
+
+#[allow(dead_code)] // Used when deaths are recorded per character (later task).
+impl CharacterFile {
+    /// Keeps only the latest `DEATH_MARKS_KEPT` deaths.
+    pub fn add_death(&mut self, mark: DeathMark) {
+        self.deaths.push(mark);
+        if self.deaths.len() > DEATH_MARKS_KEPT {
+            let extra = self.deaths.len() - DEATH_MARKS_KEPT;
+            self.deaths.drain(..extra);
+        }
+    }
+
+    /// Deaths at levels `from..=to`.
+    pub fn deaths_in(&self, from: u8, to: u8) -> usize {
+        self.deaths.iter().filter(|d| (from..=to).contains(&d.level)).count()
+    }
+}
+
 const SETTINGS_FILE: &str = "settings.json";
 const STATE_FILE: &str = "state.json";
 
 /// A missing or unreadable file gives the defaults.
-fn load_json<T: DeserializeOwned + Default>(path: &Path) -> T {
+pub(crate) fn load_json<T: DeserializeOwned + Default>(path: &Path) -> T {
     std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
 /// Writes a temporary file and renames it, so a crash never leaves half a file.
-fn save_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
+pub(crate) fn save_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -238,9 +289,34 @@ mod tests {
     #[test]
     fn settings_round_trip() {
         let dir = tempfile::tempdir().unwrap();
-        let s = Settings { selected_build: Some("chayula.json".into()), card_mode: CardMode::Toast, ..Settings::default() };
+        let s = Settings { eval_level: 70, card_mode: CardMode::Toast, ..Settings::default() };
         save_settings(dir.path(), &s).unwrap();
         assert_eq!(load_settings(dir.path()), s);
+    }
+
+    #[test]
+    fn settings_no_longer_write_character_or_build() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Settings { character: Some("A".into()), selected_build: Some("b.json".into()), ..Settings::default() };
+        save_settings(dir.path(), &s).unwrap();
+        let text = std::fs::read_to_string(dir.path().join("settings.json")).unwrap();
+        assert!(!text.contains("character") && !text.contains("selected_build"), "{text}");
+        // An old file still loads them, for the move into the first character.
+        std::fs::write(dir.path().join("settings.json"), r#"{"character":"A","selected_build":"b.json"}"#).unwrap();
+        let old = load_settings(dir.path());
+        assert_eq!(old.character.as_deref(), Some("A"));
+        assert_eq!(old.selected_build.as_deref(), Some("b.json"));
+    }
+
+    #[test]
+    fn deaths_keep_the_latest_200_and_count_by_level_range() {
+        let mut file = CharacterFile::default();
+        for i in 0..250 {
+            file.add_death(DeathMark { level: (i % 100) as u8 + 1, at: i });
+        }
+        assert_eq!(file.deaths.len(), DEATH_MARKS_KEPT);
+        assert_eq!(file.deaths[0].at, 50);
+        assert_eq!(file.deaths_in(1, 1), file.deaths.iter().filter(|d| d.level == 1).count());
     }
 
     #[test]

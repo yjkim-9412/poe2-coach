@@ -200,7 +200,10 @@ pub fn run_log(app: AppHandle) {
         let restored = restore(&path, RESTORE_BYTES).unwrap_or_default();
         let tail = LogTail::open_at_end(&path);
         {
-            let character = state.settings.lock().unwrap().character.clone();
+            let character = {
+                let roster = state.roster.lock().unwrap();
+                roster.current.as_deref().and_then(|id| roster.characters.iter().find(|c| c.id == id)).and_then(|c| c.name.clone())
+            };
             let mut t = state.tracking.lock().unwrap();
             t.log_path = Some(path.clone());
             t.progress = Progress::from_restored(&restored, character.as_deref());
@@ -265,7 +268,7 @@ pub fn toast(app: &AppHandle, card: &Card) {
 fn deliver(app: &AppHandle, card: &Card) {
     show_card(app, card);
     let state = app.state::<AppState>();
-    match store::append_event(&state.data_dir, &serde_json::json!({ "kind": "card", "card": card })) {
+    match store::append_event(&state.char_dir(), &serde_json::json!({ "kind": "card", "card": card })) {
         Ok(()) => {
             let _ = app.emit("history-changed", ());
         }
