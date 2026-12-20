@@ -127,7 +127,8 @@ pub struct DeathMark {
 
 /// The Path of Building file a character is linked to (spec 6.6). Found files are linked unconfirmed and never read
 /// into the gear or tree before the player confirms them ([맞아요]); a file the player chose is confirmed at once.
-/// `path` is kept as the PoB folder scan names it, so a file linked to one character is not offered to another.
+/// `path` is compared as Windows names files (`pob_pick::same_file`), so a file linked to one character is not offered
+/// to another by another name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PobLink {
     pub path: String,
@@ -155,7 +156,7 @@ impl PobLink {
 
     /// A file the player chose: confirmed, and never replaced by what is found.
     pub fn chosen(path: String) -> PobLink {
-        PobLink { path, confirmed: true, chosen_by_user: true, imported: None, proposed: None, tree_error: None }
+        PobLink { confirmed: true, chosen_by_user: true, ..PobLink::found(path) }
     }
 }
 

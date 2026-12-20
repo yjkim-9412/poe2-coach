@@ -1,6 +1,6 @@
 use coach_core::log::LogEvent;
 use coach_core::roster::{decide, CharacterRecord, Decision, Roster};
-use coach_core::text::josa_ro;
+use coach_core::text::{josa_ro, squash};
 
 fn record(id: &str, name: Option<&str>, archived: bool) -> CharacterRecord {
     CharacterRecord { id: id.into(), name: name.map(Into::into), archived, ..Default::default() }
@@ -261,4 +261,48 @@ fn josa_ro_follows_the_last_syllable() {
     assert_eq!(josa_ro("칼"), "로");
     assert_eq!(josa_ro("검"), "으로");
     assert_eq!(josa_ro("Abc"), "(으)로");
+}
+
+/// Read again, a roster from before the high-water mark keeps its highest id given: once that character is deleted,
+/// its id is never given again.
+#[test]
+fn settling_and_removing_keep_the_highest_listed_number() {
+    let mut r: Roster = serde_json::from_str(r#"{"current":"c1","characters":[{"id":"c1","name":"A"},{"id":"c7","name":"B","archived":true}]}"#).unwrap();
+    r.settle_last_number();
+    assert_eq!(r.last_number, 7);
+    let mut unsettled = r.clone();
+    unsettled.last_number = 0;
+    unsettled.remove("c7").unwrap();
+    assert_eq!(unsettled.last_number, 7, "removing keeps the removed id's number");
+    assert_eq!(unsettled.register("C", None, 1, Some("c1"), free), "c8");
+}
+
+#[test]
+fn note_seen_says_whether_the_list_shows_something_new() {
+    let mut r = Roster::default();
+    assert!(r.note_seen("A", Some("Monk"), Some(5), 1), "a new name");
+    assert!(!r.note_seen("A", None, None, 2), "the same name again, last already");
+    assert!(!r.note_seen("A", Some("Monk"), Some(5), 3));
+    assert!(r.note_seen("A", None, Some(6), 4), "a new level");
+    assert!(r.note_seen("B", None, None, 5));
+    assert!(r.note_seen("A", None, None, 6), "moved to the end");
+    r.register("C", None, 1, None, free);
+    assert!(!r.note_seen("C", None, Some(2), 7), "registered");
+}
+
+#[test]
+fn by_id_finds_a_record() {
+    let mut r = roster();
+    assert_eq!(r.by_id("c2").map(|c| c.id.as_str()), Some("c2"));
+    assert!(r.by_id("c9").is_none());
+    r.by_id_mut("c2").unwrap().level = 77;
+    assert_eq!(r.by_id("c2").unwrap().level, 77);
+    assert_eq!(r.remove("c9"), Err(coach_core::roster::UNKNOWN));
+}
+
+#[test]
+fn squash_drops_blanks_and_case() {
+    assert_eq!(squash(" Acolyte of  Chayula "), "acolyteofchayula");
+    assert_eq!(squash("양손 검"), "양손검");
+    assert_eq!(squash(""), "");
 }

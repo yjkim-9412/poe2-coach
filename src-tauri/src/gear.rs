@@ -9,6 +9,7 @@ use crate::ai;
 use crate::commands::{AppState, SWITCHING};
 use crate::gamewin;
 use crate::store::{self, CardMode};
+use crate::switch::now;
 use coach_core::gear::{read_gear, GearError, GearItem, GearSettings, GearSlot, GearStore, SyncOutcome, SyncResult, SyncSource, AfterSync};
 use coach_core::gear_sync::{LastSync, Nudge, Nudger};
 use coach_core::gear_view::{gear_view, place, review_request, GearAsk, GearView, Verdict};
@@ -19,7 +20,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::DialogExt;
@@ -44,6 +45,11 @@ impl Gear {
     /// Character `id`'s reminder state.
     fn nudger(&self, id: &str) -> Nudger {
         self.nudgers.lock().unwrap().get(id).cloned().unwrap_or_default()
+    }
+
+    /// What `change` does to character `id`'s reminder state, under its lock.
+    fn with_nudger<R>(&self, id: &str, change: impl FnOnce(&mut Nudger) -> R) -> R {
+        change(self.nudgers.lock().unwrap().entry(id.to_string()).or_default())
     }
 
     /// Drops character `id`'s reminder state (a deleted character).
@@ -115,10 +121,6 @@ enum GearToast {
     Nudge { nudge: Nudge },
 }
 
-pub(crate) fn now() -> i64 {
-    chrono::Utc::now().timestamp()
-}
-
 fn last_sync(store: &GearStore) -> Option<LastSync> {
     store.current.as_ref().map(|c| LastSync { at: c.synced_at, level: c.level })
 }
@@ -175,11 +177,12 @@ fn reviews(dirs: &[PathBuf], store: &GearStore, plan: &coach_core::plan::Resolve
 
 fn payload(app: &AppHandle) -> GearPayload {
     let state = app.state::<AppState>();
-    let (id, file, store) = {
+    let (origin, file, store) = {
         let slot = state.slot.lock().unwrap();
-        (slot.id.clone(), slot.character.clone(), slot.gear.clone())
+        (slot.origin(), slot.character.clone(), slot.gear.clone())
     };
-    let plan = file.selected_build.clone().and_then(|b| state.plan_of(b)).map(|(_, p)| p);
+    let plan = origin.plan(&state).map(|(_, p)| p);
+    let id = origin.id;
     let pob = characters::pob_line(&file, &store.settings);
     let view = gear_view(&store, plan.as_deref());
     let reviews = match (&plan, &view) {
@@ -306,13 +309,9 @@ pub(crate) fn sync_store(state: &AppState, gear: &Gear, id: &str, source: SyncSo
     });
     let Ok((outcome, after)) = synced else { return (None, AfterSync::default()) };
     if outcome.is_some() {
-        gear.nudgers.lock().unwrap().entry(id.to_string()).or_default().synced();
+        gear.with_nudger(id, Nudger::synced);
     }
     (outcome, after)
-}
-
-fn read_file(path: Option<&str>) -> Result<String, GearError> {
-    read_pob_file(Path::new(path.ok_or(GearError::NoFile)?))
 }
 
 /// A PoB file's text; a file that is gone says so ("파일을 못 찾았어요").
@@ -333,11 +332,7 @@ async fn review_slot(app: &AppHandle, slot: GearSlot, again: bool, for_id: Optio
         let slot = state.slot.lock().unwrap();
         (slot.origin(), slot.gear.clone())
     };
-    let (build, plan) = origin
-        .build
-        .clone()
-        .and_then(|b| state.plan_of(b))
-        .ok_or("빌드를 먼저 골라 주세요. 코치 창의 빌드 가이드에서 고를 수 있어요.")?;
+    let (build, plan) = origin.plan(&state).ok_or("빌드를 먼저 골라 주세요. 코치 창의 빌드 가이드에서 고를 수 있어요.")?;
     if for_id.is_some_and(|id| id != origin.id) {
         return Err(SWITCHING.into());
     }
@@ -382,7 +377,10 @@ pub fn gear_sync_now(app: AppHandle) -> GearPayload {
     match settings.method {
         SyncSource::File => match characters::import_pob(&app.state::<AppState>(), &app.state::<Gear>(), &id, true, now()) {
             Some(imported) => announce_import(&app, &id, imported),
-            None => sync(&app, &id, SyncSource::File, read_file(settings.watch_path.as_deref())),
+            None => {
+                let text = settings.watch_path.as_deref().ok_or(GearError::NoFile).and_then(|p| read_pob_file(Path::new(p)));
+                sync(&app, &id, SyncSource::File, text)
+            }
         },
         SyncSource::Code | SyncSource::Item => {
             let text = app.clipboard().read_text().unwrap_or_default();
@@ -407,13 +405,7 @@ pub fn gear_save_settings(app: AppHandle, id: String, settings: GearSettings) ->
 /// Saves character `id`'s sync settings, from a form read for that character: refused when another character is
 /// current by then, so a form left open across a switch never writes one character's file into another's.
 pub(crate) fn save_settings(state: &AppState, id: &str, settings: GearSettings) -> Result<(), String> {
-    let before = state.change_gear_of(id, |dir, store| {
-        let mut next = store.clone();
-        let before = std::mem::replace(&mut next.settings, settings.clone());
-        next.save(dir).map_err(|e| format!("설정을 저장하지 못했어요: {e}"))?;
-        *store = next;
-        Ok(before)
-    })?;
+    let before = state.change_gear_settings(id, |s| std::mem::replace(s, settings.clone()))?;
     if let Err(e) = characters::note_gear_choice(state, id, &before, &settings) {
         eprintln!("고른 동기화 방법을 캐릭터 기록에 적지 못했어요: {e}");
     }
@@ -449,7 +441,7 @@ pub(crate) fn save_evaluated(state: &AppState, at: &str, now: i64) -> Result<Gea
         .find(|r| r["at"].as_str() == Some(at))
         .ok_or("저장할 평가를 찾지 못했어요.")?;
     let item = GearItem::from_evaluated(&record["item"]).ok_or("이 아이템은 장비로 저장할 수 없어요.")?;
-    let plan = origin.build.and_then(|b| state.plan_of(b)).map(|(_, p)| p);
+    let plan = origin.plan(state).map(|(_, p)| p);
     // The item and the plan are that character's: they go into its gear only.
     state.change_gear_of(&origin.id, |dir, store| {
         let slot = place(store, plan.as_deref(), &item).ok_or("어느 부위에 끼는 아이템인지 알 수 없어요.")?;
@@ -466,7 +458,7 @@ pub(crate) fn save_evaluated(state: &AppState, at: &str, now: i64) -> Result<Gea
 pub(crate) fn nudge_for(state: &AppState, gear: &Gear, id: &str, event: &LogEvent, level: u8, now: i64, game_running: &dyn Fn() -> bool) -> Option<Nudge> {
     let held = state.gear_of(id, |store| (store.settings.clone(), last_sync(store)));
     if level > 0 {
-        gear.nudgers.lock().unwrap().entry(id.to_string()).or_default().set_level(level);
+        gear.with_nudger(id, |n| n.set_level(level));
     }
     let (settings, last) = held?;
     // No reminder before a first sync or with both turned off: no need to look for the game window.
@@ -474,7 +466,7 @@ pub(crate) fn nudge_for(state: &AppState, gear: &Gear, id: &str, event: &LogEven
         return None;
     }
     let running = game_running();
-    gear.nudgers.lock().unwrap().entry(id.to_string()).or_default().on_event(event, now, running, &settings, last)
+    gear.with_nudger(id, |n| n.on_event(event, now, running, &settings, last))
 }
 
 /// Shows a reminder over the game and on the sync bar.
@@ -486,15 +478,6 @@ pub(crate) fn show_nudge(app: &AppHandle, nudge: Nudge) {
 /// Whether the game is running, for the reminders.
 pub(crate) fn game_running() -> bool {
     gamewin::find_game_window().is_some()
-}
-
-/// A file's modified time, Unix milliseconds; `None` when it is gone.
-pub(crate) fn modified_ms(path: &Path) -> Option<i64> {
-    let time = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
-    Some(match time.duration_since(SystemTime::UNIX_EPOCH) {
-        Ok(d) => d.as_millis() as i64,
-        Err(e) => -(e.duration().as_millis() as i64),
-    })
 }
 
 /// ② The current character's confirmed PoB file: read into the gear and tree whenever its time differs from the last

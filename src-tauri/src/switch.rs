@@ -2,14 +2,14 @@
 //! keeping each character's level and last play in `characters.json`. Character names stay on this computer: the
 //! events carry ids only, and nothing here makes a card (cards go into the history and the chat's context).
 
-use crate::characters;
-use crate::commands::{emit_progress, AppState, Slot, FIRST_ID};
+use crate::characters::{self, FIRST};
+use crate::commands::{emit_progress, from_record, AppState, Slot, SWITCHING};
 use crate::gear::{self, Gear};
 use crate::store::DeathMark;
 use coach_core::gear_sync::Nudge;
 use coach_core::log::{LogEvent, Restored};
 use coach_core::progress::{ActKey, Card, Progress};
-use coach_core::roster::{decide, CharacterRecord, Decision, Roster};
+use coach_core::roster::{decide, CharacterRecord, Decision, Roster, UNKNOWN};
 use serde::Serialize;
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager};
@@ -95,6 +95,7 @@ pub(crate) struct Start {
     pub notice: Option<StartupNotice>,
 }
 
+/// Now, Unix seconds.
 pub fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
@@ -158,11 +159,11 @@ pub(crate) fn switch_with(p: &Parts, id: &str, why: SwitchWhy, now: i64, between
     if state.old_layout() {
         return Err(OLD_LAYOUT_SWITCH.into());
     }
-    // Taken first with no other lock held, and only by a switch: the one exception to the lock rule (`AppState`).
-    let _gate = state.switch_gate.lock().unwrap();
+    // Taken first with no other lock held: the one exception to the lock rule (`AppState`).
+    let _gate = state.gate();
     {
         let roster = state.roster.lock().unwrap();
-        let target = roster.characters.iter().find(|c| c.id == id).ok_or("그런 캐릭터가 없어요.")?;
+        let target = roster.by_id(id).ok_or(UNKNOWN)?;
         if target.archived {
             return Err("보관한 캐릭터예요. 되살린 뒤에 바꿀 수 있어요.".into());
         }
@@ -181,13 +182,13 @@ pub(crate) fn switch_with(p: &Parts, id: &str, why: SwitchWhy, now: i64, between
 
     // Read inside the gate: no other switch has changed the progress since. Only the leaving character's own
     // progress goes into its record.
-    let (level, act, area) = progress_of(state, &old.id).unwrap_or_default();
+    let (level, act, area) = state.progress_if(&old.id).map(|p| (p.level, p.act, p.area_id)).unwrap_or_default();
     let (from, new) = {
         let mut roster = state.roster.lock().unwrap();
-        if let Some(c) = roster.characters.iter_mut().find(|c| c.id == old.id && c.id != id) {
+        if let Some(c) = roster.by_id_mut(&old.id).filter(|c| c.id != id) {
             leave(c, why, level, act, area);
         }
-        if let (Some(new), SwitchWhy::Log { level }) = (roster.characters.iter_mut().find(|c| c.id == id), why) {
+        if let (Some(new), SwitchWhy::Log { level }) = (roster.by_id_mut(id), why) {
             // The line that switched is the new character's: its level and time are known already.
             if let Some(level) = level {
                 new.level = level;
@@ -195,7 +196,7 @@ pub(crate) fn switch_with(p: &Parts, id: &str, why: SwitchWhy, now: i64, between
             new.last_played = Some(now);
         }
         let from = roster.current.replace(id.to_string());
-        (from, roster.characters.iter().find(|c| c.id == id).cloned().unwrap_or_default())
+        (from, roster.by_id(id).cloned().unwrap_or_default())
     };
     write_now(state, now);
     between(Step::Roster);
@@ -205,12 +206,8 @@ pub(crate) fn switch_with(p: &Parts, id: &str, why: SwitchWhy, now: i64, between
         let mut t = state.tracking.lock().unwrap();
         t.id = id.to_string();
         match why {
-            SwitchWhy::Manual => {
-                // The log's place is the character left's; the new one is where it was saved, or unknown.
-                t.progress.switch_character(new.name, new.level, new.act);
-                t.progress.act = new.act;
-                t.progress.area_id = new.area_id;
-            }
+            // The log's place is the character left's; the new one is where it was saved, or unknown.
+            SwitchWhy::Manual => from_record(&mut t.progress, new),
             SwitchWhy::Log { .. } | SwitchWhy::Startup => t.progress.switch_character(new.name, new.level, None),
         }
     }
@@ -249,7 +246,7 @@ pub(crate) fn on_line(p: &Parts, event: &LogEvent, now: i64, game_running: &dyn 
         Decision::Apply => {}
         // The current character has no name yet: the app follows the log as before, and lists the name (spec 6.4 #6).
         Decision::ApplyAndNote => line.roster_changed = note_seen(state, event, now),
-        Decision::SwitchTo(id) => match switch(p, &id, SwitchWhy::Log { level: level_of(event) }, now) {
+        Decision::SwitchTo(id) => match switch(p, &id, SwitchWhy::Log { level: event.level() }, now) {
             Ok(switched) => line.switched = switched,
             Err(e) => {
                 eprintln!("캐릭터를 바꾸지 못했어요: {e}");
@@ -270,29 +267,12 @@ pub(crate) fn on_line(p: &Parts, event: &LogEvent, now: i64, game_running: &dyn 
     apply(p, event, now, game_running, line)
 }
 
-fn level_of(event: &LogEvent) -> Option<u8> {
-    match event {
-        LogEvent::LevelUp { level, .. } => Some(*level),
-        _ => None,
-    }
-}
-
-fn name_of(event: &LogEvent) -> Option<&str> {
-    match event {
-        LogEvent::LevelUp { character, .. } | LogEvent::Death { character } => Some(character),
-        LogEvent::AreaEntered { .. } => None,
-    }
-}
-
 /// An old-layout run has no roster to decide by: the progress follows its own character (the settings' one, or the
 /// first to level up) and other names are only seen, in memory.
 fn old_layout_decision(state: &AppState, event: &LogEvent) -> Decision {
-    let name = match event {
-        LogEvent::AreaEntered { .. } => return Decision::Apply,
-        LogEvent::LevelUp { character, .. } | LogEvent::Death { character } => character,
-    };
+    let Some(name) = event.character() else { return Decision::Apply };
     let followed = state.tracking.lock().unwrap().progress.character.clone();
-    if followed.is_none_or(|f| &f == name) {
+    if followed.is_none_or(|f| f == name) {
         Decision::Apply
     } else {
         Decision::Seen
@@ -304,9 +284,9 @@ fn old_layout_decision(state: &AppState, event: &LogEvent) -> Decision {
 fn update_only(state: &AppState, id: &str, event: &LogEvent, now: i64) -> bool {
     let shown = {
         let mut roster = state.roster.lock().unwrap();
-        roster.characters.iter_mut().find(|c| c.id == id).is_some_and(|c| {
+        roster.by_id_mut(id).is_some_and(|c| {
             let before = c.level;
-            if let Some(level) = level_of(event) {
+            if let Some(level) = event.level() {
                 c.level = level;
             }
             c.last_played = Some(now);
@@ -320,17 +300,7 @@ fn update_only(state: &AppState, id: &str, event: &LogEvent, now: i64) -> bool {
 /// An unregistered name for '로그에서 본 이름'. Whether the list shows something new: the name, its class or level, or
 /// the last plays once written.
 fn note_seen(state: &AppState, event: &LogEvent, now: i64) -> bool {
-    let listed = |roster: &Roster| roster.seen.iter().map(|s| (s.name.clone(), s.class.clone(), s.level)).collect::<Vec<_>>();
-    let shown = {
-        let mut roster = state.roster.lock().unwrap();
-        let before = listed(&roster);
-        match event {
-            LogEvent::LevelUp { character, class, level } => roster.note_seen(character, Some(class), Some(*level), now),
-            LogEvent::Death { character } => roster.note_seen(character, None, None, now),
-            LogEvent::AreaEntered { .. } => {}
-        }
-        listed(&roster) != before
-    };
+    let shown = event.character().is_some_and(|name| state.roster.lock().unwrap().note_seen(name, event.class(), event.level(), now));
     let written = touched(state, now);
     shown || written
 }
@@ -372,15 +342,15 @@ fn apply_with(p: &Parts, event: &LogEvent, now: i64, game_running: &dyn Fn() -> 
             return line;
         }
         // As the progress decides it: a named line is its character's, or anyone's until a character is known.
-        let taken = name_of(event).is_none_or(|n| t.progress.character.as_deref().is_none_or(|c| c == n));
+        let taken = event.character().is_none_or(|n| t.progress.character.as_deref().is_none_or(|c| c == n));
         let cards = t.progress.apply(event, plan.as_deref(), &marks);
         (cards, t.progress.level, t.progress.act, t.progress.area_id.clone(), taken)
     };
     between(Applied::Progress);
-    let named = name_of(event).is_some();
+    let named = event.character().is_some();
     let shown = {
         let mut roster = state.roster.lock().unwrap();
-        roster.characters.iter_mut().find(|c| c.id == id).map(|c| {
+        roster.by_id_mut(&id).map(|c| {
             let before = (c.level, c.act);
             keep(c, level, act, area.clone());
             c.last_played = Some(now);
@@ -400,14 +370,13 @@ fn apply_with(p: &Parts, event: &LogEvent, now: i64, game_running: &dyn Fn() -> 
     }
     if let LogEvent::Death { .. } = event {
         // Saved with the records it goes into, in their folder; not at all if a switch put another character in place.
-        let mut slot = state.slot.lock().unwrap();
-        if slot.id == id {
-            let mut file = slot.character.clone();
-            file.add_death(DeathMark { level, at: now });
-            match characters::save_character_file(&slot.dir, &file) {
-                Ok(()) => slot.character = file,
-                Err(e) => eprintln!("죽은 기록을 저장하지 못했어요: {e}"),
-            }
+        let added = state.change_character_of(&id, |c| {
+            c.add_death(DeathMark { level, at: now });
+            Ok(())
+        });
+        match added {
+            Err(e) if e != SWITCHING => eprintln!("죽은 기록을 저장하지 못했어요 · {e}"),
+            _ => {}
         }
     }
     line.nudge = gear::nudge_for(state, p.gear, &id, event, level, now, game_running);
@@ -432,7 +401,7 @@ fn on_restore_with(state: &AppState, restored: &Restored, now: i64, between: &dy
     }
     // Taken first with no other lock held, to the end: a switch by hand cannot come between the roster read and the
     // progress, which would leave the progress owned by the character that left (the lock rule, `AppState`).
-    let _gate = state.switch_gate.lock().unwrap();
+    let _gate = state.gate();
     let (owner, name, level, follow_log, start) = {
         let mut roster = state.roster.lock().unwrap();
         // Oldest first, so the latest name ends last in `seen`.
@@ -443,7 +412,9 @@ fn on_restore_with(state: &AppState, restored: &Restored, now: i64, between: &dy
                         c.level = level;
                     }
                 }
-                None => roster.note_seen(&seen.name, seen.class.as_deref(), seen.level, now),
+                None => {
+                    roster.note_seen(&seen.name, seen.class.as_deref(), seen.level, now);
+                }
             }
         }
         let (name, level) = current_mut(&mut roster).map(|c| (c.name.clone(), c.level)).unwrap_or_default();
@@ -462,7 +433,7 @@ fn on_restore_with(state: &AppState, restored: &Restored, now: i64, between: &dy
             _ => None,
         };
         // The progress is built from this record: it belongs to that character.
-        let owner = roster.current.clone().unwrap_or_else(|| FIRST_ID.to_string());
+        let owner = roster.current.clone().unwrap_or_else(|| FIRST.to_string());
         (owner, name, level, follow_log, Start { switch_to, notice })
     };
     between();
@@ -481,21 +452,9 @@ fn on_restore_with(state: &AppState, restored: &Restored, now: i64, between: &dy
     start
 }
 
-/// The progress's level, act and area with the id of the character they belong to, read in one guard.
-fn progress_now(state: &AppState) -> (String, u8, Option<ActKey>, Option<String>) {
-    let t = state.tracking.lock().unwrap();
-    (t.id.clone(), t.progress.level, t.progress.act, t.progress.area_id.clone())
-}
-
-/// The progress's level, act and area when they are character `id`'s.
-fn progress_of(state: &AppState, id: &str) -> Option<(u8, Option<ActKey>, Option<String>)> {
-    let (owner, level, act, area) = progress_now(state);
-    (owner == id).then_some((level, act, area))
-}
-
 fn current_mut(roster: &mut Roster) -> Option<&mut CharacterRecord> {
     let id = roster.current.clone()?;
-    roster.characters.iter_mut().find(|c| c.id == id)
+    roster.by_id_mut(&id)
 }
 
 /// What the progress knows into a record: a known level, and the act and area once known.
@@ -566,8 +525,12 @@ pub(crate) fn flush_due(state: &AppState, now: i64) -> bool {
 /// The app's exit: the record of the character the progress belongs to takes it (a level set by hand too), and the
 /// roster is written now. Part-way through a switch that is still the character being left.
 pub(crate) fn flush_all(state: &AppState, now: i64) {
-    let (id, level, act, area) = progress_now(state);
-    if let Some(c) = state.roster.lock().unwrap().characters.iter_mut().find(|c| c.id == id) {
+    // The progress's level, act and area with the id of the character they belong to, read in one guard.
+    let (id, level, act, area) = {
+        let t = state.tracking.lock().unwrap();
+        (t.id.clone(), t.progress.level, t.progress.act, t.progress.area_id.clone())
+    };
+    if let Some(c) = state.roster.lock().unwrap().by_id_mut(&id) {
         keep(c, level, act, area);
     }
     write_now(state, now);

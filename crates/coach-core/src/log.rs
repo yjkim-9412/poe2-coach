@@ -18,6 +18,32 @@ pub enum LogEvent {
     Death { character: String },
 }
 
+impl LogEvent {
+    /// The character a level-up or death line names; an area line names none.
+    pub fn character(&self) -> Option<&str> {
+        match self {
+            LogEvent::LevelUp { character, .. } | LogEvent::Death { character } => Some(character),
+            LogEvent::AreaEntered { .. } => None,
+        }
+    }
+
+    /// The class a level-up line shows.
+    pub fn class(&self) -> Option<&str> {
+        match self {
+            LogEvent::LevelUp { class, .. } => Some(class),
+            _ => None,
+        }
+    }
+
+    /// The character level a level-up line reached (not an area's level).
+    pub fn level(&self) -> Option<u8> {
+        match self {
+            LogEvent::LevelUp { level, .. } => Some(*level),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Kind {
     Area,

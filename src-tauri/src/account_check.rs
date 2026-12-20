@@ -4,6 +4,7 @@
 
 use crate::accounts::{self, AccountStatus, Reason, SignIn, UsageWindow};
 use crate::ai::{self, Provider, Skip, CHAIN};
+use crate::switch::now;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -82,10 +83,6 @@ pub struct AccountView {
     pub checking: bool,
     /// Its sign-in window is open.
     pub signing_in: bool,
-}
-
-pub(crate) fn now() -> i64 {
-    chrono::Utc::now().timestamp()
 }
 
 /// Which AIs to ask for `choice` (`None` is auto) and the ones left out (spec 2026-12-20 5.6). AIs

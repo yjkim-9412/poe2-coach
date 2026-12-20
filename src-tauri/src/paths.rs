@@ -3,7 +3,6 @@
 
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 
 const KAKAO_DEFAULT: &str = r"C:\Kakaogames\Path of Exile2";
 const STANDALONE_DEFAULT: &str = r"C:\Program Files (x86)\Grinding Gear Games\Path of Exile 2";
@@ -58,10 +57,7 @@ pub fn log_candidates(r: &Roots) -> Vec<PathBuf> {
 
 /// The path modified most recently.
 pub fn newest(paths: &[PathBuf]) -> Option<PathBuf> {
-    paths
-        .iter()
-        .max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH))
-        .cloned()
+    paths.iter().max_by_key(|p| coach_core::modified_ms(p).unwrap_or(0)).cloned()
 }
 
 /// The log to follow. A stored path that exists is kept as it is (the player may have chosen it); only without
@@ -90,7 +86,7 @@ pub fn log_in_installs() -> Option<PathBuf> {
 
 /// Whether an uninstall-list name is Path of Exile 2's, in English or in the Kakao client's Korean (spacing and case ignored).
 pub fn is_poe2_name(name: &str) -> bool {
-    let squeezed: String = name.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect();
+    let squeezed = coach_core::text::squash(name);
     squeezed.contains("pathofexile2") || squeezed.contains("패스오브엑자일2")
 }
 
@@ -146,9 +142,7 @@ fn text(p: Option<PathBuf>) -> Option<String> {
 
 /// The folders on this PC other than the log.
 pub fn found_folders(log: Option<PathBuf>, builds_dir: Option<&Path>) -> FoundPaths {
-    let planner = dirs::document_dir()
-        .map(|d| d.join("My Games").join(GAME_FOLDER).join("BuildPlanner"))
-        .filter(|p| p.is_dir());
+    let planner = coach_core::buildfile::build_planner_dir().filter(|p| p.is_dir());
     FoundPaths {
         log: text(log),
         pob_builds: text(pob_builds_dir()),
@@ -274,7 +268,7 @@ mod registry {
 mod tests {
     use super::*;
     use std::fs::{self, File};
-    use std::time::Duration;
+    use std::time::{Duration, SystemTime};
 
     fn log_at(dir: &Path, rel: &str) -> PathBuf {
         let p = dir.join(rel);

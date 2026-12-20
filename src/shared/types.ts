@@ -323,8 +323,6 @@ export interface CharacterTree {
   unknown: number;
   /** When it was pasted, or when PoB saved the file it came from (Unix ms); absent for trees kept before. */
   at?: number;
-  /** Read from the character's confirmed PoB file. */
-  from_file?: boolean;
 }
 
 /** "이 파일이 맞나요?": a PoB file found for a character (spec 6.6). Paths and names stay in the app. */

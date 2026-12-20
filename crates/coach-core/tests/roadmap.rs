@@ -192,3 +192,13 @@ fn targets_taken_counts_every_target_taken() {
     assert_eq!(r.targets_taken(), [r.targets.iter().filter(|t| t.taken).count(), r.targets.len()]);
     assert_eq!(r.targets_taken(), [2, 5]);
 }
+
+/// Marks saved while a tree read from a PoB file was flagged `from_file` still load, the flag dropped.
+#[test]
+fn marks_saved_with_the_old_file_flag_still_load() {
+    let saved = r#"{"targets_done":[],"gems_done":[],"character":{"nodes":["1","2"],"level":45,"unknown":0,"at":5,"from_file":true}}"#;
+    let marks: Marks = serde_json::from_str(saved).unwrap();
+    let tree = marks.character.expect("the tree");
+    assert_eq!((tree.nodes.len(), tree.level, tree.at), (2, Some(45), Some(5)));
+    assert!(!serde_json::to_string(&tree).unwrap().contains("from_file"));
+}

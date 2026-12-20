@@ -2,6 +2,7 @@
 
 use crate::item::{OpenSlots, ParsedItem, Rarity};
 use crate::plan::SlotKind;
+use crate::text::squash;
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
@@ -91,7 +92,6 @@ const ITEM_CLASSES: &[(&str, &str, &[SlotKind])] = &[
 
 /// The plan slots an item of this class goes in; empty for things that are not worn.
 pub fn slots_for_item_class(item_class: &str) -> Vec<SlotKind> {
-    let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
     let wanted = squash(item_class);
     ITEM_CLASSES
         .iter()

@@ -2,7 +2,7 @@
 
 use crate::paths::{self, FoundPaths};
 use crate::hotkeys::EvalModeNow;
-use crate::characters::{self, Records};
+use crate::characters::{self, Records, FIRST};
 use crate::store::{self, CharacterFile, ItemEvalMode, Settings, State as Stored};
 use crate::switch::RosterWrites;
 use crate::watch::{BuildEntry, Catalog};
@@ -15,7 +15,7 @@ use coach_core::roster::{CharacterRecord, Roster};
 use coach_core::roadmap::{character_tree, roadmap, CharacterTree, Roadmap};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_opener::OpenerExt;
@@ -29,9 +29,6 @@ pub struct Tracking {
     pub id: String,
     pub progress: Progress,
 }
-
-/// The id used before any character is known, and to key memory in an old-layout run.
-pub(crate) const FIRST_ID: &str = "c1";
 
 /// Said when what is changed is no longer the current character's: a switch came in between.
 pub(crate) const SWITCHING: &str = "캐릭터가 바뀌는 중이었어요. 다시 해 주세요.";
@@ -80,6 +77,24 @@ pub struct Origin {
     pub build: Option<String>,
 }
 
+impl Origin {
+    /// The plan of the build selected when the question was asked, with its file name: when it is in the folder and
+    /// has no errors.
+    pub fn plan(&self, state: &AppState) -> Option<(String, Arc<ResolvedPlan>)> {
+        self.build.clone().and_then(|b| state.plan_of(b))
+    }
+
+    /// The character's level and place: the log's while the progress is its, else its record's.
+    pub fn progress(&self, state: &AppState) -> Progress {
+        state.progress_for(&self.id)
+    }
+}
+
+/// `switch_gate`, held (the lock rule, [`AppState`]): what needs it takes one.
+pub(crate) struct Gate<'a> {
+    _held: MutexGuard<'a, ()>,
+}
+
 /// Each lock is held briefly and never while taking another. The one exception is `switch_gate`: a switch takes it
 /// first, with no other lock held, and keeps it to its end while it takes the others one at a time, so two switches
 /// never interleave. A command that writes into a character's folder that may not be current (a PoB file confirmed
@@ -116,7 +131,7 @@ impl AppState {
             Records::Characters { roster, read_only } => (roster, false, read_only),
             Records::OldLayout => (Roster::default(), true, false),
         };
-        let id = roster.current.clone().filter(|_| !old_layout).unwrap_or_else(|| FIRST_ID.to_string());
+        let id = roster.current.clone().filter(|_| !old_layout).unwrap_or_else(|| FIRST.to_string());
         let dir = if old_layout { data_dir.clone() } else { characters::char_dir(&data_dir, &id) };
         let settings = store::load_settings(&data_dir);
         let mut slot = Slot::read(&id, dir);
@@ -147,6 +162,11 @@ impl AppState {
     /// The move to character folders failed this run: no switching, no registering, no `characters/` folder.
     pub fn old_layout(&self) -> bool {
         self.old_layout
+    }
+
+    /// Takes `switch_gate`, first and with no other lock held (the lock rule above).
+    pub(crate) fn gate(&self) -> Gate<'_> {
+        Gate { _held: self.switch_gate.lock().unwrap() }
     }
 
     /// The current character's id, which keys what is kept per character in memory (chat, gear reminders).
@@ -184,14 +204,14 @@ impl AppState {
     }
 
     /// Changes character `id`'s gear sync settings in place and saves them into its folder, under one lock: refused
-    /// when `id` is not the current character. Nothing changes when they cannot be saved.
-    pub(crate) fn change_gear_settings(&self, id: &str, change: impl FnOnce(&mut GearSettings)) -> Result<(), String> {
+    /// when `id` is not the current character. Nothing changes when they cannot be saved. What `change` gives.
+    pub(crate) fn change_gear_settings<R>(&self, id: &str, change: impl FnOnce(&mut GearSettings) -> R) -> Result<R, String> {
         self.change_gear_of(id, |dir, gear| {
             let mut next = gear.clone();
-            change(&mut next.settings);
+            let out = change(&mut next.settings);
             next.save(dir).map_err(|e| format!("장비 동기화 설정을 저장하지 못했어요: {e}"))?;
             *gear = next;
-            Ok(())
+            Ok(out)
         })
     }
 
@@ -217,10 +237,9 @@ impl AppState {
         if let Some(p) = self.progress_if(id) {
             return p;
         }
-        let record = self.roster.lock().unwrap().characters.iter().find(|c| c.id == id).cloned().unwrap_or_default();
+        let record = self.roster.lock().unwrap().by_id(id).cloned().unwrap_or_default();
         let mut p = Progress::default();
-        p.switch_character(record.name, record.level, record.act);
-        p.area_id = record.area_id;
+        from_record(&mut p, record);
         p
     }
 
@@ -229,7 +248,7 @@ impl AppState {
         if self.old_layout {
             return self.current_id() == id;
         }
-        self.roster.lock().unwrap().characters.iter().any(|c| c.id == id)
+        self.roster.lock().unwrap().by_id(id).is_some()
     }
 
     /// Character `id`'s record; in an old-layout run, an empty one for its one character.
@@ -237,7 +256,7 @@ impl AppState {
         if self.old_layout {
             return (self.current_id() == id).then(|| CharacterRecord { id: id.to_string(), ..CharacterRecord::default() });
         }
-        self.roster.lock().unwrap().characters.iter().find(|c| c.id == id).cloned()
+        self.roster.lock().unwrap().by_id(id).cloned()
     }
 
     /// The ids of every character, the current one too.
@@ -280,24 +299,22 @@ impl AppState {
         Ok(out)
     }
 
-    /// The folders whose saved AI reviews count: the current character's first, then the others' (spec 6.2).
+    /// The folders whose saved AI reviews count (spec 6.2): the current character's first, then every other
+    /// character's, archived ones too (their records stay). An old-layout run has its data folder only.
     pub fn review_dirs(&self) -> Vec<PathBuf> {
-        if self.old_layout {
-            return vec![self.data_dir.clone()];
-        }
-        let id = self.current_id();
-        let roster = self.roster.lock().unwrap().clone();
-        characters::review_dirs(&self.data_dir, &roster, &id)
+        let (id, dir) = {
+            let slot = self.slot.lock().unwrap();
+            (slot.id.clone(), slot.dir.clone())
+        };
+        let others: Vec<String> = self.roster.lock().unwrap().characters.iter().filter(|c| c.id != id).map(|c| c.id.clone()).collect();
+        std::iter::once(dir).chain(others.iter().map(|o| characters::char_dir(&self.data_dir, o))).collect()
     }
 
-    /// The newest saved AI review for the question `key`, from any character's folder, the current one's first.
+    /// The newest saved AI review for the question `key`: the same item asked under the same build rules counts
+    /// whichever character asked it, since the key already holds the build and the stage (spec 6.2). The current
+    /// character's own records are looked at first.
     pub fn saved_review(&self, key: &str) -> Option<serde_json::Value> {
-        if self.old_layout {
-            return store::find_item_eval(&self.data_dir, key);
-        }
-        let id = self.current_id();
-        let roster = self.roster.lock().unwrap().clone();
-        characters::find_saved_review(&self.data_dir, &roster, &id, key)
+        self.review_dirs().iter().find_map(|dir| store::find_item_eval(dir, key))
     }
 
     /// Saves the roster; does nothing while it is read-only or the records are the old layout. The file is written
@@ -375,6 +392,13 @@ impl AppState {
         *self.settings.lock().unwrap() = s;
         Ok(())
     }
+}
+
+/// The progress at `record`'s saved name, level, act and area: where a character the log is not following is.
+pub(crate) fn from_record(progress: &mut Progress, record: CharacterRecord) {
+    progress.switch_character(record.name, record.level, record.act);
+    progress.act = record.act;
+    progress.area_id = record.area_id;
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -471,17 +495,7 @@ pub fn set_level(app: AppHandle, state: State<'_, AppState>, level: u8) -> Resul
 
 /// Changes the selected build's checks and saves them into the folder they came from, under one lock.
 pub(crate) fn mark(state: &AppState, edit: impl FnOnce(&mut Marks)) -> Result<(), String> {
-    mark_for(state, None, edit)
-}
-
-/// [`mark`], refused when `asked` is given and its character and build are no longer the ones in place: the check
-/// and the write are under the same guard.
-fn mark_for(state: &AppState, asked: Option<&Origin>, edit: impl FnOnce(&mut Marks)) -> Result<(), String> {
-    try_mark(state, asked, edit).map_err(|e| match e {
-        MarkError::Moved => SWITCHING.into(),
-        MarkError::NoBuild => "빌드를 먼저 골라 주세요.".into(),
-        MarkError::Save(e) => format!("완료 표시를 저장하지 못했어요: {e}"),
-    })
+    try_mark(state, None, edit).map_err(MarkError::message)
 }
 
 /// Why a change to the marks was not kept.
@@ -492,7 +506,18 @@ enum MarkError {
     Save(std::io::Error),
 }
 
-/// [`mark_for`], saying why it was refused. The marks in memory change only once `state.json` is saved.
+impl MarkError {
+    fn message(self) -> String {
+        match self {
+            MarkError::Moved => SWITCHING.into(),
+            MarkError::NoBuild => "빌드를 먼저 골라 주세요.".into(),
+            MarkError::Save(e) => format!("완료 표시를 저장하지 못했어요: {e}"),
+        }
+    }
+}
+
+/// [`mark`], refused when `asked` is given and its character and build are no longer the ones in place: the check
+/// and the write are under the same guard. The marks in memory change only once `state.json` is saved.
 fn try_mark(state: &AppState, asked: Option<&Origin>, edit: impl FnOnce(&mut Marks)) -> Result<(), MarkError> {
     let mut slot = state.slot.lock().unwrap();
     let Slot { id, dir, character, stored, .. } = &mut *slot;
@@ -571,9 +596,9 @@ pub(crate) fn now_ms() -> i64 {
 /// with that character's build: refused when another character or build is in place by the time it is kept. A paste
 /// always takes the place of the tree kept: it is the newest.
 pub(crate) fn import_tree(state: &AppState, asked: &Origin, code: &str, at: i64) -> Result<(), String> {
-    let (_, plan) = asked.build.clone().and_then(|b| state.plan_of(b)).ok_or("빌드를 먼저 골라 주세요.")?;
+    let (_, plan) = asked.plan(state).ok_or("빌드를 먼저 골라 주세요.")?;
     let tree = CharacterTree { at: Some(at), ..character_tree(code, &plan, GameData::bundled())? };
-    mark_for(state, Some(asked), |m| m.character = Some(tree))
+    try_mark(state, Some(asked), |m| m.character = Some(tree)).map_err(MarkError::message)
 }
 
 /// Why the tree in a character's PoB file was not kept.
@@ -592,9 +617,8 @@ pub(crate) enum TreeFailure {
 /// read the way a pasted code is, with the build of the character `asked` for. Of the kept tree and this one, the more
 /// recent stays (spec 6.6 "내 패시브 트리"): a tree pasted after the file was saved is kept. Whether it was kept.
 pub(crate) fn import_file_tree(state: &AppState, asked: &Origin, xml: &str, saved: i64) -> Result<bool, TreeFailure> {
-    let Some((_, plan)) = asked.build.clone().and_then(|b| state.plan_of(b)) else { return Err(TreeFailure::Skipped) };
-    let tree = character_tree(xml, &plan, GameData::bundled()).map_err(TreeFailure::Unfit)?;
-    let tree = CharacterTree { at: Some(saved), from_file: true, ..tree };
+    let Some((_, plan)) = asked.plan(state) else { return Err(TreeFailure::Skipped) };
+    let tree = CharacterTree { at: Some(saved), ..character_tree(xml, &plan, GameData::bundled()).map_err(TreeFailure::Unfit)? };
     let mut kept = false;
     let marked = try_mark(state, Some(asked), |m| {
         // A tree kept before times were known counts as the oldest.

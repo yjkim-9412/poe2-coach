@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 /// How many unregistered names `seen` keeps.
 const SEEN_LIMIT: usize = 20;
 
+/// Said for an id no character has.
+pub const UNKNOWN: &str = "그런 캐릭터가 없어요.";
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CharacterRecord {
@@ -83,10 +86,7 @@ pub enum Decision {
 
 /// Decides what a log line means for the roster. Area lines carry no name and always apply.
 pub fn decide(roster: &Roster, event: &LogEvent) -> Decision {
-    let name = match event {
-        LogEvent::AreaEntered { .. } => return Decision::Apply,
-        LogEvent::LevelUp { character, .. } | LogEvent::Death { character } => character,
-    };
+    let Some(name) = event.character() else { return Decision::Apply };
     if let Some(record) = roster.by_name(name) {
         if roster.current.as_deref() == Some(record.id.as_str()) {
             return Decision::Apply;
@@ -99,7 +99,7 @@ pub fn decide(roster: &Roster, event: &LogEvent) -> Decision {
     if roster.hidden.iter().any(|h| h == name) {
         return Decision::Ignore;
     }
-    let current = roster.current.as_deref().and_then(|id| roster.characters.iter().find(|c| c.id == id));
+    let current = roster.current.as_deref().and_then(|id| roster.by_id(id));
     if current.is_none_or(|c| c.name.is_none()) {
         Decision::ApplyAndNote
     } else {
@@ -110,6 +110,25 @@ pub fn decide(roster: &Roster, event: &LogEvent) -> Decision {
 impl Roster {
     pub fn by_name(&self, name: &str) -> Option<&CharacterRecord> {
         self.characters.iter().find(|c| c.name.as_deref() == Some(name))
+    }
+
+    pub fn by_id(&self, id: &str) -> Option<&CharacterRecord> {
+        self.characters.iter().find(|c| c.id == id)
+    }
+
+    pub fn by_id_mut(&mut self, id: &str) -> Option<&mut CharacterRecord> {
+        self.characters.iter_mut().find(|c| c.id == id)
+    }
+
+    /// The highest id number in the list (`c<N>`); 0 without one.
+    fn highest_listed(&self) -> u32 {
+        self.characters.iter().filter_map(|c| c.id.strip_prefix('c')?.parse::<u32>().ok()).max().unwrap_or(0)
+    }
+
+    /// Keeps `last_number` past every id in the list: a roster from before it was kept, read again, then never gives
+    /// a listed id's number again once that character is deleted.
+    pub fn settle_last_number(&mut self) {
+        self.last_number = self.last_number.max(self.highest_listed());
     }
 
     /// Registers `name` and returns the character's id. A name already registered returns its id unchanged.
@@ -145,8 +164,7 @@ impl Roster {
     /// The number of a new id, kept as `last_number`: past the highest ever given and every id in the list, so a
     /// deleted character's id is never given again, and past any id whose folder is `taken` (a leftover).
     fn next_number(&mut self, taken: impl Fn(&str) -> bool) -> u32 {
-        let listed = self.characters.iter().filter_map(|c| c.id.strip_prefix('c')?.parse::<u32>().ok()).max();
-        let mut next = self.last_number.max(listed.unwrap_or(0)) + 1;
+        let mut next = self.last_number.max(self.highest_listed()) + 1;
         while taken(&format!("c{next}")) {
             next += 1;
         }
@@ -155,22 +173,22 @@ impl Roster {
     }
 
     /// Remembers an unregistered name from the log. Registered and hidden names are skipped; the latest 20 stay.
-    pub fn note_seen(&mut self, name: &str, class: Option<&str>, level: Option<u8>, at: i64) {
+    /// Whether the list shows something new: a name, its place in the list, its class or its level.
+    pub fn note_seen(&mut self, name: &str, class: Option<&str>, level: Option<u8>, at: i64) -> bool {
         if self.by_name(name).is_some() || self.hidden.iter().any(|h| h == name) {
-            return;
+            return false;
         }
-        let previous = self.seen.iter().position(|s| s.name == name).map(|i| self.seen.remove(i));
-        let (old_class, old_level) = previous.map(|p| (p.class, p.level)).unwrap_or_default();
-        self.seen.push(SeenRecord {
-            name: name.to_string(),
-            class: class.map(str::to_string).or(old_class),
-            level: level.unwrap_or(old_level),
-            at,
-        });
+        let previous = self.seen.iter().position(|s| s.name == name).map(|i| (i, self.seen.remove(i)));
+        let was_last = previous.as_ref().is_some_and(|(i, _)| *i == self.seen.len());
+        let (old_class, old_level) = previous.map(|(_, p)| (p.class, p.level)).unwrap_or_default();
+        let record = SeenRecord { name: name.to_string(), class: class.map(str::to_string).or(old_class.clone()), level: level.unwrap_or(old_level), at };
+        let changed = !was_last || record.class != old_class || record.level != old_level;
+        self.seen.push(record);
         if self.seen.len() > SEEN_LIMIT {
             let extra = self.seen.len() - SEEN_LIMIT;
             self.seen.drain(..extra);
         }
+        changed
     }
 
     /// Stops showing `name` as a new name.
@@ -185,26 +203,27 @@ impl Roster {
         if self.current.as_deref() == Some(id) {
             return Err("지금 하는 캐릭터는 보관할 수 없어요. 다른 캐릭터로 바꾼 뒤 보관해 주세요.");
         }
-        if let Some(c) = self.characters.iter_mut().find(|c| c.id == id) {
+        if let Some(c) = self.by_id_mut(id) {
             c.archived = true;
         }
         Ok(())
     }
 
     pub fn unarchive(&mut self, id: &str) {
-        if let Some(c) = self.characters.iter_mut().find(|c| c.id == id) {
+        if let Some(c) = self.by_id_mut(id) {
             c.archived = false;
         }
     }
 
-    /// Deletes a character. Only an archived one can go.
+    /// Deletes a character. Only an archived one can go. Its id's number stays given (`last_number`).
     pub fn remove(&mut self, id: &str) -> Result<(), &'static str> {
         let Some(index) = self.characters.iter().position(|c| c.id == id) else {
-            return Err("그런 캐릭터가 없어요.");
+            return Err(UNKNOWN);
         };
         if !self.characters[index].archived {
             return Err("보관한 캐릭터만 지울 수 있어요. 먼저 보관해 주세요.");
         }
+        self.settle_last_number();
         self.characters.remove(index);
         Ok(())
     }

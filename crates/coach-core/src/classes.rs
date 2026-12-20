@@ -6,7 +6,9 @@
 //! `data/ascendancies.json` is covered.
 
 use crate::gamedata::GameData;
+use crate::text::squash;
 use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
 
 /// (Korean, English) base classes.
 const BASE_CLASSES: &[(&str, &str)] = &[
@@ -63,13 +65,19 @@ pub struct ClassArt {
     pub index: u8,
 }
 
-fn norm(s: &str) -> String {
-    s.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect()
+/// A table's Korean and English names squashed once, each with its English name.
+type Names = Vec<(String, String, &'static str)>;
+
+fn squashed(table: &[(&str, &'static str)]) -> Names {
+    table.iter().map(|(kr, en)| (squash(kr), squash(en), *en)).collect()
 }
 
-fn english_of(table: &[(&str, &'static str)], name: &str) -> Option<&'static str> {
-    let n = norm(name);
-    table.iter().find(|(kr, en)| norm(kr) == n || norm(en) == n).map(|(_, en)| *en)
+static BASE_NAMES: LazyLock<Names> = LazyLock::new(|| squashed(BASE_CLASSES));
+static ASCENDANCY_NAMES: LazyLock<Names> = LazyLock::new(|| squashed(ASCENDANCIES));
+
+fn english_of(names: &Names, name: &str) -> Option<&'static str> {
+    let n = squash(name);
+    names.iter().find(|(kr, en, _)| *kr == n || *en == n).map(|(.., en)| *en)
 }
 
 /// What a class or ascendancy name (either language) stands for: the English base class and, when the name is
@@ -80,10 +88,10 @@ struct Resolved<'a> {
 }
 
 fn resolve<'a>(name: &str, data: &'a GameData) -> Option<Resolved<'a>> {
-    if let Some(base) = english_of(BASE_CLASSES, name) {
+    if let Some(base) = english_of(&BASE_NAMES, name) {
         return Some(Resolved { base: base.to_string(), ascendancy: None });
     }
-    let english = english_of(ASCENDANCIES, name).unwrap_or(name.trim());
+    let english = english_of(&ASCENDANCY_NAMES, name).unwrap_or(name.trim());
     let asc = data.ascendancy(english)?;
     Some(Resolved { base: asc.class.clone(), ascendancy: Some(asc) })
 }
@@ -92,13 +100,13 @@ fn resolve<'a>(name: &str, data: &'a GameData) -> Option<Resolved<'a>> {
 /// not matter. A log ascendancy matches its base class.
 pub fn class_matches(log_class: &str, pob_class: &str, pob_ascendancy: Option<&str>, data: &GameData) -> bool {
     let Some(log) = resolve(log_class, data) else {
-        return !norm(log_class).is_empty() && norm(log_class) == norm(pob_class);
+        return !squash(log_class).is_empty() && squash(log_class) == squash(pob_class);
     };
     let pob_base = resolve(pob_class, data)
         .or_else(|| pob_ascendancy.and_then(|a| resolve(a, data)))
         .map(|r| r.base);
     match pob_base {
-        Some(base) => norm(&base) == norm(&log.base),
+        Some(base) => squash(&base) == squash(&log.base),
         None => false,
     }
 }
@@ -108,7 +116,7 @@ pub fn class_art(log_class: &str, pob_ascendancy: Option<&str>, data: &GameData)
     let log = resolve(log_class, data)?;
     let asc = log.ascendancy.or_else(|| {
         let a = resolve(pob_ascendancy?, data)?.ascendancy?;
-        (norm(&a.class) == norm(&log.base)).then_some(a)
+        (squash(&a.class) == squash(&log.base)).then_some(a)
     });
     let index = asc.map(|a| ascendancy_number(&a.id)).unwrap_or(0);
     Some(ClassArt { class: log.base, index })

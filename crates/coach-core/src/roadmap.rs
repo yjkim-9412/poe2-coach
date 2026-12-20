@@ -22,9 +22,6 @@ pub struct CharacterTree {
     /// tree and the file's, the more recent is kept (spec 6.6). `None`: kept before this was known, the oldest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<i64>,
-    /// Read from the character's PoB file, not pasted.
-    #[serde(default)]
-    pub from_file: bool,
 }
 
 /// Reads the tree in use from a PoB code of the player's character, or from the XML of its PoB file (a code packs

@@ -199,18 +199,16 @@ pub fn detailed_now(mode: ItemEvalMode, eval_level: u8, progress: &Progress) -> 
 
 /// How the evaluation key judges now, by the saved settings unless `mode` or `eval_level` is given.
 pub fn mode_now(state: &AppState, mode: Option<ItemEvalMode>, eval_level: Option<u8>) -> EvalModeNow {
+    let progress = state.tracking.lock().unwrap().progress.clone();
+    mode_for(state, mode, eval_level, &progress)
+}
+
+/// How the evaluation key judges an item for a character at `seen`, by the saved settings unless `mode` or
+/// `eval_level` is given.
+fn mode_for(state: &AppState, mode: Option<ItemEvalMode>, eval_level: Option<u8>, seen: &Progress) -> EvalModeNow {
     let (mode, eval_level) = {
         let s = state.settings.lock().unwrap();
         (mode.unwrap_or(s.item_eval_mode), eval_level.unwrap_or(s.eval_level))
-    };
-    detailed_now(mode, eval_level, &state.tracking.lock().unwrap().progress)
-}
-
-/// How the evaluation key judges an item for a character at `seen`, by the saved settings.
-fn mode_for(state: &AppState, seen: &Progress) -> EvalModeNow {
-    let (mode, eval_level) = {
-        let s = state.settings.lock().unwrap();
-        (s.item_eval_mode, s.eval_level)
     };
     detailed_now(mode, eval_level, seen)
 }
@@ -236,10 +234,10 @@ fn evaluate(app: &AppHandle, generation: u64, detailed: bool) {
     let state = app.state::<AppState>();
     // Where the evaluation is kept, read when the key is pressed: a switch while the AI answers does not move it.
     let origin = state.origin();
-    let selected = origin.build.clone().and_then(|b| state.plan_of(b));
+    let selected = origin.plan(&state);
     // The level and act of that character: the log's while the progress is its, else its record's.
-    let seen = state.progress_for(&origin.id);
-    let detailed = detailed || mode_for(&state, &seen).detailed;
+    let seen = origin.progress(&state);
+    let detailed = detailed || mode_for(&state, None, None, &seen).detailed;
     let level = seen.level;
     let Eval { mut card, ask } = match prepare(&text, selected.as_ref().map(|(_, p)| &**p), level, detailed) {
         Prepared::NoItem => return show(app, Card::NoItem, generation),

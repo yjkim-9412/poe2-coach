@@ -1,4 +1,9 @@
-//! Small Korean text helpers.
+//! Small text helpers.
+
+/// `s` without blanks and in lower case, so names written with other spacing or case compare equal.
+pub fn squash(s: &str) -> String {
+    s.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect()
+}
 
 /// The particle that follows `name` in "…(으)로": "로" after a vowel or ㄹ, "으로" after any other final
 /// consonant, and "(으)로" when the last character is not a Hangul syllable.
