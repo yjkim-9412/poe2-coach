@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildModel, cheapestPath, onMainTree, parseTree, searchNodes, startFor, type RawTree } from "./tree";
+import { buildModel, cheapestPath, keepApart, onMainTree, parseTree, searchNodes, startFor, type RawTree } from "./tree";
 import type { Marks, ResolvedPlan, ResolvedStage, Roadmap } from "./types";
 import passivesJson from "../../crates/coach-core/data/passives.json?raw";
 import treeJson from "../../public/tree/tree.json?raw";
@@ -144,6 +144,30 @@ describe("the app's figures on the screen", () => {
     expect([m.mine.has("c"), m.handChecked]).toEqual([true, ["c"]]);
     expect(m.cost("e")).toBeNull();
     expect(m.hasTree).toBe(false);
+  });
+});
+
+describe("a node the plan names in more than one stage", () => {
+  // The build guide may list a node again in a later stage; the tree has one place for it and one step number.
+  const AGAIN = plan([stage([1, 12], ["c"]), stage([13, 24], ["e", "c"])]);
+
+  it("is the node's first listing: its step number and its stage", () => {
+    const m = buildModel(tree, AGAIN, marks(null), said(AGAIN));
+    expect(m.targets.map((t) => t.order)).toEqual([1, 2, 3]);
+    expect([m.targetOf.get("c")?.order, m.targetOf.get("c")?.stage, m.stageOf.get("c")]).toEqual([1, 0, 0]);
+  });
+
+  it("gets one badge on the tree", () => {
+    const m = buildModel(tree, AGAIN, marks(null), said(AGAIN));
+    expect(m.badges.map((t) => [t.target.nodeId, t.order])).toEqual([["c", 1], ["e", 2]]);
+  });
+});
+
+describe("badges zoomed out", () => {
+  it("leaves out a badge that would cover one shown before it", () => {
+    const at = (l: number, t: number) => ({ l, t });
+    const kept = keepApart([at(0, 0), at(10, 5), at(50, 0), at(0, 30), at(-20, -20)], 34, 24);
+    expect(kept).toEqual([at(0, 0), at(50, 0), at(0, 30)]);
   });
 });
 

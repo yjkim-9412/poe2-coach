@@ -82,6 +82,16 @@ export function onMainTree(n: TreeNode): boolean {
   return !OFF_MAIN.has(n.kind);
 }
 
+/**
+ * What to show so no badge covers another: in the given order, most wanted first, an item is left out when it
+ * would sit within `w` across and `h` down of one kept before it. Zooming in spreads them out again.
+ */
+export function keepApart<T extends { l: number; t: number }>(items: T[], w: number, h: number): T[] {
+  const kept: T[] = [];
+  for (const it of items) if (kept.every((k) => Math.abs(k.l - it.l) >= w || Math.abs(k.t - it.t) >= h)) kept.push(it);
+  return kept;
+}
+
 /** A node that costs a passive point: on the main tree and not a class start (see POINTS_NOTE). */
 export function isPoint(n: TreeNode): boolean {
   return onMainTree(n) && n.kind !== "start";
@@ -268,7 +278,10 @@ export interface RoadModel {
   /** Some stage's route was worked out here. */
   estimated: boolean;
   stageOf: Map<string, number>;
+  /** A target node's first listing: the plan may name a node again in a later stage. */
   targetOf: Map<string, RoadTarget>;
+  /** The step badges on the tree: one per main-tree target node, its first listing, in plan order. */
+  badges: RoadTarget[];
   /** Points still needed to take the node from the pasted tree; null without one or without a way. */
   cost: (id: string) => number | null;
 }
@@ -339,8 +352,10 @@ export function buildModel(tree: TreeData, plan: ResolvedPlan, marks: Marks, roa
       stageOf.set(t.nodeId, stageOf.get(t.nodeId) ?? si);
     }
   });
+  const targetOf = new Map<string, RoadTarget>();
+  for (const t of targets) if (!targetOf.has(t.target.nodeId)) targetOf.set(t.target.nodeId, t);
   // The app names only targets it does not count as taken.
-  const named = (id: string | null) => (id === null ? null : (targets.find((t) => t.target.nodeId === id) ?? null));
+  const named = (id: string | null) => (id === null ? null : (targetOf.get(id) ?? null));
   const next = named(roadmap.nextTarget);
   if (next) next.state = "next";
 
@@ -387,7 +402,8 @@ export function buildModel(tree: TreeData, plan: ResolvedPlan, marks: Marks, roa
     hasTree: marks.character !== null,
     estimated: stages.some((s) => s.estimated),
     stageOf,
-    targetOf: new Map(targets.map((t) => [t.target.nodeId, t])),
+    targetOf,
+    badges: [...targetOf.values()].filter((t) => t.node !== null && onMainTree(t.node)),
     cost,
   };
 }

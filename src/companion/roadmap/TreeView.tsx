@@ -1,7 +1,7 @@
 // 트리: the real passive tree with the recommended tree and the player's tree, a compare slider, order numbers.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { kindLabel, nodeName, onMainTree, searchNodes, type RoadModel, type TargetState, type TreeData, type TreeNode } from "../../shared/tree";
+import { keepApart, kindLabel, nodeName, onMainTree, searchNodes, type RoadModel, type TargetState, type TreeData, type TreeNode } from "../../shared/tree";
 import { nameOf } from "../../shared/format";
 import { NodeIcon } from "./parts";
 import { nodeAt, TreeCanvas, ZOOM_MAX, ZOOM_MIN, type Camera, type TreeMode } from "./TreeCanvas";
@@ -13,6 +13,10 @@ const MODES: [TreeMode, string][] = [
   ["mine", "내 트리"],
   ["plan", "추천 트리"],
 ];
+
+/** The step number's pill, with a little room around it (.rm-num). */
+const BADGE_W = 34;
+const BADGE_H = 24;
 
 /** Zoom that shows node icons comfortably. */
 const FOCUS_ZOOM = 0.17;
@@ -191,22 +195,32 @@ export function TreeView({
   const { w, h } = size();
   const cut = (w * split) / 100;
 
+  // The next target first, then the selected node, off-plan nodes and the steps in order; a badge that would
+  // cover one before it waits for a closer zoom. They are drawn in reverse, so the next target's tag lies on top.
+  const rank = (m: { node: TreeNode; state: MarkState }) =>
+    m.state === "next" ? 0 : m.node.id === selected ? 1 : m.state === "off" ? 2 : 3;
   const marks = cam
-    ? [
-        ...model.targets.filter((t) => t.node && onMainTree(t.node)).map((t) => ({ node: t.node!, state: t.state as MarkState, num: String(t.order) })),
-        ...model.offNodes
-          .filter((node) => node.kind === "notable" || node.kind === "keystone")
-          .map((node) => ({ node, state: "off" as MarkState, num: "!" })),
-      ]
-        .map((m) => ({ ...m, l: cam.px + m.node.x * cam.z, t: cam.py + m.node.y * cam.z }))
-        .filter((m) => m.l > -40 && m.t > -40 && m.l < w + 40 && m.t < h + 40)
-        .filter((m) => {
-          const side = cmp ? (m.l < cut ? "mine" : "plan") : mode;
-          if (mode === "all") return true;
-          if (side === "mine") return m.state === "done" || m.state === "next" || m.state === "off";
-          return m.state !== "off";
-        })
+    ? keepApart(
+        [
+          ...model.badges.map((t) => ({ node: t.node!, state: t.state as MarkState, order: t.order, num: String(t.order) })),
+          ...model.offNodes
+            .filter((node) => node.kind === "notable" || node.kind === "keystone")
+            .map((node) => ({ node, state: "off" as MarkState, order: 0, num: "!" })),
+        ]
+          .map((m) => ({ ...m, l: cam.px + m.node.x * cam.z, t: cam.py + m.node.y * cam.z }))
+          .filter((m) => m.l > -40 && m.t > -40 && m.l < w + 40 && m.t < h + 40)
+          .filter((m) => {
+            const side = cmp ? (m.l < cut ? "mine" : "plan") : mode;
+            if (mode === "all") return true;
+            if (side === "mine") return m.state === "done" || m.state === "next" || m.state === "off";
+            return m.state !== "off";
+          })
+          .sort((a, b) => rank(a) - rank(b) || a.order - b.order),
+        BADGE_W,
+        BADGE_H,
+      )
         .map((m) => ({ ...m, look: cmp && m.l >= cut && m.state === "done" ? "plan" : m.state }))
+        .reverse()
     : [];
 
   const sel = selected ? tree.byId.get(selected) : undefined;
@@ -378,7 +392,7 @@ export function TreeView({
                 <i className="ring off" />
                 계획 밖
               </span>
-              <span className="hint">{cmp ? "가운데 슬라이더를 드래그해 비교 · 빈 화면을 드래그해 이동 · 휠로 확대/축소" : "숫자는 찍는 순서 · 드래그해 이동 · 휠로 확대/축소"}</span>
+              <span className="hint">{cmp ? "가운데 슬라이더를 드래그해 비교 · 빈 화면을 드래그해 이동 · 휠로 확대/축소" : "숫자는 찍는 순서 · 겹치는 숫자는 확대하면 보여요 · 드래그해 이동 · 휠로 확대/축소"}</span>
             </div>
           </div>
           <p className="rm-foot">
