@@ -1,6 +1,8 @@
 import {
   aiHeadline, aiWhy, lookForText, RARITY_COLOR, reviewFoot, roomText, verdictTone, type GearReview, type SlotView,
 } from "../../shared/gear";
+import { useIcons } from "../../shared/icons";
+import { SlotIcon } from "./SlotGrid";
 
 function Pips({ used, max }: { used: number; max: number }) {
   return (
@@ -89,12 +91,11 @@ export function SidePanel({
   onAsk: (again: boolean) => void;
 }) {
   const color = slot.item ? RARITY_COLOR[slot.item.rarity] : undefined;
+  const icons = useIcons();
   return (
     <aside className="panel gr-side" aria-label="고른 장비와 개별 리뷰">
       <div className="gr-side-head">
-        <span className="gr-icon" aria-hidden="true">
-          <span className="gr-part">{slot.partKo}</span>
-        </span>
+        <SlotIcon slot={slot} icons={icons} />
         <div className="gr-min">
           <p className={`gr-side-verdict ${verdictTone(slot.verdict)}`}>{slot.verdictKo}</p>
           <p className="gr-side-name" style={{ color }}>

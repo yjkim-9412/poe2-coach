@@ -1,10 +1,18 @@
 // 스킬 젬: when each planned gem opens up, on a level track and stage by stage.
 
 import { gemStatus, nameOf, nextGemLevel, type GemStatus } from "../../shared/format";
+import { GameArt } from "../../shared/GameArt";
+import { gemIcon, useIcons, type IconTable } from "../../shared/icons";
 import type { Marks, ResolvedPlan, ResolvedSkill } from "../../shared/types";
 import { GemShape } from "./parts";
 
 const TONE: Record<GemStatus, "done" | "next" | "later"> = { 완료: "done", 다음: "next", 예정: "later" };
+
+/** The gem's own picture, dimmed while it is still ahead; the drawn gem shape without one. */
+function GemIcon({ icons, name, size, tone }: { icons: IconTable | null; name: string; size: number; tone: "done" | "next" | "later" }) {
+  const dim = tone === "later" ? { opacity: 0.45, filter: "grayscale(0.7)" } : undefined;
+  return <GameArt src={gemIcon(icons, name)} size={size} style={dim} fallback={<GemShape size={size} tone={tone} />} />;
+}
 
 interface Gem {
   skill: ResolvedSkill;
@@ -39,6 +47,7 @@ export function GemsView({
   level: number;
   onMark: (id: string, done: boolean) => void;
 }) {
+  const icons = useIcons();
   const nextLevel = nextGemLevel(plan.stages.flatMap((s) => s.skills.map((k) => k.fromLevel)), level);
   const gems: Gem[] = plan.stages.flatMap((s, stage) =>
     [...s.skills]
@@ -89,7 +98,7 @@ export function GemsView({
 
       {fresh && (
         <section className="rm-fresh" aria-label="다음 젬">
-          <GemShape size={56} tone="next" />
+          <GemIcon icons={icons} name={fresh.skill.nameEn} size={56} tone="next" />
           <div className="rm-hero-text">
             <p className="rm-callout-kicker">
               레벨 {fresh.skill.fromLevel} · {fresh.skill.fromLevel <= level ? "지금 사용 가능" : "다음 해금 예정"}
@@ -124,7 +133,7 @@ export function GemsView({
             <div className="rm-gem-grid">
               {here.map((g) => (
                 <div key={`${g.skill.gameId}-${g.skill.fromLevel}`} className={`rm-gem state-${TONE[g.status]}`}>
-                  <GemShape size={44} tone={TONE[g.status]} />
+                  <GemIcon icons={icons} name={g.skill.nameEn} size={44} tone={TONE[g.status]} />
                   <div className="rm-ach-text">
                     <span className="small dim">
                       레벨 {g.skill.fromLevel}부터 · {g.skill.nameEn}
@@ -134,7 +143,7 @@ export function GemsView({
                       <span className="rm-supports">
                         {g.skill.supports.map((p) => (
                           <span key={p.gameId}>
-                            <i aria-hidden="true" />
+                            <GameArt src={gemIcon(icons, p.nameEn)} size={18} fallback={<i aria-hidden="true" />} />
                             {p.nameEn}
                           </span>
                         ))}
@@ -151,7 +160,7 @@ export function GemsView({
       })}
 
       <p className="rm-foot">
-        젬 아이콘은 공식 트리 데이터에 없어서 보석 모양으로 표시해요 · 지난 레벨의 젬은 자동으로 완료되고, 현재 차례의 젬은 직접 체크할 수 있어요
+        젬 그림은 GGG 이미지 서버에서 불러와요. 그림이 없거나 인터넷이 끊기면 보석 모양으로 보여요 · 지난 레벨의 젬은 자동으로 완료되고, 현재 차례의 젬은 직접 체크할 수 있어요
       </p>
     </div>
   );

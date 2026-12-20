@@ -1,12 +1,18 @@
+import { GameArt } from "../../shared/GameArt";
 import { RARITY_COLOR, SLOT_AREA, verdictTone, type GearSlot, type SlotView } from "../../shared/gear";
+import { itemIcon, useIcons, type IconTable } from "../../shared/icons";
 
-function SlotIcon({ slot }: { slot: SlotView }) {
+/** The item's picture; a rarity-coloured square without one. */
+export function SlotIcon({ slot, icons }: { slot: SlotView; icons: IconTable | null }) {
   const color = slot.item ? RARITY_COLOR[slot.item.rarity] : "#6B5E45";
+  const square = (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="1.6">
+      <rect x="4" y="4" width="16" height="16" rx="3" />
+    </svg>
+  );
   return (
     <span className="gr-icon" aria-hidden="true">
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="1.6">
-        <rect x="4" y="4" width="16" height="16" rx="3" />
-      </svg>
+      <GameArt src={slot.item ? itemIcon(icons, slot.item) : null} fallback={square} />
     </span>
   );
 }
@@ -24,6 +30,7 @@ export function SlotGrid({
   hideChanges: boolean;
   onPick: (slot: GearSlot) => void;
 }) {
+  const icons = useIcons();
   return (
     <div className="gr-grid">
       {slots.map((s) => (
@@ -37,7 +44,7 @@ export function SlotGrid({
           onClick={() => onPick(s.slot)}
         >
           <span className="gr-part">{s.partKo}</span>
-          <SlotIcon slot={s} />
+          <SlotIcon slot={s} icons={icons} />
           <span className="gr-name" style={{ color: s.item ? RARITY_COLOR[s.item.rarity] : undefined }}>
             {s.nameKo}
           </span>
