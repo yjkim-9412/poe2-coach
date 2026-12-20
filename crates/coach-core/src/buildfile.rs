@@ -244,7 +244,7 @@ impl std::fmt::Display for WriteError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             WriteError::NotOurs(p) => write!(f, "'{}' 파일은 앱이 만든 파일이 아니라서 덮어쓰지 않았어요.", p.display()),
-            WriteError::Io(e) => write!(f, "가이드 파일을 쓰지 못했어요: {e}"),
+            WriteError::Io(e) => write!(f, "가이드 파일을 저장하지 못했어요: {e}"),
         }
     }
 }

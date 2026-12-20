@@ -17,6 +17,9 @@ pub enum NeedsOpen {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrbRule {
     pub id: String,
+    /// How precious the orb is, 1 = most common (design 2026-12-19-item-eval-tiers 5.7). Set by hand
+    /// instead of prices; only the AI request uses it. Re-check each league.
+    pub rarity_rank: u8,
     pub name_ko: String,
     pub name_en: String,
     pub rarities: Vec<Rarity>,

@@ -1,8 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
-import { api, errorText } from "../shared/api";
-import { useEvent } from "../shared/useEvent";
-import { BUILD_NEEDS_RESTART, gemStatus, nameOf, nextGemLevel, slotLabel, stageProgressText, targetTaken } from "../shared/format";
-import type { BuildEntry, Issue, Marks, ProgressView, ResolvedPlan, ResolvedStage, Roadmap } from "../shared/types";
+import { useState } from "react";
+import { api } from "../shared/api";
+import { gemStatus, nameOf, nextGemLevel, slotLabel, stageProgressText, STRONG_LABEL, timeText } from "../shared/format";
+import type {
+  BuildEntry, Issue, ItemEval, Marks, ProgressView, ResolvedKeyItem, ResolvedPlan, ResolvedStage, Roadmap, TargetProgress,
+} from "../shared/types";
+import {
+  sentText, statusOf, StatusLine, useCharacterImport, useItemEvals, useSelectedBuild, XmlFileButton, type Status,
+} from "./common";
 
 function Issues({ title, issues, tone }: { title: string; issues: Issue[]; tone: "error" | "warn" }) {
   if (issues.length === 0) return null;
@@ -25,7 +29,7 @@ function BuildPicker({ builds, selected, onSelect }: { builds: BuildEntry[]; sel
       <div className="panel">
         <p className="head">아직 빌드가 없어요</p>
         <p className="line">
-          Claude나 Codex에게 <code>%USERPROFILE%\POE2Coach</code> 폴더에서 빌드를 조사해 달라고 하세요. 만든 파일이 여기에
+          Claude나 Codex에게 <code>%USERPROFILE%\POE2Coach</code> 폴더에서 빌드를 조사해 달라고 해 보세요. 만든 파일이 여기에
           바로 나타나요.
         </p>
       </div>
@@ -106,17 +110,73 @@ function Slots({ stage }: { stage: ResolvedStage }) {
   );
 }
 
-function Targets({ stage, marks, onMark }: { stage: ResolvedStage; marks: Marks; onMark: OnMark }) {
+/** When the evaluation key last found this key item under this build (★ 강력 추천); `evals` come newest first. */
+function foundAt(evals: ItemEval[], build: string | null, k: ResolvedKeyItem): string | null {
+  const hit = evals.find((e) => {
+    const strong = e.app?.strong;
+    return e.build === build && strong?.kind === "keyItem" && strong.nameKo === k.nameKo;
+  });
+  return hit?.at ?? null;
+}
+
+/** The build file's key items, and which ones the evaluation key has found. */
+function KeyItems({ plan, build }: { plan: ResolvedPlan; build: string | null }) {
+  const evals = useItemEvals() ?? [];
+  const items = plan.keyItems ?? [];
+  if (items.length === 0) return null;
+  const rows = items.map((k) => ({ k, at: foundAt(evals, build, k) }));
+  return (
+    <section className="section">
+      <h2>핵심 아이템</h2>
+      <p className="small muted">
+        핵심 아이템 {items.length}개 중 {rows.filter((r) => r.at).length}개 발견 · 빌드 파일에 적힌 아이템이에요. 주우면 게임
+        화면에 {STRONG_LABEL}으로 바로 알려 드려요.
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th>부위</th>
+            <th>아이템</th>
+            <th>종류</th>
+            <th>언제부터</th>
+            <th>이유</th>
+            <th>상태</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(({ k, at }) => (
+            <tr key={`${k.item.slot}-${k.item.ref}`}>
+              <td>{slotLabel(k.item.slot)}</td>
+              <td>
+                <strong>{k.nameKo}</strong>
+              </td>
+              <td>
+                {k.item.kind === "unique" ? "고유" : "베이스"}
+                {k.item.min_item_level && ` · 아이템 레벨 ${k.item.min_item_level} 이상`}
+              </td>
+              <td>{k.item.from_stage ? (plan.stages[k.item.from_stage - 1]?.titleKo ?? `${k.item.from_stage}단계`) : "처음부터"}</td>
+              <td>{k.item.why_ko}</td>
+              <td className={at ? "fit-fit" : "muted"}>{at ? `✓ 발견 · ${timeText(at, true)}` : "● 아직"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+/** Taken and in-tree flags come from the app's roadmap, as on the 패시브 로드맵 tab. */
+function Targets({ stage, flags, onMark }: { stage: ResolvedStage; flags: Map<string, TargetProgress>; onMark: OnMark }) {
   return (
     <div className="list">
       {stage.targets.map((t, i) => {
         // A node in the pasted tree stays taken whatever the box says, so its box is not offered.
-        const inTree = !marks.targets_done.includes(t.nodeId) && targetTaken(marks, t.nodeId);
+        const inTree = flags.get(t.nodeId)?.inTree ?? false;
         return (
           <label key={t.nodeId} className="check panel">
             <input
               type="checkbox"
-              checked={targetTaken(marks, t.nodeId)}
+              checked={flags.get(t.nodeId)?.taken ?? false}
               disabled={inTree}
               onChange={(e) => onMark(t.nodeId, e.target.checked)}
             />
@@ -134,41 +194,22 @@ function Targets({ stage, marks, onMark }: { stage: ResolvedStage; marks: Marks;
 
 /** Pasting a PoB code of the player's own character (spec 6.7.1). */
 function CharacterPaste({ marks, roadmap, onChange }: { marks: Marks; roadmap: Roadmap | null; onChange: () => void }) {
-  const [code, setCode] = useState("");
-  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const { code, setCode, result, importCode, clearTree } = useCharacterImport(onChange);
   const tree = marks.character;
-
-  const run = async (action: Promise<void>, ok: string) => {
-    try {
-      await action;
-      setCode("");
-      setResult({ ok: true, text: ok });
-    } catch (e) {
-      setResult({ ok: false, text: errorText(e) });
-    }
-    onChange();
-  };
-
-  // Reads the file here; the text goes the same way as a pasted one.
-  const openFile = async (input: HTMLInputElement) => {
-    const file = input.files?.[0];
-    input.value = "";
-    if (file) setCode(await file.text());
-  };
 
   return (
     <section className="section">
-      <h2>내 캐릭터 맞춰 보기</h2>
+      <h2>내 캐릭터 비교하기</h2>
       <p className="small muted">
         PoB나 Solved Exile에서 내 캐릭터의 빌드 코드를 복사해 붙여 넣거나 내보낸 <code>.xml</code> 파일을 열면 찍은
-        노드를 목표와 비교해요. 코드는 AI에 보내지 않아요.
+        노드를 목표와 비교해요. 코드는 내 PC에서만 처리되며 AI로 전송하지 않아요.
       </p>
       {tree && (
         <p className="small">
           {tree.level ? `레벨 ${tree.level} ` : ""}캐릭터 트리 · 찍은 노드 {tree.nodes.length}개
-          {tree.unknown > 0 && ` · 지금 게임 데이터에 없는 노드 ${tree.unknown}개는 뺐어요`}
-          {roadmap?.offPlan != null && ` · 계획 밖 노드 ${roadmap.offPlan}개`}{" "}
-          <button type="button" className="link" onClick={() => void run(api.clearCharacterTree(), "붙여 넣은 트리를 지웠어요.")}>
+          {tree.unknown > 0 && ` · 현재 게임 데이터에 없는 노드 ${tree.unknown}개는 뺐어요`}
+          {roadmap?.offPlan != null && ` · 계획 밖 노드 ${roadmap.offPlan.length}개`}{" "}
+          <button type="button" className="link" onClick={() => void clearTree()}>
             지우기
           </button>
         </p>
@@ -183,51 +224,21 @@ function CharacterPaste({ marks, roadmap, onChange }: { marks: Marks; roadmap: R
           value={code}
           onChange={(e) => setCode(e.target.value)}
         />
-        <label className="file-button">
-          .xml 열기
-          <input type="file" accept=".xml,.txt" onChange={(e) => void openFile(e.target)} />
-        </label>
-        <button type="button" disabled={!code.trim()} onClick={() => void run(api.importCharacterTree(code), "트리를 맞춰 봤어요.")}>
-          맞춰 보기
+        <XmlFileButton onText={setCode} />
+        <button type="button" disabled={!code.trim()} onClick={() => void importCode()}>
+          비교하기
         </button>
       </div>
-      {result && (
-        <p className={`message ${result.ok ? "ok" : "error"}`} role="status">
-          {result.text}
-        </p>
-      )}
+      <StatusLine status={result} />
     </section>
   );
 }
 
 export function BuildTab({ progress }: { progress: ProgressView | null }) {
-  const [builds, setBuilds] = useState<BuildEntry[]>([]);
-  const [selected, setSelected] = useState<string | null>(null);
-  const [plan, setPlan] = useState<ResolvedPlan | null>(null);
-  const [marks, setMarks] = useState<Marks>({ targets_done: [], gems_done: [], character: null });
-  const [roadmap, setRoadmap] = useState<Roadmap | null>(null);
+  const level = progress?.level ?? 0;
+  const { builds, selected, plan, marks, roadmap, refresh, refreshMarks, markTarget, markGem } = useSelectedBuild(level);
   const [stageIndex, setStageIndex] = useState<number | null>(null);
-  const [sendResult, setSendResult] = useState<{ ok: boolean; text: string } | null>(null);
-
-  const refresh = useCallback(async () => {
-    const [b, s, p, m, r] = await Promise.all([
-      api.listBuilds(), api.getSettings(), api.getPlan(), api.getMarks(), api.getRoadmap(),
-    ]);
-    setBuilds(b);
-    setSelected(s.selected_build);
-    setPlan(p);
-    setMarks(m);
-    setRoadmap(r);
-  }, []);
-
-  const refreshMarks = useCallback(async () => {
-    const [m, r] = await Promise.all([api.getMarks(), api.getRoadmap()]);
-    setMarks(m);
-    setRoadmap(r);
-  }, []);
-
-  useEffect(() => void refresh(), [refresh]);
-  useEvent("builds-changed", () => void refresh());
+  const [sendResult, setSendResult] = useState<Status | null>(null);
 
   const select = async (file: string) => {
     setSendResult(null);
@@ -236,38 +247,28 @@ export function BuildTab({ progress }: { progress: ProgressView | null }) {
     await refresh();
   };
 
-  const marked = (action: Promise<void>) => void action.then(refreshMarks);
-  const markGem: OnMark = (id, done) => marked(api.markGem(id, done));
-  const markTarget: OnMark = (id, done) => marked(api.markTarget(id, done));
-
-  const run = async (action: Promise<string>) => {
-    try {
-      setSendResult({ ok: true, text: await action });
-    } catch (e) {
-      setSendResult({ ok: false, text: errorText(e) });
-    }
-  };
-  const send = () =>
-    run(api.sendToGame().then((path) => `게임에 보냈어요: ${path}${BUILD_NEEDS_RESTART ? " · 게임을 다시 시작하면 반영돼요" : ""}`));
+  const run = async (action: Promise<string>) => setSendResult(await statusOf(action));
+  const send = () => run(api.sendToGame().then(sentText));
   const openInSolvedExile = () =>
     run(
       api
         .openInSolvedExile()
-        .then(() => "빌드 코드를 복사하고 Solved Exile을 열었어요. Import → Paste code or link에 붙여 넣으세요."),
+        .then(() => "빌드 코드를 복사하고 Solved Exile을 열었어요. Import → Paste code or link에 붙여 넣어 주세요."),
     );
 
   const entry = builds.find((b) => b.file === selected) ?? null;
-  const level = progress?.level ?? 0;
   const current = progress?.stage ?? null;
   const shownIndex = stageIndex ?? current ?? 0;
   const stage = plan?.stages[shownIndex] ?? null;
+  const hasCode = Boolean(plan?.plan.pob_code?.trim());
+  const flags = new Map(roadmap?.targets.map((t) => [t.nodeId, t]));
 
   return (
     <>
       <section className="section">
         <h2>빌드 고르기</h2>
         <BuildPicker builds={builds} selected={selected} onSelect={(f) => void select(f)} />
-        {entry && <Issues title="고쳐야 가이드를 쓸 수 있어요" issues={entry.errors} tone="error" />}
+        {entry && <Issues title="오류를 해결해야 가이드를 사용할 수 있어요" issues={entry.errors} tone="error" />}
         {entry && <Issues title="참고할 점" issues={entry.warnings} tone="warn" />}
       </section>
 
@@ -285,8 +286,8 @@ export function BuildTab({ progress }: { progress: ProgressView | null }) {
             </div>
             <button
               type="button"
-              disabled={!plan.plan.pob_code?.trim()}
-              title={plan.plan.pob_code?.trim() ? "빌드 코드를 복사하고 Solved Exile을 열어요" : "이 빌드에는 PoB 코드가 없어요"}
+              disabled={!hasCode}
+              title={hasCode ? "빌드 코드를 복사하고 Solved Exile을 열어요" : "이 빌드에는 PoB 코드가 없어요"}
               onClick={() => void openInSolvedExile()}
             >
               Solved Exile에서 열기
@@ -295,19 +296,17 @@ export function BuildTab({ progress }: { progress: ProgressView | null }) {
               게임에 가이드 보내기
             </button>
           </div>
-          {sendResult && (
-            <p className={`message ${sendResult.ok ? "ok" : "error"}`} role="status">
-              {sendResult.text}
-            </p>
-          )}
+          <StatusLine status={sendResult} />
 
           <CharacterPaste marks={marks} roadmap={roadmap} onChange={() => void refreshMarks()} />
+
+          <KeyItems plan={plan} build={selected} />
 
           <div className="stages" role="group" aria-label="레벨 구간">
             {plan.stages.map((s, i) => (
               <button key={i} type="button" aria-pressed={i === shownIndex} onClick={() => setStageIndex(i)}>
-                레벨 {s.levels[0]}–{s.levels[1]} · {s.titleKo}
-                {i === current && " · 지금"}
+                레벨 {s.levels[0]}~{s.levels[1]} · {s.titleKo}
+                {i === current && " · 현재 단계"}
                 {roadmap?.stages[i] && ` · ${stageProgressText(roadmap.stages[i])}`}
               </button>
             ))}
@@ -331,7 +330,7 @@ export function BuildTab({ progress }: { progress: ProgressView | null }) {
                   {roadmap?.stages[shownIndex] && `${stageProgressText(roadmap.stages[shownIndex])} · `}
                   찍은 노드는 표시해 두거나 위에 빌드 코드를 붙여 넣으면 레벨업 카드가 다음 목표로 넘어가요.
                 </p>
-                <Targets stage={stage} marks={marks} onMark={markTarget} />
+                <Targets stage={stage} flags={flags} onMark={markTarget} />
               </section>
               {stage.tipsKo.length > 0 && (
                 <section className="section">

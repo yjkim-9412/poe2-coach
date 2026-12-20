@@ -107,7 +107,7 @@ fn each_stage_counts_its_taken_targets_from_checks_and_the_pasted_tree() {
     let plan = example();
     let mut marks = marks_with(&character_code("Monk", "", 20, &[hash("Mystic Stance")]), &plan);
     marks.targets_done.insert(id("Lightning Rod"));
-    let r = roadmap(&plan, &marks);
+    let r = roadmap(&plan, &marks, 20);
     let none = |done, total| StageProgress { targets_done: done, targets_total: total, path_taken: 0, path_total: 0 };
     assert_eq!(r.stages, vec![none(1, 3), none(1, 2)]);
     assert_eq!(r.off_plan, None, "a plan without paths has no off-plan count");
@@ -117,10 +117,41 @@ fn each_stage_counts_its_taken_targets_from_checks_and_the_pasted_tree() {
 fn a_stage_path_is_counted_and_nodes_outside_every_stage_are_off_plan() {
     let plan = example_with_path();
     let code = character_code("Monk", "Acolyte of Chayula", 20, &[hash("Mystic Stance"), SMALL_A, SMALL_B]);
-    let r = roadmap(&plan, &marks_with(&code, &plan));
+    let r = roadmap(&plan, &marks_with(&code, &plan), 20);
     assert_eq!(r.stages[0], StageProgress { targets_done: 1, targets_total: 3, path_taken: 2, path_total: 4 });
-    assert_eq!(r.off_plan, Some(1));
-    assert_eq!(roadmap(&plan, &Marks::default()).off_plan, None, "nothing pasted, nothing off-plan");
+    assert_eq!(r.off_plan, Some(vec![id_of_hash(SMALL_B)]));
+    assert_eq!(roadmap(&plan, &Marks::default(), 20).off_plan, None, "nothing pasted, nothing off-plan");
+}
+
+#[test]
+fn each_target_says_whether_it_is_taken_and_whether_the_pasted_tree_has_it() {
+    let plan = example();
+    let mut marks = marks_with(&character_code("Monk", "", 20, &[hash("Mystic Stance")]), &plan);
+    marks.targets_done.insert(id("Lightning Rod"));
+    let r = roadmap(&plan, &marks, 20);
+    let in_order: Vec<String> = plan.stages.iter().flat_map(|s| &s.targets).map(|t| t.node_id.clone()).collect();
+    assert_eq!(r.targets.iter().map(|t| t.node_id.clone()).collect::<Vec<_>>(), in_order);
+    let t = |name: &str| r.targets.iter().find(|t| t.node_id == id(name)).unwrap();
+    assert_eq!((t("Mystic Stance").taken, t("Mystic Stance").in_tree), (true, true));
+    assert_eq!((t("Lightning Rod").taken, t("Lightning Rod").in_tree), (true, false));
+    assert_eq!((t("Lightning Quick").taken, t("Lightning Quick").in_tree), (false, false));
+}
+
+#[test]
+fn the_roadmap_names_the_targets_the_level_up_card_names() {
+    let plan = example();
+    let r = roadmap(&plan, &Marks::default(), 20);
+    assert_eq!(r.current_stage, Some(0));
+    // floor((20 - 1) * 3 / 30) = 1 and floor((21 - 1) * 3 / 30) = 2 targets of the stage count as passed.
+    assert_eq!(r.next_target, Some(id("Lightning Quick")));
+    assert_eq!(r.next_at_level_up, Some(id("Order of the Keepers")));
+    assert_eq!(roadmap(&plan, &Marks::default(), 30).next_at_level_up, Some(id("Lightning Rod")), "level 31 is stage 2");
+}
+
+#[test]
+fn without_a_level_there_is_no_stage_and_no_next_target() {
+    let r = roadmap(&example(), &Marks::default(), 0);
+    assert_eq!((r.current_stage, r.next_target, r.next_at_level_up), (None, None, None));
 }
 
 /// "Copy build code" from app.solvedexile.com/poe2 (empty Monk, 2026-12-19): a plain PoB2 code.

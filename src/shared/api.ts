@@ -1,8 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
-  AccountView, BuildEntry, ChatAi, ChatReply, HistoryLine, ItemEval, Marks, Provider, ProgressView, ResolvedPlan, Roadmap,
-  Settings,
+  AccountView, BuildEntry, ChatAi, ChatReply, EvalModeNow, HistoryLine, ItemEval, ItemEvalMode, Marks, Provider, ProgressView,
+  ResolvedPlan, Roadmap, Settings,
 } from "./types";
 
 /** The app's commands (src-tauri/src/commands.rs). Failures reject with a Korean message. */
@@ -28,6 +28,8 @@ export const api = {
   listEvents: (day: string) => invoke<HistoryLine[]>("list_events", { day }),
   /** Newest first. */
   listItemEvals: () => invoke<ItemEval[]>("list_item_evals"),
+  /** With the settings tab's unsaved choice, or the saved one when left out. */
+  evalModeNow: (mode?: ItemEvalMode, evalLevel?: number) => invoke<EvalModeNow>("eval_mode_now", { mode, evalLevel }),
   /**
    * The AIs' sign-in and usage as last checked. Checks again in the background when `refresh` is set or a state is
    * over two minutes old; results come as `ai-accounts`. Sends no question.

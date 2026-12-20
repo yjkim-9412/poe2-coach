@@ -71,6 +71,23 @@ export interface ResolvedPlan {
   plan: BuildPlan;
   ascendancyId: string;
   stages: ResolvedStage[];
+  /** Always sent by the app; optional so plans made in tests can leave it out. */
+  keyItems?: ResolvedKeyItem[];
+}
+
+/** A unique or base the build file names (its `key_items`), with the Korean name looked up. */
+export interface ResolvedKeyItem {
+  /** As in the plan file. */
+  item: {
+    slot: SlotKind;
+    kind: "unique" | "base";
+    ref: string;
+    why_ko: string;
+    /** The stage number (from 1) to look for it from; every stage when absent. */
+    from_stage?: number;
+    min_item_level?: number;
+  };
+  nameKo: string;
 }
 
 export interface Issue {
@@ -91,9 +108,7 @@ export type Card =
   | { kind: "actChanged"; act: ActKey; stageTitle: string | null; tips: string[] }
   /** Sent again with `advice` once the AI answers. */
   | { kind: "repeatedDeath"; areaId: string; count: number; advice?: string }
-  | { kind: "itemPending" }
-  /** `reused`: the saved answer to the same question, shown without asking the AI again. */
-  | { kind: "itemResult"; verdict: ItemVerdict; openSlots: OpenSlots; reused: boolean }
+  | ({ kind: "itemResult" } & ItemCard)
   | { kind: "noItem" }
   | { kind: "error"; messageKo: string };
 
@@ -114,6 +129,90 @@ export interface ItemVerdict {
   orb: string;
   orb_reason: string;
   summary: string;
+  /** Detailed mode: whether to use each orb the app counted odds for. */
+  orb_calls?: OrbCall[];
+}
+
+export interface OrbCall {
+  /** The orb's Korean name. */
+  orb: string;
+  apply: boolean;
+  reason: string;
+}
+
+export type AffixKind = "prefix" | "suffix";
+
+/** A strong pick: a key item of the build file, or two of the top three wanted modifiers near the best tier. */
+export type Strong = { kind: "keyItem"; nameKo: string; whyKo: string; rollPct: number | null } | { kind: "highTier" };
+
+/** A wanted modifier of the slot, by rank, and the item's line for it. */
+export interface KeyNumber {
+  labelKo: string;
+  line: string | null;
+  affix: AffixKind | null;
+  tier: number | null;
+  bestTier: number | null;
+}
+
+/** Chances are 0–1 and estimates, except `loseGood`. */
+export interface OrbOdds {
+  orbId: string;
+  nameKo: string;
+  /** null when the free room or the base is unknown. */
+  wanted: number | null;
+  highTier: number | null;
+  ranks: { labelKo: string; chance: number; highTier: number; blocked: AffixKind | null }[];
+  /** Chaos and annulment: the chance a wanted modifier is the one removed. */
+  loseGood: number | null;
+}
+
+/** The quick mode's orb: transmutation or augmentation. */
+export interface ShortOrb {
+  orbId: string;
+  nameKo: string;
+  apply: boolean;
+  lineKo: string;
+}
+
+/** The app's own verdict (crates/coach-core/src/judge.rs). */
+export interface AppEval {
+  strong: Strong | null;
+  fit: Fit;
+  keyNumbers: KeyNumber[];
+  lineKo: string;
+  orbOdds: OrbOdds[];
+  /** What `highTier` counts, such as "상위 등급(3~4등급)". */
+  highTierKo: string;
+  shortOrb: ShortOrb | null;
+  notesKo: string[];
+}
+
+/** One modifier of the item as the app read it. */
+export interface ReadMod {
+  text: string;
+  affix: AffixKind | null;
+  /** From an advanced copy (Ctrl+Alt+C) only. */
+  tier: number | null;
+  /** The best tier of its kind at the item level. */
+  bestTier: number | null;
+  /** Tied to a modifier that can roll on the base. */
+  known: boolean;
+}
+
+/** What the AI adds: nothing in the quick mode. `reused`: the saved answer to the same question. */
+export type AiPart =
+  | { state: "off" }
+  | { state: "waiting" }
+  | { state: "answered"; verdict: ItemVerdict; reused: boolean }
+  | { state: "failed"; messageKo: string };
+
+export interface ItemCard {
+  item: ParsedItem;
+  stageTitle: string;
+  app: AppEval;
+  mods: ReadMod[];
+  openSlots: OpenSlots;
+  ai: AiPart;
 }
 
 /** Free affix slots; null when the copy was not advanced (Ctrl+Alt+C) or the item has no affixes to add. */
@@ -144,14 +243,19 @@ export interface ParsedItem {
   advanced: boolean;
 }
 
-/** One line of history/items.jsonl. */
+/** One line of history/items.jsonl. Lines from before the quick mode have no `app` or `mods`. */
 export interface ItemEval {
   at: string;
   build: string | null;
   stage: string;
   item: ParsedItem;
   openSlots: OpenSlots;
-  verdict: ItemVerdict;
+  app?: AppEval;
+  mods?: ReadMod[];
+  /** The AI's answer; null in the quick mode, which is how a quick record is told apart. */
+  verdict: ItemVerdict | null;
+  /** "app" in the quick mode, else the AI tool. */
+  model?: string;
 }
 
 export interface ProgressView {
@@ -169,11 +273,18 @@ export type Corner = "top_right" | "middle_right" | "top_left";
 export type CardMode = "overlay" | "toast";
 
 /** As in settings.json. */
+export type ItemEvalMode = "auto" | "level" | "short" | "detailed";
+
 export interface Settings {
   log_path: string;
   corner: Corner;
   hotkey_eval: string;
+  /** Evaluates one item in the detailed mode. */
+  hotkey_eval_detailed: string;
   hotkey_toggle: string;
+  item_eval_mode: ItemEvalMode;
+  /** Where the "level" mode turns detailed. */
+  eval_level: number;
   card_mode: CardMode;
   character: string | null;
   selected_build: string | null;
@@ -205,10 +316,28 @@ export interface StageProgress {
   pathTotal: number;
 }
 
+export interface TargetProgress {
+  nodeId: string;
+  /** Checked by hand or in the pasted tree. */
+  taken: boolean;
+  /** In the pasted tree, so a check box cannot undo it. */
+  inTree: boolean;
+}
+
+/** The roadmap figures both tabs show, worked out by the app (crates/coach-core/src/roadmap.rs). */
 export interface Roadmap {
   stages: StageProgress[];
-  /** Taken nodes outside every stage; null without a pasted tree or without paths in the plan. */
-  offPlan: number | null;
+  /** Every target, stage by stage in plan order. */
+  targets: TargetProgress[];
+  /** Taken node ids outside every stage; null without a pasted tree or without paths in the plan. */
+  offPlan: string[] | null;
+  /** The level the next fields are for; 0 while unknown. */
+  level: number;
+  currentStage: number | null;
+  /** What the level-up card names at this level. */
+  nextTarget: string | null;
+  /** What the card will name at the next level-up; null while the level is unknown. */
+  nextAtLevelUp: string | null;
 }
 
 /** One line of the day's history file. */
@@ -281,3 +410,9 @@ export interface ChatAnswer {
 export type ChatReply =
   | ({ kind: "answer" } & ChatAnswer)
   | { kind: "failed"; message: string; skips: Skip[]; retryWith: Provider | null };
+
+/** Whether the evaluation key gives the detailed evaluation now, and why. */
+export interface EvalModeNow {
+  detailed: boolean;
+  whyKo: string;
+}

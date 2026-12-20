@@ -1,13 +1,13 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "poe2-coach/build-plan@1",
+  "$id": "poe2-coach/build-plan@2",
   "title": "POE2 AI 코치 빌드 계획 파일",
   "description": "AI 에이전트가 조사한 공략 빌드를 POE2 AI 코치에 넣는 파일. 노드와 젬은 영어 이름이나 ID로 쓴다. *_ko 필드는 화면에 보이는 한국어다.",
   "type": "object",
   "additionalProperties": false,
   "required": ["format", "name", "researched_by", "sources", "patch", "ascendancy", "summary_ko", "stages"],
   "properties": {
-    "format": { "const": "poe2-coach/build-plan@1" },
+    "format": { "enum": ["poe2-coach/build-plan@2", "poe2-coach/build-plan@1"], "description": "새 파일은 @2. @1 파일도 읽지만 key_items와 wanted_stats가 없다." },
     "name": { "type": "string", "minLength": 1, "description": "빌드 이름. 게임 Build Planner에 'AI코치 - <name>'으로 보인다." },
     "researched_by": { "type": "string", "description": "조사한 에이전트, 예: Codex, Claude Code" },
     "sources": { "type": "array", "items": { "type": "string" }, "description": "조사한 공략 URL 목록" },
@@ -15,6 +15,23 @@
     "ascendancy": { "type": "string", "description": "전직 ID(예: Monk3)나 영어 이름(예: Acolyte of Chayula)" },
     "summary_ko": { "type": "string", "description": "빌드 요약 한두 문단" },
     "pob_code": { "type": "string", "description": "Path of Building 2 빌드 코드(base64 한 줄). 넣는 것을 권장: Solved Exile과 PoB에서 같은 코드로 열리고, pob_tree로 단계별 패시브 전체 경로를 가져온다. 없으면 경고." },
+    "key_items": {
+      "type": "array",
+      "description": "빌드의 핵심 아이템. 주우면 앱이 바로 '강력 추천'을 띄운다. 이름은 poe2-coach-cli find item으로 찾는다.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["slot", "kind", "ref", "why_ko"],
+        "properties": {
+          "slot": { "enum": ["weapon", "offhand", "helmet", "body", "gloves", "boots", "belt", "amulet", "ring1", "ring2"] },
+          "kind": { "enum": ["unique", "base"], "description": "고유 아이템이나 베이스(그 베이스의 일반 아이템)" },
+          "ref": { "type": "string", "minLength": 1, "description": "영어 이름, 예: Sapphire Ring" },
+          "why_ko": { "type": "string", "description": "왜 핵심인지 한 줄" },
+          "from_stage": { "type": "integer", "minimum": 1, "description": "이 단계 번호(1부터)부터 찾는다. 없으면 처음부터." },
+          "min_item_level": { "type": "integer", "minimum": 1, "maximum": 100, "description": "베이스: 이 아이템 레벨 이상만" }
+        }
+      }
+    },
     "stages": {
       "type": "array",
       "minItems": 1,
@@ -43,7 +60,7 @@
         "passives": {
           "type": "array",
           "minItems": 1,
-          "description": "이 단계의 목표 주요 노드(특출·핵심·전직), 찍을 순서대로",
+          "description": "이 단계의 목표 노드(주요·핵심·전직), 찍을 순서대로",
           "items": {
             "type": "object",
             "additionalProperties": false,
@@ -73,7 +90,7 @@
         "slots": {
           "type": "array",
           "minItems": 1,
-          "description": "지금 단계 기준의 장비 기준. 아이템 평가가 이 기준을 쓴다.",
+          "description": "현재 단계에서 아이템을 평가할 때 사용하는 장비 기준",
           "items": {
             "type": "object",
             "additionalProperties": false,
@@ -83,7 +100,20 @@
               "base_types_ko": { "type": "array", "items": { "type": "string" } },
               "wanted_mods_ko": { "type": "array", "minItems": 1, "items": { "type": "string" }, "description": "원하는 옵션, 우선순위 순" },
               "avoid_ko": { "type": "array", "items": { "type": "string" } },
-              "note_ko": { "type": "string" }
+              "note_ko": { "type": "string" },
+              "wanted_stats": {
+                "type": "array",
+                "description": "wanted_mods_ko를 같은 순서로 거래 옵션 번호로 적은 것. 순위 하나가 항목 하나다. 번호는 poe2-coach-cli find stat으로 찾는다.",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["stats"],
+                  "properties": {
+                    "stats": { "type": "array", "minItems": 1, "items": { "type": "integer", "minimum": 0 }, "description": "이 중 하나만 붙어도 맞는다. 예: 원소 저항은 화염·냉기·번개 저항 번호 셋." },
+                    "affix": { "enum": ["prefix", "suffix"], "description": "옵션이 접두·접미 양쪽에 붙을 때 꼭 적는다." }
+                  }
+                }
+              }
             }
           }
         },

@@ -1,7 +1,9 @@
 //! What the app asks Claude (spec 6.8). Only plan, stage and item go out: never a character name.
 
 use crate::item::{AffixKind, OpenSlots, ParsedItem, Rarity};
-use crate::orbs::{slots_for_item_class, OrbRule};
+use crate::judge::{pct, AppEval, Strong};
+use crate::orbs::{orb_rules, slots_for_item_class, OrbRule};
+use crate::reading::Reading;
 use crate::plan::{ResolvedPlan, ResolvedStage, SlotPlan};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -10,12 +12,13 @@ use serde::{Deserialize, Serialize};
 pub const SYSTEM_RULES_KO: &str = "- 받은 정보만 근거로 한다.
 - 옵션이나 오브 효과를 지어내지 않는다.
 - 오브는 받은 목록에서만 고른다.
-- 한국어로, 짧게 답한다.";
+- 한국어로 짧게 답한다.
+- 플레이어에게는 친절하고 자연스러운 해요체로 답한다.";
 
 /// What `orb` holds when no listed orb is worth using.
 pub const NO_ORB: &str = "없음";
 
-const COACH_ROLE: &str = "너는 Path of Exile 2 한국 서버(카카오) 플레이어가 고른 공략 빌드를 따라가도록 돕는 코치야.";
+const COACH_ROLE: &str = "Path of Exile 2 한국 서버(카카오) 플레이어가 고른 공략 빌드를 따라가도록 돕는 코치다.";
 
 fn system_prompt(task: &str) -> String {
     format!("{COACH_ROLE}\n\n규칙:\n{SYSTEM_RULES_KO}\n\n{task}")
@@ -58,6 +61,16 @@ pub struct ItemVerdict {
     pub orb: String,
     pub orb_reason: String,
     pub summary: String,
+    /// The detailed mode: a call for each orb the app counted odds for (design 5.3).
+    #[serde(default)]
+    pub orb_calls: Vec<OrbCall>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OrbCall {
+    pub orb: String,
+    pub apply: bool,
+    pub reason: String,
 }
 
 /// The stage's rules for the slots this item can go in. Empty when the plan says nothing about them.
@@ -98,7 +111,7 @@ fn build_context(plan: &ResolvedPlan, stage: usize) -> String {
     let p = &plan.plan;
     let s = &plan.stages[stage];
     let mut out = format!(
-        "목표 빌드: {}\n전직: {}\n요약: {}\n지금 단계: {} (레벨 {}–{})\n",
+        "목표 빌드: {}\n전직: {}\n요약: {}\n현재 단계: {} (레벨 {}~{})\n",
         p.name, p.ascendancy, p.summary_ko, s.title_ko, s.levels[0], s.levels[1]
     );
     if !s.skills.is_empty() {
@@ -133,7 +146,73 @@ fn rarity_ko(r: Rarity) -> &'static str {
     }
 }
 
-fn item_text(item: &ParsedItem, slots: &OpenSlots) -> String {
+/// What the app read and counted, for the AI to judge orbs by. Its numbers are not to be changed.
+fn app_detail(app: &AppEval) -> String {
+    let mut out = String::from("빌드 순위별 옵션:\n");
+    for (i, k) in app.key_numbers.iter().enumerate() {
+        out.push_str(&format!("{}. {}: {}\n", i + 1, k.label_ko, k.line.as_deref().map_or("없음".into(), |l| l.replace('\n', " / "))));
+    }
+    match &app.strong {
+        Some(Strong::KeyItem { why_ko, .. }) => out.push_str(&format!("앱의 판단: 강력 추천(빌드 핵심 아이템: {why_ko})\n")),
+        Some(Strong::HighTier) => out.push_str("앱의 판단: 강력 추천(원하는 옵션이 높은 등급)\n"),
+        None => {}
+    }
+    if !app.orb_odds.is_empty() {
+        out.push_str("앱이 계산한 오브별 확률(추정치이며 숫자를 바꾸지 않는다):\n");
+    }
+    for o in &app.orb_odds {
+        let mut parts = Vec::new();
+        if let Some(l) = o.lose_good {
+            parts.push(format!("좋은 옵션이 제거될 확률 {}%(정확한 값)", pct(l)));
+        }
+        if let (Some(w), Some(h)) = (o.wanted, o.high_tier) {
+            parts.push(format!("원하는 옵션이 붙을 확률 {}%", pct(w)));
+            parts.push(format!("{}으로 붙을 확률 {}%", app.high_tier_ko, pct(h)));
+        }
+        let ranks: Vec<String> = o
+            .ranks
+            .iter()
+            .map(|r| match r.blocked {
+                Some(side) => format!("{}: {} 자리가 가득 차서 붙을 수 없음", r.label_ko, side.label_ko()),
+                None => format!("{} {}%", r.label_ko, pct(r.chance)),
+            })
+            .collect();
+        if !ranks.is_empty() {
+            parts.push(format!("순위별 {}", ranks.join(", ")));
+        }
+        if parts.is_empty() {
+            parts.push("남은 자리를 확인할 수 없어 확률을 계산하지 못함".into());
+        }
+        out.push_str(&format!("- {}: {}\n", o.name_ko, parts.join(" · ")));
+    }
+    let mut by_rank: Vec<&OrbRule> = orb_rules().iter().collect();
+    by_rank.sort_by_key(|o| o.rarity_rank);
+    let names: Vec<&str> = by_rank.iter().map(|o| o.name_ko.as_str()).collect();
+    out.push_str(&format!("오브 희귀도 순서(흔한 것부터): {}\n", names.join(" < ")));
+    for n in &app.notes_ko {
+        out.push_str(&format!("참고: {n}\n"));
+    }
+    out
+}
+
+/// `[접두, 등급 2 / 이 아이템 레벨의 최고 1]` before a modifier line; empty when nothing is known.
+fn mod_tag(affix: Option<AffixKind>, tier: Option<u8>, best_tier: Option<u8>, known: bool) -> String {
+    let mut tag: Vec<String> = affix.map(|a| a.label_ko().to_string()).into_iter().collect();
+    if !known {
+        tag.push("확인되지 않은 옵션".into());
+    }
+    match (tier, best_tier) {
+        (Some(t), Some(b)) => tag.push(format!("등급 {t} / 이 아이템 레벨의 최고 {b}")),
+        (Some(t), None) => tag.push(format!("등급 {t}")),
+        (None, Some(b)) => tag.push(format!("등급 확인 불가 / 이 아이템 레벨의 최고 {b}")),
+        (None, None) => {}
+    }
+    if tag.is_empty() { String::new() } else { format!("[{}] ", tag.join(", ")) }
+}
+
+/// The item for the AI. With the app's reading (detailed mode) each modifier also carries the side
+/// and best tier the data gives it.
+fn item_text(item: &ParsedItem, slots: &OpenSlots, reading: Option<&Reading>) -> String {
     let mut out = format!("아이템 종류: {} ({})\n", item.item_class, rarity_ko(item.rarity));
     if let Some(name) = &item.name {
         out.push_str(&format!("이름: {name}\n"));
@@ -149,34 +228,29 @@ fn item_text(item: &ParsedItem, slots: &OpenSlots) -> String {
         out.push_str(&format!("고정 속성: {}\n", i.replace('\n', " / ")));
     }
     out.push_str("속성:\n");
-    for m in &item.explicits {
-        let mut tag = Vec::new();
-        match m.affix {
-            Some(AffixKind::Prefix) => tag.push("접두".to_string()),
-            Some(AffixKind::Suffix) => tag.push("접미".to_string()),
-            None => {}
-        }
-        if let Some(t) = m.tier {
-            tag.push(format!("등급 {t}"));
-        }
-        let tag = if tag.is_empty() { String::new() } else { format!("[{}] ", tag.join(", ")) };
-        out.push_str(&format!("- {tag}{}\n", m.text.replace('\n', " / ")));
+    let mods: Vec<(&str, String)> = match reading {
+        Some(r) => r.mods.iter().map(|m| (m.text.as_str(), mod_tag(m.affix, m.tier, m.best_tier, m.known))).collect(),
+        None => item.explicits.iter().map(|m| (m.text.as_str(), mod_tag(m.affix, m.tier, None, true))).collect(),
+    };
+    for (text, tag) in mods {
+        out.push_str(&format!("- {tag}{}\n", text.replace('\n', " / ")));
     }
     match (slots.prefix, slots.suffix) {
         (Some(p), Some(s)) => out.push_str(&format!("남은 자리: 접두 {p}자리, 접미 {s}자리\n")),
         _ if item.advanced => {}
-        _ => out.push_str("남은 자리: 확인 불가(고급 복사 Ctrl+Alt+C가 아니에요)\n"),
+        _ => out.push_str("남은 자리: 확인 불가(고급 복사 Ctrl+Alt+C 필요)\n"),
     }
     out
 }
 
-const ITEM_TASK: &str = "할 일: 받은 아이템이 지금 단계 빌드의 이 칸 기준에 맞는지 평가해.
-- verdict: fit(맞음), maybe(애매), poor(안 맞음)
+const ITEM_TASK: &str = "할 일: 받은 아이템이 현재 빌드 단계의 해당 장비 부위 기준에 맞는지 평가한다.
+- verdict: fit(맞음), maybe(애매함), poor(안 맞음)
 - good_mods: 기준에 맞는 속성과 그 이유
 - weak_mods: 기준에 없거나 약한 속성
 - orb: 받은 오브 목록의 이름을 그대로 쓰거나, 쓸 만한 오브가 없으면 \"없음\"
 - orb_reason: 그 오브를 고른 이유
-- summary: 한 줄 요약";
+- summary: 한 줄 요약
+- orb_calls: '앱이 계산한 오브별 확률'이 있으면 그 오브마다 사용할지(apply)와 이유(reason). 확률은 앱이 준 숫자만 쓰고 바꾸지 않는다. 오브 희귀도 순서도 함께 고려한다. 확률이 없으면 빈 목록";
 
 /// Item evaluation (spec 6.6 #5). `stage` must be an index into `plan.stages`.
 pub fn item_eval_request(
@@ -186,8 +260,36 @@ pub fn item_eval_request(
     slots: &OpenSlots,
     orbs: &[&OrbRule],
 ) -> ItemEvalRequest {
+    item_request(plan, stage, item, slots, orbs, None)
+}
+
+/// The detailed mode's request (design 5.3): the item request plus what the app read and counted.
+pub fn item_eval_request_detailed(
+    plan: &ResolvedPlan,
+    stage: usize,
+    item: &ParsedItem,
+    reading: &Reading,
+    app: &AppEval,
+    orbs: &[&OrbRule],
+) -> ItemEvalRequest {
+    item_request(plan, stage, item, &reading.slots, orbs, Some((reading, app)))
+}
+
+fn item_request(
+    plan: &ResolvedPlan,
+    stage: usize,
+    item: &ParsedItem,
+    slots: &OpenSlots,
+    orbs: &[&OrbRule],
+    detail: Option<(&Reading, &AppEval)>,
+) -> ItemEvalRequest {
     let criteria = slot_criteria(&plan.stages[stage], item);
-    let mut user = format!("{}\n이 칸의 지금 단계 기준:\n{}", item_text(item, slots), slot_lines(&criteria));
+    let text = item_text(item, slots, detail.map(|(r, _)| r));
+    let mut user = format!("{text}\n현재 단계의 장비 부위별 기준:\n{}", slot_lines(&criteria));
+    if let Some((_, app)) = detail {
+        user.push('\n');
+        user.push_str(&app_detail(app));
+    }
     user.push_str(&format!("\n쓸 수 있는 오브(이 중에서만 고르거나 \"{NO_ORB}\"):\n"));
     if orbs.is_empty() {
         user.push_str("- 없음\n");
@@ -211,16 +313,19 @@ pub fn verdict_schema(allowed_orbs: &[String]) -> serde_json::Value {
     }
     let names: Vec<&str> = allowed_orbs.iter().map(String::as_str).chain([NO_ORB]).collect();
     schema["properties"]["orb"]["enum"] = serde_json::json!(names);
+    if let Some(orb) = schema.pointer_mut("/$defs/OrbCall/properties/orb") {
+        orb["enum"] = serde_json::json!(allowed_orbs);
+    }
     schema
 }
 
 /// The verdict in an answer: the JSON object in it, with or without a code fence around it.
 pub fn parse_verdict(answer: &str) -> Result<ItemVerdict, String> {
     let (Some(start), Some(end)) = (answer.find('{'), answer.rfind('}')) else {
-        return Err("답에 JSON이 없어요".into());
+        return Err("응답에 JSON이 없어요".into());
     };
     if end < start {
-        return Err("답에 JSON이 없어요".into());
+        return Err("응답에 JSON이 없어요".into());
     }
     serde_json::from_str(&answer[start..=end]).map_err(|e| format!("평가 JSON을 읽지 못했어요: {e}"))
 }
@@ -231,10 +336,11 @@ pub fn sanitize_verdict(mut v: ItemVerdict, allowed: &[String]) -> ItemVerdict {
         v.orb = NO_ORB.to_string();
         v.orb_reason.clear();
     }
+    v.orb_calls.retain(|c| allowed.contains(&c.orb));
     v
 }
 
-const DEATH_TASK: &str = "할 일: 같은 지역에서 계속 쓰러지는 플레이어에게 지금 단계 빌드 기준으로 점검할 것을 1~2문장으로 알려 줘.";
+const DEATH_TASK: &str = "할 일: 같은 지역에서 계속 쓰러지는 플레이어에게 현재 빌드 단계를 기준으로 점검할 사항을 1~2문장으로 안내한다.";
 
 /// Advice for the repeated-death card (spec 6.5). `stage` must be an index into `plan.stages`.
 pub fn death_advice_request(plan: &ResolvedPlan, stage: usize, area_id: &str, count: u32) -> TextRequest {
@@ -397,16 +503,17 @@ pub fn history_block(history: &[ChatTurn], budget: usize) -> String {
     [HISTORY_HEADER.to_string(), note].into_iter().chain(kept).collect::<Vec<_>>().join("\n")
 }
 
-const CHAT_SYSTEM: &str = "너는 Path of Exile 2 한국 서버(카카오) 플레이어의 코치야. 플레이어가 고른 공략 빌드를 따라가도록 돕고, 보스 공략이나 젬 설명 같은 일반 질문에도 답해.
+const CHAT_SYSTEM: &str = "Path of Exile 2 한국 서버(카카오) 플레이어의 코치다. 플레이어가 고른 공략 빌드를 따라가도록 돕고, 보스 공략이나 젬 설명 같은 일반 질문에도 답한다.
 
 규칙:
-- 한국어로, 짧고 바로 쓸 수 있게 답한다. 마크다운 기호(**, #, 표) 없이 평문으로 쓰고, 목록은 \"- \"로 쓴다.
+- 플레이어에게는 친절하고 자연스러운 해요체로 답한다.
+- 한국어로 짧고 바로 적용할 수 있게 답한다. 마크다운 기호(**, #, 표) 없이 평문으로 쓰고, 목록은 \"- \"로 쓴다.
 - 게임이 패치마다 바뀌니, 수치·패턴·최신 정보가 필요하면 웹 검색을 쓴다. 검색은 아래 POE2 자료 사이트에서만 한다.
 - 웹 검색 결과를 썼으면 답 끝에 \"출처:\" 줄을 두고, 쓴 페이지의 전체 주소(https://…)를 한 줄에 하나씩 적는다.
 - 검색 없이 일반 지식으로 답했으면 답 끝에 \"패치로 바뀌었을 수 있어요\"를 붙인다.
 - 오브 효과는 맥락의 오브 규칙표에 있는 것만 단정한다. 표에 없는 효과는 확실하지 않다고 말한다.
 - 옵션 이름이나 수치를 지어내지 않는다.
-- 플레이어의 빌드와 지금 상황은 맥락과 질문 앞의 [지금 상황]을 본다.";
+- 플레이어의 빌드와 진행 상태는 제공된 맥락과 질문 앞의 [현재 상황]을 참고한다.";
 
 fn orb_table() -> String {
     let mut out = String::from("오브 규칙표(이 효과만 단정한다):\n");
@@ -425,7 +532,7 @@ fn orb_table() -> String {
 }
 
 fn situation(ctx: &ChatContext) -> String {
-    let mut out = String::from("[지금 상황]\n");
+    let mut out = String::from("[현재 상황]\n");
     out.push_str(&if ctx.level > 0 { format!("레벨 {}\n", ctx.level) } else { "레벨 모름\n".to_string() });
     if let Some(area) = &ctx.area_id {
         out.push_str(&format!("지역 {area}\n"));

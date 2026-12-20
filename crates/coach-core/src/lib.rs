@@ -1,12 +1,19 @@
 pub mod agents;
 pub mod buildfile;
 pub mod gamedata;
+pub mod gear;
+pub mod gear_sync;
+pub mod gear_view;
 pub mod item;
+pub mod judge;
 pub mod log;
+pub mod mods;
+pub mod odds;
 pub mod orbs;
 pub mod plan;
 pub mod progress;
 pub mod prompts;
+pub mod reading;
 pub mod pob;
 pub mod roadmap;
 

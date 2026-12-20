@@ -2,13 +2,13 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Claude Code나 Codex가 조사해 넣은 빌드를 게임 안 가이드(`.build`)로 바꾸고, 게임 로그와 복사한 아이템을 보고 한국어로 코칭하는 개인용 Windows 앱을 만든다.
+**Goal:** Claude Code나 Codex가 조사해 넣은 빌드를 게임 내 가이드(`.build`)로 바꾸고, 게임 로그와 복사한 아이템을 보고 한국어로 코칭하는 개인용 Windows 앱을 만든다.
 
-**Architecture:** 순수 로직은 `coach-core` 라이브러리(테스트 가능, Tauri 없음)에 둔다. 에이전트용 검사 프로그램 `poe2-coach-cli`와 Tauri 2 앱(`src-tauri`)이 이 라이브러리를 같이 쓴다. 화면은 React + TypeScript(Vite)로 만든 창 두 개다: 게임 위 알림 카드(`overlay`)와 보조 창(`companion`). Claude 호출은 앱 쪽에만 있고, 요청 내용은 core의 순수 함수가 만든다.
+**Architecture:** 순수 로직은 `coach-core` 라이브러리(테스트 가능, Tauri 없음)에 둔다. 에이전트용 검사 프로그램 `poe2-coach-cli`와 Tauri 2 앱(`src-tauri`)이 이 라이브러리를 같이 쓴다. 화면은 React + TypeScript(Vite)로 만든 창 두 개다: 게임 위 알림 카드(`overlay`)와 코치 창(`companion`). Claude 호출은 앱 쪽에만 있고, 요청 내용은 core의 순수 함수가 만든다.
 
 **Tech Stack:** Rust(1.94.1 이상), Tauri 2, `anthropic` 크레이트(공식 Rust SDK), React 19 + TypeScript + Vite, Vitest, Node 24(데이터 생성 스크립트).
 
-**Spec:** `docs/superpowers/specs/2026-12-19-poe2-ai-coach-design.md` (승인됨, 6.2절은 승인 때 바뀐 빌드 입력 방식). 화면 시안: `docs/mockups/Main.dc.html`(A 코너 알림), `docs/mockups/Companion.dc.html`(C 보조 창).
+**Spec:** `docs/superpowers/specs/2026-12-19-poe2-ai-coach-design.md` (승인됨, 6.2절은 승인 때 바뀐 빌드 입력 방식). 화면 시안: `docs/mockups/Main.dc.html`(A 코너 알림), `docs/mockups/Companion.dc.html`(C 코치 창).
 
 ## Global Constraints
 
@@ -67,10 +67,10 @@ poe2-coach/
 **Interfaces:**
 - Produces:
   - `pub struct PassiveNode { pub id: String, pub hash: u32, pub name: String, pub kind: NodeKind, pub ascendancy: Option<String> }`
-  - `pub enum NodeKind { Small, Notable, Keystone, Other }` (전직 특출 = `Notable` + `ascendancy: Some`)
+  - `pub enum NodeKind { Small, Notable, Keystone, Other }` (전직 주요 패시브 = `Notable` + `ascendancy: Some`)
   - `pub struct Gem { pub game_id: String, pub pob_key: String, pub name: String, pub support: bool }`
   - `pub struct Ascendancy { pub id: String, pub name: String, pub class: String }`
-  - `impl GameData`: `bundled() -> &'static GameData`, `passive_by_id(&str)`, `passive_by_hash(u32)`, `find_passives(name_or_id) -> Vec<&PassiveNode>`(ID가 맞으면 그 노드, 아니면 특출·핵심 이름, 대소문자 무시, 완전 일치), `find_gems(name_or_id) -> Vec<&Gem>`(이름·`game_id`·`pob_key`), `ascendancy(id_or_name) -> Option<&Ascendancy>`, `search(query, limit) -> Vec<SearchHit>`(부분 일치, CLI `find`용)
+  - `impl GameData`: `bundled() -> &'static GameData`, `passive_by_id(&str)`, `passive_by_hash(u32)`, `find_passives(name_or_id) -> Vec<&PassiveNode>`(ID가 맞으면 그 노드, 아니면 주요·핵심 패시브 이름, 대소문자 무시, 완전 일치), `find_gems(name_or_id) -> Vec<&Gem>`(이름·`game_id`·`pob_key`), `ascendancy(id_or_name) -> Option<&Ascendancy>`, `search(query, limit) -> Vec<SearchHit>`(부분 일치, CLI `find`용)
   - `pub struct SearchHit { pub id: String, pub kind: String, pub name: String }`
 
 - [ ] **Step 1: 도구 확인과 저장소 만들기.** `rustc --version`이 1.94.1 이상인지 확인한다(아니면 `rustup update stable`). `%USERPROFILE%\projects\poe2-coach`에서 `git init`을 하고, 이미 있는 `docs/`와 `AI-Coach-Test.build`를 첫 커밋에 넣는다. 워크스페이스 `Cargo.toml`(members 세 개, `resolver = "2"`)과 `coach-core` 라이브러리를 만든다.
@@ -317,7 +317,7 @@ const XML: &str = r#"<PathOfBuilding2><Build className="Monk" ascendClassName="A
 - [ ] **Step 3: 구현.** `AGENTS.md`에 들어갈 절(한국어):
   1. 이 폴더가 무엇인지(POE2 AI 코치가 읽는 빌드 폴더)
   2. 작업 순서: 공략 조사 → `builds\<짧은-영문-이름>.json` 작성 → `validate` → 오류 고치기 → 통과하면 사용자에게 빌드 이름과 출처를 알림
-  3. 규칙: 노드와 젬은 영어 이름이나 ID로 쓴다. `name_ko`는 화면 표시용이다. 출처 URL을 적는다. 기준 패치를 확인한다. 레벨 구간은 1부터 빈틈 없이 잇는다. `slots`는 지금 단계 기준으로 한국어로 쓴다. 목표 노드는 찍을 순서대로 적는다.
+  3. 규칙: 노드와 젬은 영어 이름이나 ID로 쓴다. `name_ko`는 화면 표시용이다. 출처 URL을 적는다. 기준 패치를 확인한다. 레벨 구간은 1부터 빈틈 없이 잇는다. `slots`는 현재 단계 기준으로 한국어로 쓴다. 목표 노드는 찍을 순서대로 적는다.
   4. 파일 형식: 스키마와 `example-plan.json` 경로
   5. `find` 사용법과 검사 프로그램 전체 경로
 
@@ -447,7 +447,7 @@ const XML: &str = r#"<PathOfBuilding2><Build className="Monk" ascendClassName="A
   - `pub struct GameWindow { pub hwnd: isize, pub rect: Rect, pub exe_path: PathBuf }`, `pub fn find_game_window() -> Option<GameWindow>`, `pub fn is_foreground(hwnd: isize) -> bool`
   - Tauri 이벤트 `overlay-visible`(bool)
 
-- [ ] **Step 1: 뼈대 만들기.** Vite React TS(다중 페이지: `overlay.html`, `companion.html`)와 `@tauri-apps/cli`를 저장소 루트에 둔다. `tauri.conf.json`에 창 두 개를 정의한다. `overlay`는 Global Constraints의 오버레이 설정에 `visible: false`를 더한다. `companion`은 일반 창 1100×760이다. 트레이 메뉴는 "보조 창 열기", "오버레이 보이기/숨기기", "종료" 세 가지다. 플러그인: `tauri-plugin-global-shortcut`, `tauri-plugin-single-instance`.
+- [ ] **Step 1: 뼈대 만들기.** Vite React TS(다중 페이지: `overlay.html`, `companion.html`)와 `@tauri-apps/cli`를 저장소 루트에 둔다. `tauri.conf.json`에 창 두 개를 정의한다. `overlay`는 Global Constraints의 오버레이 설정에 `visible: false`를 더한다. `companion`은 일반 창 1100×760이다. 트레이 메뉴는 "코치 창 열기", "오버레이 보이기/숨기기", "종료" 세 가지다. 플러그인: `tauri-plugin-global-shortcut`, `tauri-plugin-single-instance`.
 - [ ] **Step 2: 실패하는 테스트 작성** (`overlay.rs` 안).
 
 ```rust
@@ -509,7 +509,7 @@ const XML: &str = r#"<PathOfBuilding2><Build className="Monk" ascendClassName="A
   - 로그 경로: 설정의 경로에 파일이 없고 게임 창이 있으면 `<게임 exe 폴더>\logs\KakaoClient.txt`(없으면 `Client.txt`)를 쓰고 설정에 저장한다(설계 6.4).
   - `notify`로 `builds\`를 감시한다. 바뀐 파일은 500ms 기다렸다 읽고 `reload_action`을 따른다.
   - 로그 스레드: 시작할 때 `restore(RESTORE_BYTES)` → `Progress::from_restored`, 그다음 250ms마다 `poll`. 나온 카드는 `card_mode`에 따라 오버레이 이벤트나 Windows 알림(`tauri-plugin-notification`)으로 보내고 사건 기록에 쓴다.
-  - 로그 파일이 없으면 `progress-changed`에 "로그를 못 찾았어요" 상태를 실어 보낸다.
+  - 로그 파일이 없으면 `progress-changed`에 "게임 로그 미연결" 상태를 실어 보낸다.
 - [ ] **Step 4: 통과 확인.** `cargo test -p poe2-coach` 통과.
 - [ ] **Step 5: 수동 확인.** (화면은 Task 10 전이라 개발자 도구 콘솔에서 `invoke`로 확인)
   - 에이전트가 `builds\`에 빌드 파일을 쓰면 `list_builds`에 몇 초 안에 나온다.
@@ -517,7 +517,7 @@ const XML: &str = r#"<PathOfBuilding2><Build className="Monk" ascendClassName="A
   - 게임에서 레벨이 오르면 2초 안에 `card` 이벤트가 온다.
 - [ ] **Step 6: 커밋.** `feat(app): watch builds and game log, persist state`
 
-### Task 10: 화면 (알림 카드와 보조 창)
+### Task 10: 화면 (알림 카드와 코치 창)
 
 **Files:**
 - Create: `src/shared/{types.ts,api.ts,format.ts}`, `src/overlay/{App.tsx,Card.tsx,overlay.css}`, `src/companion/{App.tsx,BuildTab.tsx,ProgressTab.tsx,SettingsTab.tsx,companion.css}`
@@ -546,12 +546,12 @@ test('card titles are Korean', () => {
 
   `gemStatus`의 `nextLevel` = 현재 레벨 이상인 계획 젬 레벨 중 가장 작은 값(호출하는 쪽이 계산).
 - [ ] **Step 2: 실패 확인.** `npm test`
-- [ ] **Step 3: 구현.** 모양은 `docs/mockups/Main.dc.html`(카드)과 `docs/mockups/Companion.dc.html`(보조 창)의 색·글꼴·간격을 따른다. 글꼴은 `@fontsource/noto-sans-kr`를 쓴다.
+- [ ] **Step 3: 구현.** 모양은 `docs/mockups/Main.dc.html`(카드)과 `docs/mockups/Companion.dc.html`(코치 창)의 색·글꼴·간격을 따른다. 글꼴은 `@fontsource/noto-sans-kr`를 쓴다.
   - 오버레이: 카드는 최대 2장 쌓이고, 사건 카드는 `CARD_SECONDS` 뒤 사라진다. "평가 중"/평가 카드는 Task 12에서 붙인다.
   - `docs/game-checks.md`에 "게임을 다시 켜야 `.build`가 보인다"고 적혀 있으면 "게임에 가이드 보내기" 옆에 "게임을 다시 시작하면 반영돼요"를 보여준다(설계 4.3 #1).
-  - 보조 창 탭: 빌드 가이드(빌드 고르기 목록과 검사 결과, 단계 선택, 젬 계획표, 장비 기준, 게임에 가이드 보내기, 목표 노드 완료 표시), 진행 기록(오늘 사건), 아이템 평가(Task 12), 코치에게 묻기(Task 13), 설정(로그 경로, 단축키, 카드 위치, 카드 방식, 캐릭터 고르기, 레벨 직접 바꾸기, Claude 연결 상태).
+  - 코치 창 탭: 빌드 가이드(빌드 고르기 목록과 검사 결과, 단계 선택, 젬 계획표, 장비 기준, 게임에 가이드 보내기, 목표 노드 완료 표시), 진행 기록(오늘 사건), 아이템 평가(Task 12), 코치에게 묻기(Task 13), 설정(로그 경로, 단축키, 카드 위치, 카드 방식, 캐릭터 고르기, 레벨 직접 바꾸기, Claude 연결 상태).
 - [ ] **Step 4: 통과 확인.** `npm test` 통과.
-- [ ] **Step 5: 수동 확인.** 게임에서 레벨업, 막 이동, 같은 지역 3번 사망 때 카드가 시안처럼 뜨는지 본다. 보조 창에서 빌드를 고르고 게임에 보내지는지 본다.
+- [ ] **Step 5: 수동 확인.** 게임에서 레벨업, 막 이동, 같은 지역 3번 사망 때 카드가 시안처럼 뜨는지 본다. 코치 창에서 빌드를 고르고 게임에 보내지는지 본다.
 - [ ] **Step 6: 커밋.** `feat(ui): overlay cards and companion tabs`
 
 ---
@@ -635,7 +635,7 @@ Item Level: 52
   - `#[derive(Deserialize, JsonSchema)] pub struct ItemVerdict { pub verdict: Fit /* Fit | Maybe | Poor, serde lowercase */, pub good_mods: Vec<ModReason { mod_text, reason }>, pub weak_mods: Vec<String>, pub orb: String, pub orb_reason: String, pub summary: String }`
   - `pub fn sanitize_verdict(v: ItemVerdict, allowed: &[String]) -> ItemVerdict` (목록에 없는 오브 → `"없음"`)
   - `pub struct TextRequest { pub system: String, pub build_context: String, pub user: String, pub effort: Effort }`, `pub fn death_advice_request(plan: &ResolvedPlan, stage: usize, area_id: &str, count: u32) -> TextRequest`
-  - `pub const SYSTEM_RULES_KO: &str` (설계 6.8 고정 규칙 네 줄)
+  - `pub const SYSTEM_RULES_KO: &str` (설계 6.8 고정 규칙 다섯 줄)
   - 앱: `ClaudeClient::from_env() -> Result<Self, CoachError>`, `ClaudeClient::with_client(anthropic::Client) -> Self`(테스트용), `async fn evaluate_item(&self, r: ItemEvalRequest) -> Result<ItemVerdict, CoachError>`, `async fn death_advice(&self, r: TextRequest) -> Result<String, CoachError>`, `pub enum CoachError { NoCredentials, Network, Refused, Timeout, Other(String) }`, `fn message_ko(&self) -> &'static str`
   - 카드 추가: `Card::ItemPending`, `Card::ItemResult { verdict: ItemVerdict, open_slots: OpenSlots }`, `Card::NoItem`, `Card::Error { message_ko }`
 
@@ -682,9 +682,9 @@ Item Level: 52
     - F2를 누를 때 평가 카드가 떠 있으면 닫는다.
     - 아니면 클립보드를 **한 번** 읽는다(`tauri-plugin-clipboard-manager`). `parse_item`이 `None`이면 `NoItem`을 보낸다.
     - 아이템이면 `ItemPending` → `evaluate_item` → `sanitize_verdict` → `ItemResult`를 보내고 `history/items.jsonl`에 쓴다. 오류는 `Error` 카드로 보낸다.
-    - 빌드가 없거나 아이템 종류에 맞는 슬롯 기준이 없으면 Claude를 부르지 않고 `Error` 카드("이 아이템 칸의 기준이 빌드에 없어요")를 보낸다.
+    - 빌드가 없거나 아이템 종류에 맞는 슬롯 기준이 없으면 AI를 호출하지 않고 `Error` 카드("이 장비 부위의 기준이 빌드에 없어요")를 보낸다.
   - `RepeatedDeath` 카드가 나오면 `death_advice`로 1~2문장을 받아 같은 카드에 붙인다. 실패하면 조언 없이 둔다.
-  - 보조 창 "아이템 평가" 탭에 `items.jsonl` 목록과 상세를 보여준다.
+  - 코치 창 "아이템 평가" 탭에 `items.jsonl` 목록과 상세를 보여준다.
 - [ ] **Step 4: 통과 확인.** 위 두 명령 통과.
 - [ ] **Step 5: 수동 확인.**
   - `ant auth login` 상태에서 게임 아이템을 Ctrl+Alt+C → F2를 누르면 10초 안에 평가 카드가 뜬다. 고급 복사면 남은 자리 수가 정확하다.

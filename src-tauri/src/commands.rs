@@ -1,6 +1,7 @@
 //! What the app's pages can ask for (Tauri commands) and the state behind it.
 
-use crate::store::{self, Settings, State as Stored};
+use crate::hotkeys::EvalModeNow;
+use crate::store::{self, ItemEvalMode, Settings, State as Stored};
 use crate::watch::{BuildEntry, Catalog};
 use coach_core::buildfile::{build_planner_dir, to_build_file, write_build};
 use coach_core::log::Restored;
@@ -125,7 +126,7 @@ pub fn get_plan(state: State<'_, AppState>) -> Option<ResolvedPlan> {
 /// Writes the selected build into the game's Build Planner folder and returns the file's path.
 #[tauri::command]
 pub fn send_to_game(state: State<'_, AppState>) -> Result<String, String> {
-    let (_, plan) = state.selected_plan().ok_or("오류 없는 빌드를 먼저 고르세요.")?;
+    let (_, plan) = state.selected_plan().ok_or("오류 없는 빌드를 먼저 골라 주세요.")?;
     let dir = build_planner_dir()
         .ok_or("게임 폴더(문서\\My Games\\Path of Exile 2)를 찾지 못했어요. 게임을 한 번 켠 뒤 다시 해 보세요.")?;
     let path = write_build(&dir, &to_build_file(&plan)).map_err(|e| e.to_string())?;
@@ -161,7 +162,7 @@ pub fn set_level(app: AppHandle, state: State<'_, AppState>, level: u8) -> Resul
 }
 
 fn mark(state: &AppState, edit: impl FnOnce(&mut Marks)) -> Result<(), String> {
-    let file = state.settings.lock().unwrap().selected_build.clone().ok_or("빌드를 먼저 고르세요.")?;
+    let file = state.settings.lock().unwrap().selected_build.clone().ok_or("빌드를 먼저 골라 주세요.")?;
     let mut stored = state.stored.lock().unwrap();
     edit(stored.marks.entry(file).or_default());
     store::save_state(&state.data_dir, &stored).map_err(|e| format!("완료 표시를 저장하지 못했어요: {e}"))
@@ -196,9 +197,9 @@ const SOLVED_EXILE_URL: &str = "https://app.solvedexile.com/poe2";
 
 /// The plan's PoB2 code as one line, the way Solved Exile and PoB take it.
 fn code_to_export(plan: &ResolvedPlan) -> Result<String, String> {
-    let code: String = plan.plan.pob_code.as_deref().unwrap_or_default().split_whitespace().collect();
+    let code = coach_core::pob::clean_code(plan.plan.pob_code.as_deref().unwrap_or_default());
     if code.is_empty() {
-        return Err("이 빌드에는 PoB 코드(pob_code)가 없어요. 빌드를 조사한 에이전트에게 넣어 달라고 하세요.".into());
+        return Err("이 빌드에는 PoB 코드(pob_code)가 없어요. 빌드를 조사한 에이전트에게 넣어 달라고 해 보세요.".into());
     }
     Ok(code)
 }
@@ -206,7 +207,7 @@ fn code_to_export(plan: &ResolvedPlan) -> Result<String, String> {
 /// Copies the selected build's PoB2 code and opens Solved Exile, to paste it into Import there.
 #[tauri::command]
 pub fn open_in_solved_exile(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
-    let (_, plan) = state.selected_plan().ok_or("빌드를 먼저 고르세요.")?;
+    let (_, plan) = state.selected_plan().ok_or("빌드를 먼저 골라 주세요.")?;
     let code = code_to_export(&plan)?;
     app.clipboard().write_text(code).map_err(|e| format!("빌드 코드를 복사하지 못했어요: {e}"))?;
     app.opener()
@@ -218,7 +219,7 @@ pub fn open_in_solved_exile(app: AppHandle, state: State<'_, AppState>) -> Resul
 /// The code itself is not kept and never goes to the AI.
 #[tauri::command]
 pub fn import_character_tree(state: State<'_, AppState>, code: String) -> Result<(), String> {
-    let (_, plan) = state.selected_plan().ok_or("빌드를 먼저 고르세요.")?;
+    let (_, plan) = state.selected_plan().ok_or("빌드를 먼저 골라 주세요.")?;
     let tree = character_tree(&code, &plan, GameData::bundled())?;
     mark(&state, |m| m.character = Some(tree))
 }
@@ -228,10 +229,12 @@ pub fn clear_character_tree(state: State<'_, AppState>) -> Result<(), String> {
     mark(&state, |m| m.character = None)
 }
 
-/// How far each stage of the selected build has come, by the checks and the pasted tree.
+/// How far the selected build has come, by the checks, the pasted tree and the level the log shows.
 #[tauri::command]
 pub fn get_roadmap(state: State<'_, AppState>) -> Option<Roadmap> {
-    state.selected_plan().map(|(_, plan)| roadmap(&plan, &state.selected_marks()))
+    let (_, plan) = state.selected_plan()?;
+    let level = state.tracking.lock().unwrap().progress.level;
+    Some(roadmap(&plan, &state.selected_marks(), level))
 }
 
 #[tauri::command]
@@ -242,10 +245,14 @@ pub fn get_settings(state: State<'_, AppState>) -> Settings {
 #[tauri::command]
 pub fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> Result<(), String> {
     if same_key(&settings.hotkey_eval, &settings.hotkey_toggle) {
-        return Err("평가 키와 오버레이 키가 같아요. 서로 다른 키를 고르세요.".into());
+        return Err("평가 키와 오버레이 키가 같아요. 서로 다른 키를 골라 주세요.".into());
+    }
+    let detailed = &settings.hotkey_eval_detailed;
+    if same_key(detailed, &settings.hotkey_eval) || same_key(detailed, &settings.hotkey_toggle) {
+        return Err("1회 상세 평가 키가 다른 키와 같아요. 서로 다른 키를 골라 주세요.".into());
     }
     crate::set_toggle_hotkey(&app, &settings.hotkey_toggle)?;
-    crate::hotkeys::set_eval_hotkey(&app, &settings.hotkey_eval)?;
+    crate::hotkeys::set_eval_hotkeys(&app, &settings.hotkey_eval, detailed)?;
     crate::set_corner(&app, settings.corner);
     state.update_settings(|s| *s = keep_chat_ai(settings, s))
 }
@@ -269,6 +276,13 @@ fn same_key(a: &str, b: &str) -> bool {
         (Ok(a), Ok(b)) => a == b,
         _ => a.trim().eq_ignore_ascii_case(b.trim()),
     }
+}
+
+/// Whether the evaluation key gives the detailed evaluation now, and why. `mode` and `eval_level` as the
+/// settings tab shows them before saving; the saved ones when left out.
+#[tauri::command]
+pub fn eval_mode_now(state: State<'_, AppState>, mode: Option<ItemEvalMode>, eval_level: Option<u8>) -> EvalModeNow {
+    crate::hotkeys::mode_now(&state, mode, eval_level)
 }
 
 /// Past item evaluations, newest first.

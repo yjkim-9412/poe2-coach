@@ -6,11 +6,13 @@ import { actLabel } from "../shared/format";
 import type { ProgressView } from "../shared/types";
 import { BuildTab } from "./BuildTab";
 import { ChatTab } from "./ChatTab";
+import { GearTab } from "./GearTab";
 import { ItemsTab } from "./ItemsTab";
 import { ProgressTab } from "./ProgressTab";
+import { RoadmapTab } from "./RoadmapTab";
 import { SettingsTab } from "./SettingsTab";
 
-const TABS = ["빌드 가이드", "진행 기록", "아이템 평가", "코치에게 묻기", "설정"] as const;
+const TABS = ["빌드 가이드", "패시브 로드맵", "내 장비", "진행 기록", "아이템 평가", "코치에게 묻기", "설정"] as const;
 type Tab = (typeof TABS)[number];
 
 export function App() {
@@ -29,7 +31,7 @@ export function App() {
         <span className="title">POE2 AI 코치</span>
         <div className="chips">
           <span className={`chip ${progress?.logPath ? "info" : "warn"}`}>
-            {progress?.logPath ? "게임 로그 연결됨" : "게임 로그를 못 찾았어요"}
+            {progress?.logPath ? "게임 로그 연결됨" : "게임 로그 미연결"}
           </span>
           {where && <span className="chip">{where}</span>}
         </div>
@@ -44,6 +46,8 @@ export function App() {
         </nav>
         <main className="main">
           {tab === "빌드 가이드" && <BuildTab progress={progress} />}
+          {tab === "패시브 로드맵" && <RoadmapTab progress={progress} onOpenBuilds={() => setTab("빌드 가이드")} />}
+          {tab === "내 장비" && <GearTab onOpenSettings={() => setTab("설정")} />}
           {tab === "진행 기록" && <ProgressTab />}
           {tab === "아이템 평가" && <ItemsTab />}
           <div hidden={tab !== "코치에게 묻기"}>

@@ -8,7 +8,8 @@ use coach_core::gamedata::GameData;
 use coach_core::log::{parse_line, restore, LogEvent, LogTail, RESTORE_BYTES};
 use coach_core::plan::{load_plan, validate, Issue, ResolvedPlan};
 use crate::ai;
-use coach_core::progress::{nearest_stage, ActKey, Card, Progress};
+use coach_core::judge::NO_SHORT_ORB;
+use coach_core::progress::{nearest_stage, ActKey, AiPart, Card, ItemCard, Progress};
 use coach_core::prompts::{death_advice_request, Fit, NO_ORB};
 use notify::{RecursiveMode, Watcher};
 use serde::Serialize;
@@ -240,6 +241,7 @@ fn handle_event(app: &AppHandle, event: &LogEvent) {
     for card in &cards {
         deliver(app, card);
     }
+    crate::gear::on_log_event(app, event);
     emit_progress(app);
 }
 
@@ -267,7 +269,7 @@ fn deliver(app: &AppHandle, card: &Card) {
         Ok(()) => {
             let _ = app.emit("history-changed", ());
         }
-        Err(e) => eprintln!("사건 기록을 쓰지 못했어요: {e}"),
+        Err(e) => eprintln!("이벤트 기록을 저장하지 못했어요: {e}"),
     }
     if let Card::RepeatedDeath { area_id, count, advice: None } = card {
         add_death_advice(app, area_id.clone(), *count);
@@ -306,7 +308,7 @@ pub fn act_label(act: ActKey) -> String {
 }
 
 /// Said with an answer saved for the same question (the overlay card says the same).
-const REUSED_NOTE: &str = "같은 아이템의 이전 평가예요. AI를 다시 부르지 않았어요.";
+const REUSED_NOTE: &str = "같은 아이템의 이전 평가 결과예요. AI를 다시 호출하지 않았어요.";
 
 /// A card as a Windows notification: title and body.
 pub fn card_text(card: &Card) -> (String, String) {
@@ -324,7 +326,7 @@ pub fn card_text(card: &Card) -> (String, String) {
             (format!("레벨 {level}"), lines.join("\n"))
         }
         Card::ActChanged { act, stage_title, tips } => {
-            let mut lines: Vec<String> = stage_title.iter().map(|t| format!("지금 단계: {t}")).collect();
+            let mut lines: Vec<String> = stage_title.iter().map(|t| format!("현재 단계: {t}")).collect();
             lines.extend(tips.iter().cloned());
             lines.push("저항과 생명력을 점검할 때예요.".to_string());
             (format!("{} 시작", act_label(*act)), lines.join("\n"))
@@ -333,8 +335,25 @@ pub fn card_text(card: &Card) -> (String, String) {
             format!("같은 지역에서 {count}번째 사망"),
             advice.clone().unwrap_or_else(|| "장비의 저항과 생명력을 점검해 보세요.".to_string()),
         ),
-        Card::ItemPending => ("아이템 평가 중".to_string(), "AI가 아이템을 보고 있어요.".to_string()),
-        Card::ItemResult { verdict, reused, .. } => {
+        Card::ItemResult(card) => item_text(card),
+        Card::NoItem => (
+            "복사된 아이템이 없어요".to_string(),
+            "아이템에 마우스를 올리고 Ctrl+Alt+C를 누른 뒤 평가 키를 눌러 주세요.".to_string(),
+        ),
+        Card::Error { message_ko } => ("코치가 답하지 못했어요".to_string(), message_ko.clone()),
+    }
+}
+
+/// An item card as a notification. A detailed card waiting for the AI is not sent as one.
+fn item_text(card: &ItemCard) -> (String, String) {
+    let app = &card.app;
+    let title = match (&app.strong, &card.ai) {
+        (Some(_), _) => "★ 강력 추천".to_string(),
+        (None, AiPart::Answered { verdict, .. }) => format!("아이템 평가: {}", fit_label(verdict.verdict)),
+        (None, _) => quick_label(app.fit).to_string(),
+    };
+    let body = match &card.ai {
+        AiPart::Answered { verdict, reused } => {
             let mut body = verdict.summary.clone();
             if verdict.orb != NO_ORB {
                 body.push_str(&format!("\n추천 오브: {}", verdict.orb));
@@ -342,20 +361,29 @@ pub fn card_text(card: &Card) -> (String, String) {
             if *reused {
                 body.push_str(&format!("\n{REUSED_NOTE}"));
             }
-            (format!("아이템 평가: {}", fit_label(verdict.verdict)), body)
+            body
         }
-        Card::NoItem => (
-            "복사된 아이템이 없어요".to_string(),
-            "아이템에 마우스를 올리고 Ctrl+Alt+C를 누른 뒤 평가 키를 누르세요.".to_string(),
-        ),
-        Card::Error { message_ko } => ("코치가 답하지 못했어요".to_string(), message_ko.clone()),
+        AiPart::Failed { message_ko } => format!("{}\n{message_ko}", app.line_ko),
+        AiPart::Off | AiPart::Waiting => {
+            format!("{}\n{}", app.line_ko, app.short_orb.as_ref().map_or(NO_SHORT_ORB, |o| o.line_ko.as_str()))
+        }
+    };
+    (title, body)
+}
+
+/// The quick mode's verdict (design 5.2).
+pub fn quick_label(fit: Fit) -> &'static str {
+    match fit {
+        Fit::Fit => "✓ 쓸 만해요",
+        Fit::Maybe => "△ 애매해요",
+        Fit::Poor => "✕ 패스해요",
     }
 }
 
 pub fn fit_label(fit: Fit) -> &'static str {
     match fit {
         Fit::Fit => "맞음",
-        Fit::Maybe => "애매",
+        Fit::Maybe => "애매함",
         Fit::Poor => "안 맞음",
     }
 }
@@ -429,9 +457,29 @@ mod tests {
             "verdict": "fit", "good_mods": [], "weak_mods": [], "orb": NO_ORB, "orb_reason": "", "summary": "좋아요"
         }))
         .unwrap();
-        let open_slots = coach_core::item::OpenSlots { prefix: None, suffix: None, any: None };
-        let card = |reused| Card::ItemResult { verdict: verdict.clone(), open_slots, reused };
-        assert_eq!(card_text(&card(false)).1, "좋아요");
-        assert_eq!(card_text(&card(true)).1, format!("좋아요\n{REUSED_NOTE}"));
+        let card = |ai| {
+            Card::ItemResult(Box::new(ItemCard {
+                item: coach_core::item::parse_item("Item Class: Rings\nRarity: Normal\nRuby Ring\n").unwrap(),
+                stage_title: "1~3막".into(),
+                app: coach_core::judge::AppEval {
+                    strong: None,
+                    fit: Fit::Poor,
+                    key_numbers: Vec::new(),
+                    line_ko: "이 단계에 필요한 옵션이 없어요.".into(),
+                    orb_odds: Vec::new(),
+                    high_tier_ko: String::new(),
+                    short_orb: None,
+                    notes_ko: Vec::new(),
+                },
+                mods: Vec::new(),
+                open_slots: coach_core::item::OpenSlots::default(),
+                ai,
+            }))
+        };
+        let answered = |reused| card(AiPart::Answered { verdict: verdict.clone(), reused });
+        assert_eq!(card_text(&answered(false)), ("아이템 평가: 맞음".to_string(), "좋아요".to_string()));
+        assert_eq!(card_text(&answered(true)).1, format!("좋아요\n{REUSED_NOTE}"));
+        let quick = card_text(&card(AiPart::Off));
+        assert_eq!(quick, ("✕ 패스해요".to_string(), format!("이 단계에 필요한 옵션이 없어요.\n{NO_SHORT_ORB}")));
     }
 }

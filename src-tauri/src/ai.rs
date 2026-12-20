@@ -1,4 +1,4 @@
-//! The coach's AI (spec 6.6–6.8), asked through the command-line tools the player is signed in to:
+//! The coach's AI (spec 6.6~6.8), asked through the command-line tools the player is signed in to:
 //! Claude Code (Claude Opus 5.5), then Codex (gpt-6.3-astra), then agy (Gemini Neon), all at high
 //! effort. When one is missing, signed out, out of quota, refuses or runs out of time, the next one
 //! answers. Each runs in an empty folder without file tools and reads its question from stdin.
@@ -378,7 +378,7 @@ async fn run_process<F: FnMut(&str) + Send>(
                 on_text(&t);
                 message = Some(t);
             }
-            Some(Piece::Done) => break Some(message.take().ok_or_else(|| "빈 답".to_string())),
+            Some(Piece::Done) => break Some(message.take().ok_or_else(|| "빈 응답".to_string())),
             Some(Piece::Answer(t)) => break Some(Ok(t)),
             Some(Piece::Failed(why)) => break Some(Err(why)),
             None => {}
@@ -391,9 +391,9 @@ async fn run_process<F: FnMut(&str) + Send>(
     writer.abort();
     let stderr = tokio::time::timeout(Duration::from_secs(2), errors).await.ok().and_then(Result::ok).unwrap_or_default();
     match outcome {
-        Some(Ok(t)) if t.trim().is_empty() => Err("빈 답".into()),
+        Some(Ok(t)) if t.trim().is_empty() => Err("빈 응답".into()),
         Some(result) => result,
-        None => Err(last_line(&stderr).unwrap_or_else(|| "답 없이 끝났어요".into())),
+        None => Err(last_line(&stderr).unwrap_or_else(|| "응답 없이 종료되었어요".into())),
     }
 }
 
@@ -418,14 +418,14 @@ impl CoachError {
     pub fn message_ko(&self) -> String {
         match self {
             CoachError::NoTool => {
-                "AI 도구를 찾지 못했어요. Claude Code, Codex, agy 중 하나를 설치하고 로그인하세요.".into()
+                "AI 도구를 찾지 못했어요. Claude Code, Codex, agy 중 하나를 설치하고 로그인해 주세요.".into()
             }
             CoachError::Failed(tried) => {
                 let why: Vec<String> = tried
                     .iter()
                     .map(|(p, reason)| format!("{}: {}", p.short(), reason.chars().take(60).collect::<String>()))
                     .collect();
-                format!("AI가 답하지 못했어요. 로그인과 남은 사용량을 확인하세요. ({})", why.join(" · "))
+                format!("AI가 답하지 못했어요. 로그인과 남은 사용량을 확인해 주세요. ({})", why.join(" · "))
             }
         }
     }
@@ -525,7 +525,7 @@ async fn ask_chain<R: Runner, T>(
         match answer.and_then(|text| accept(&text)) {
             Ok(v) => return Ok((v, p, skips)),
             Err(why) => {
-                eprintln!("{}이(가) 답하지 못했어요: {why}", p.label());
+                eprintln!("{} 응답 실패: {why}", p.label());
                 if streamed {
                     on(ChatDelta::Restart);
                 }
@@ -732,13 +732,13 @@ mod tests {
             system: "규칙".into(),
             build_context: "빌드".into(),
             history: "[앞선 대화]\n플레이어: 첫 질문\n코치(Claude Opus 5.5): 첫 답".into(),
-            question: "[지금 상황]\n새 질문".into(),
+            question: "[현재 상황]\n새 질문".into(),
         };
         let a = Ask::chat(&r);
         assert!(a.web_search);
-        assert_eq!(a.prompt, "빌드\n[앞선 대화]\n플레이어: 첫 질문\n코치(Claude Opus 5.5): 첫 답\n[지금 상황]\n새 질문");
+        assert_eq!(a.prompt, "빌드\n[앞선 대화]\n플레이어: 첫 질문\n코치(Claude Opus 5.5): 첫 답\n[현재 상황]\n새 질문");
         let alone = Ask::chat(&ChatRequest { history: String::new(), ..r });
-        assert_eq!(alone.prompt, "빌드\n[지금 상황]\n새 질문");
+        assert_eq!(alone.prompt, "빌드\n[현재 상황]\n새 질문");
     }
 
     #[test]

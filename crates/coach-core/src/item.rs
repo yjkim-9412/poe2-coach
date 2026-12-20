@@ -18,11 +18,27 @@ pub enum Rarity {
     Other,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AffixKind {
     Prefix,
     Suffix,
+}
+
+impl AffixKind {
+    pub fn label_ko(self) -> &'static str {
+        match self {
+            AffixKind::Prefix => "접두",
+            AffixKind::Suffix => "접미",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AffixKind::Prefix => "prefix",
+            AffixKind::Suffix => "suffix",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -47,9 +63,13 @@ pub struct ParsedItem {
     /// An advanced copy (Ctrl+Alt+C) whose modifier headers were all understood, so its prefixes and
     /// suffixes can be counted.
     pub advanced: bool,
+    /// An advanced copy, understood or not: each explicit line is one modifier with its own header.
+    #[serde(skip)]
+    pub has_headers: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Free room per side; all `None` (the default) when it cannot be counted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenSlots {
     pub prefix: Option<u8>,
     pub suffix: Option<u8>,
@@ -181,6 +201,7 @@ pub fn parse_item(text: &str) -> Option<ParsedItem> {
         implicits: Vec::new(),
         explicits: Vec::new(),
         advanced: false,
+        has_headers: false,
     };
     let mut explicit_section_seen = false;
     // Some(all understood) once a section with modifier headers is read.
@@ -223,6 +244,7 @@ pub fn parse_item(text: &str) -> Option<ParsedItem> {
         }
     }
     item.advanced = headers == Some(true);
+    item.has_headers = headers.is_some();
     Some(item)
 }
 
@@ -259,17 +281,35 @@ fn read_advanced(labels: &Labels, section: &[&str], item: &mut ParsedItem) -> bo
     understood
 }
 
-/// Free prefix and suffix room (spec 6.6 #4): rare 3/3, magic 1/1. Unknown without the advanced copy.
-pub fn open_slots(item: &ParsedItem) -> OpenSlots {
-    let max = match item.rarity {
-        Rarity::Rare => 3,
-        Rarity::Magic => 1,
-        _ => return OpenSlots { prefix: None, suffix: None, any: None },
-    };
-    if !item.advanced {
-        return OpenSlots { prefix: None, suffix: None, any: None };
+/// Prefixes (and suffixes) a rarity holds (spec 6.6 #4): rare 3, magic 1, others none to add to.
+pub fn max_per_side(rarity: Rarity) -> Option<u8> {
+    match rarity {
+        Rarity::Rare => Some(3),
+        Rarity::Magic => Some(1),
+        _ => None,
     }
-    let free = |kind| max - item.explicits.iter().filter(|m| m.affix == Some(kind)).count().min(max as usize) as u8;
-    let (prefix, suffix) = (free(AffixKind::Prefix), free(AffixKind::Suffix));
+}
+
+/// Free room from each modifier's side; unknown when any side is.
+pub fn count_slots(rarity: Rarity, sides: impl IntoIterator<Item = Option<AffixKind>>) -> OpenSlots {
+    let Some(max) = max_per_side(rarity) else { return OpenSlots::default() };
+    let mut used = [0u8; 2];
+    for side in sides {
+        match side {
+            Some(AffixKind::Prefix) => used[0] += 1,
+            Some(AffixKind::Suffix) => used[1] += 1,
+            None => return OpenSlots::default(),
+        }
+    }
+    let (prefix, suffix) = (max.saturating_sub(used[0]), max.saturating_sub(used[1]));
     OpenSlots { prefix: Some(prefix), suffix: Some(suffix), any: Some(prefix + suffix) }
+}
+
+/// Free room from the headers alone. Unknown without an understood advanced copy; `reading::read_item`
+/// also counts plain copies whose sides the modifier data settles.
+pub fn open_slots(item: &ParsedItem) -> OpenSlots {
+    if !item.advanced {
+        return OpenSlots::default();
+    }
+    count_slots(item.rarity, item.explicits.iter().map(|m| m.affix))
 }

@@ -1,9 +1,11 @@
 //! Where the player is (character, level, act) and which notification cards an event raises (spec 6.5).
 
-use crate::item::OpenSlots;
+use crate::item::{OpenSlots, ParsedItem};
+use crate::judge::AppEval;
 use crate::log::{LogEvent, Restored};
 use crate::plan::{ResolvedPlan, ResolvedSkill, ResolvedTarget};
 use crate::prompts::ItemVerdict;
+use crate::reading::ReadMod;
 use crate::roadmap::CharacterTree;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -52,7 +54,11 @@ pub struct Marks {
 impl Marks {
     /// Taken: checked by hand, or in the pasted tree.
     pub fn target_done(&self, node_id: &str) -> bool {
-        self.targets_done.contains(node_id) || self.character.as_ref().is_some_and(|c| c.nodes.contains(node_id))
+        self.targets_done.contains(node_id) || self.in_pasted_tree(node_id)
+    }
+
+    pub fn in_pasted_tree(&self, node_id: &str) -> bool {
+        self.character.as_ref().is_some_and(|c| c.nodes.contains(node_id))
     }
 }
 
@@ -68,14 +74,39 @@ pub enum Card {
         #[serde(skip_serializing_if = "Option::is_none")]
         advice: Option<String>,
     },
-    /// F2 was pressed on an item and Claude is evaluating it.
-    ItemPending,
-    /// Claude's answer. `reused`: the same question was answered before, so the saved answer is shown
-    /// and Claude is not asked again.
-    ItemResult { verdict: ItemVerdict, open_slots: OpenSlots, reused: bool },
+    /// The evaluation key was pressed on an item.
+    ItemResult(Box<ItemCard>),
     /// F2 was pressed but the clipboard holds no item.
     NoItem,
     Error { message_ko: String },
+}
+
+/// An item card (design 2026-12-19-item-eval-tiers 5.1): the app's verdict at once and, in the detailed
+/// mode, the AI's after it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemCard {
+    pub item: ParsedItem,
+    pub stage_title: String,
+    pub app: AppEval,
+    /// The item's modifiers as the app read them: side, tier and the best tier at the item level.
+    pub mods: Vec<ReadMod>,
+    pub open_slots: OpenSlots,
+    pub ai: AiPart,
+}
+
+/// What the AI adds to an item card.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum AiPart {
+    /// The quick mode: the app's verdict is the whole card.
+    Off,
+    /// The detailed mode, while the AI answers.
+    Waiting,
+    /// `reused`: the same question was answered before, so the saved answer is shown and the AI is not
+    /// asked again.
+    Answered { verdict: ItemVerdict, reused: bool },
+    Failed { message_ko: String },
 }
 
 /// The index of the stage whose level range holds `level`.

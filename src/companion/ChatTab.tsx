@@ -11,7 +11,7 @@ type Turn =
   /** A line only the screen shows, such as "이제부터 Codex가 답해요". */
   | { role: "note"; text: string };
 
-const EXAMPLES = ["2막 보스 패턴 알려줘", "카오스 오브 써도 돼?", "지금 레벨에서 뭘 준비해야 해?"];
+const EXAMPLES = ["2막 보스 패턴 알려 주세요", "카오스 오브 써도 될까요?", "현재 레벨에서 뭘 준비해야 할까요?"];
 
 function Sources({ sources }: { sources: Source[] }) {
   const [problem, setProblem] = useState<string | null>(null);
@@ -124,7 +124,7 @@ export function ChatTab() {
         </div>
       </div>
       <p className="muted small">
-        고른 빌드와 지금 레벨·지역, 오늘 기록, 최근 아이템 평가를 보고 답해요. 최신 정보는 POE2 자료 사이트(poe2db, poe2wiki, 공식
+        선택한 빌드와 현재 레벨·지역, 오늘의 진행 기록, 최근 아이템 평가를 참고해 답변해요. 최신 정보는 POE2 자료 사이트(poe2db, poe2wiki, 공식
         사이트, maxroll, poe.ninja)에서만 찾아요. 대화는 앱을 끄면 지워져요.
       </p>
       <div className="chat-log" ref={log} aria-live="polite">
@@ -144,7 +144,7 @@ export function ChatTab() {
                 <div key={i} className="bubble coach">
                   <p>{t.text}</p>
                   <Sources sources={t.sources} />
-                  <p className="model small muted">답: {t.model}</p>
+                  <p className="model small muted">모델: {t.model}</p>
                   {t.note && <p className="model small muted">{t.note}</p>}
                 </div>
               );
@@ -178,7 +178,7 @@ export function ChatTab() {
         })}
         {pending && (
           <div className="bubble coach">
-            <p className={live ? undefined : "muted"}>{live || "생각하는 중…"}</p>
+            <p className={live ? undefined : "muted"}>{live || "답변을 작성하는 중…"}</p>
           </div>
         )}
       </div>

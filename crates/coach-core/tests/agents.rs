@@ -6,7 +6,7 @@ use std::path::Path;
 #[test]
 fn agents_md_names_cli_path_and_format() {
     let s = agents_md(Path::new(r"C:\x\poe2-coach-cli.exe"));
-    for k in [r"C:\x\poe2-coach-cli.exe", "poe2-coach/build-plan@1", "validate", "find", "example-plan.json"] {
+    for k in [r"C:\x\poe2-coach-cli.exe", "poe2-coach/build-plan@2", "validate", "find", "example-plan.json"] {
         assert!(s.contains(k), "{k}");
     }
 }

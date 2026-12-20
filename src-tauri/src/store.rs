@@ -45,6 +45,25 @@ impl ChatAi {
     }
 }
 
+/// Which evaluation a press of the evaluation key gets (design 2026-12-19-item-eval-tiers 5.1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemEvalMode {
+    /// Quick in the story, detailed from the endgame (maps) on.
+    #[default]
+    Auto,
+    /// Detailed from `eval_level` on.
+    Level,
+    /// Always quick: the app alone, no AI.
+    Short,
+    /// Always detailed: the app's figures, then the AI.
+    Detailed,
+}
+
+/// Where the detailed evaluation starts by level: the level mode's default, and the auto mode's line when the
+/// area is unknown (design 2026-12-19-item-eval-tiers 5.1).
+pub const DEFAULT_EVAL_LEVEL: u8 = 65;
+
 /// Missing fields take their defaults, so older settings files keep working.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -52,7 +71,12 @@ pub struct Settings {
     pub log_path: PathBuf,
     pub corner: Corner,
     pub hotkey_eval: String,
+    /// Evaluates one item in the detailed mode, whatever `item_eval_mode` says.
+    pub hotkey_eval_detailed: String,
     pub hotkey_toggle: String,
+    pub item_eval_mode: ItemEvalMode,
+    /// The level the `Level` mode turns detailed at.
+    pub eval_level: u8,
     pub card_mode: CardMode,
     /// The character to follow. `None` follows the log's latest character.
     pub character: Option<String>,
@@ -68,7 +92,10 @@ impl Default for Settings {
             log_path: PathBuf::from(DEFAULT_LOG_PATH),
             corner: Corner::default(),
             hotkey_eval: "F2".into(),
+            hotkey_eval_detailed: "Shift+F2".into(),
             hotkey_toggle: "F3".into(),
+            item_eval_mode: ItemEvalMode::default(),
+            eval_level: DEFAULT_EVAL_LEVEL,
             card_mode: CardMode::default(),
             character: None,
             selected_build: None,
@@ -172,8 +199,10 @@ pub fn list_item_evals(dir: &Path, limit: usize) -> Vec<serde_json::Value> {
 /// The newest item evaluation saved under `key`, the hash of the question Claude was asked.
 pub fn find_item_eval(dir: &Path, key: &str) -> Option<serde_json::Value> {
     let text = std::fs::read_to_string(items_file(dir)).ok()?;
+    // The key is a 64-digit hash: only the lines holding it are parsed.
     text.lines()
         .rev()
+        .filter(|l| l.contains(key))
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
         .find(|eval| eval["key"] == key)
 }
@@ -190,6 +219,9 @@ mod tests {
         assert_eq!(s.corner, Corner::TopLeft);
         assert_eq!(s.hotkey_eval, "F2");
         assert_eq!(s.hotkey_toggle, "F3");
+        assert_eq!(s.hotkey_eval_detailed, "Shift+F2");
+        assert_eq!(s.item_eval_mode, ItemEvalMode::Auto);
+        assert_eq!(s.eval_level, 65);
         assert_eq!(s.log_path, PathBuf::from(DEFAULT_LOG_PATH));
         assert_eq!(s.card_mode, CardMode::Overlay);
     }
