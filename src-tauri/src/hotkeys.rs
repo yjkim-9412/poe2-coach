@@ -3,7 +3,7 @@
 
 use crate::account_check;
 use crate::ai;
-use crate::commands::AppState;
+use crate::commands::{AppState, Origin};
 use crate::store::{self, CardMode, ItemEvalMode};
 use coach_core::item::parse_item;
 use coach_core::judge::{app_eval, key_targets, wanted_ranks, KeyTarget};
@@ -225,7 +225,9 @@ pub fn on_eval_pressed(app: &AppHandle, overlay_was_hidden: bool, detailed: bool
 fn evaluate(app: &AppHandle, generation: u64, detailed: bool) {
     let text = app.clipboard().read_text().unwrap_or_default();
     let state = app.state::<AppState>();
-    let selected = state.selected_plan();
+    // Where the evaluation is kept, read when the key is pressed: a switch while the AI answers does not move it.
+    let origin = state.origin();
+    let selected = origin.build.clone().and_then(|b| state.plan_of(b));
     let detailed = detailed || mode_now(&state, None, None).detailed;
     let level = state.tracking.lock().unwrap().progress.level;
     let Eval { mut card, ask } = match prepare(&text, selected.as_ref().map(|(_, p)| &**p), level, detailed) {
@@ -236,9 +238,8 @@ fn evaluate(app: &AppHandle, generation: u64, detailed: bool) {
         Prepared::NoCriteria => return show(app, error_card("이 장비 부위의 기준이 빌드에 없어요."), generation),
         Prepared::Ready(eval) => *eval,
     };
-    let build = selected.map(|(file, _)| file);
     let Some(request) = ask else {
-        record(app, build.as_deref(), &card, "app", None);
+        record(app, &origin, &card, "app", None);
         return show(app, Card::ItemResult(Box::new(card)), generation);
     };
     let key = request_key(&request);
@@ -253,7 +254,7 @@ fn evaluate(app: &AppHandle, generation: u64, detailed: bool) {
             Ok((verdict, by, skips)) => {
                 account_check::refresh(&app, &ai::failed(&skips));
                 card.ai = AiPart::Answered { verdict, reused: false };
-                record(&app, build.as_deref(), &card, by.label(), Some(&key));
+                record(&app, &origin, &card, by.label(), Some(&key));
             }
             Err(e) => {
                 account_check::refresh(&app, &e.failed());
@@ -266,18 +267,23 @@ fn evaluate(app: &AppHandle, generation: u64, detailed: bool) {
 
 /// Saves an evaluation for the item tab: a quick one at once, a detailed one with the AI's answer and the
 /// key of its question. A record without an answer is a quick one.
-fn record(app: &AppHandle, build: Option<&str>, card: &ItemCard, model: &str, key: Option<&str>) {
+fn record(app: &AppHandle, origin: &Origin, card: &ItemCard, model: &str, key: Option<&str>) {
+    if let Err(e) = keep_eval(origin, card, model, key) {
+        eprintln!("평가 기록을 저장하지 못했어요: {e}");
+    }
+    let _ = app.emit("items-changed", ());
+}
+
+/// Keeps an evaluation in the folder of the character it was asked for, with that character's build.
+pub(crate) fn keep_eval(origin: &Origin, card: &ItemCard, model: &str, key: Option<&str>) -> std::io::Result<()> {
     let verdict = match &card.ai {
         AiPart::Answered { verdict, .. } => Some(verdict),
         _ => None,
     };
     let record = serde_json::json!({
-        "build": build, "stage": card.stage_title, "item": card.item, "openSlots": card.open_slots, "app": card.app, "mods": card.mods, "verdict": verdict, "model": model, "key": key,
+        "build": origin.build, "stage": card.stage_title, "item": card.item, "openSlots": card.open_slots, "app": card.app, "mods": card.mods, "verdict": verdict, "model": model, "key": key,
     });
-    if let Err(e) = store::append_item_eval(&app.state::<AppState>().char_dir(), &record) {
-        eprintln!("평가 기록을 저장하지 못했어요: {e}");
-    }
-    let _ = app.emit("items-changed", ());
+    store::append_item_eval(&origin.dir, &record)
 }
 
 /// What one press of the evaluation key leads to, before anything is sent.

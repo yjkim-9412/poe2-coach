@@ -87,19 +87,22 @@ fn eval_line(eval: &serde_json::Value) -> Option<String> {
     Some(format!("{name}: {} — {}", fit_label(fit), summary.as_str().unwrap_or_default()))
 }
 
-/// The situation the next question is asked in. The character name stays out.
-pub(crate) fn context(state: &AppState) -> (Option<std::sync::Arc<coach_core::plan::ResolvedPlan>>, ChatContext) {
-    let plan = state.selected_plan().map(|(_, p)| p);
+/// The situation the next question is asked in, and the id of the character it is asked for: the id, build and
+/// records are read together, so the answer joins that character's conversation even after a switch. The character
+/// name stays out.
+pub(crate) fn context(state: &AppState) -> (String, Option<std::sync::Arc<coach_core::plan::ResolvedPlan>>, ChatContext) {
+    let origin = state.origin();
+    let plan = origin.build.and_then(|b| state.plan_of(b)).map(|(_, p)| p);
     let (level, area_id) = {
         let t = state.tracking.lock().unwrap();
         (t.progress.level, t.progress.area_id.clone())
     };
-    let events = store::list_events(&state.char_dir(), &store::today());
+    let events = store::list_events(&origin.dir, &store::today());
     let mut recent_events: Vec<String> = events.iter().rev().filter_map(event_line).take(RECENT_EVENTS).collect();
     recent_events.reverse();
-    let recent_evals = store::list_item_evals(&state.char_dir(), RECENT_EVALS).iter().filter_map(eval_line).collect();
+    let recent_evals = store::list_item_evals(&origin.dir, RECENT_EVALS).iter().filter_map(eval_line).collect();
     let stage = plan.as_ref().and_then(|p| nearest_stage(p, level));
-    (plan, ChatContext { stage, level, area_id, recent_events, recent_evals })
+    (origin.id, plan, ChatContext { stage, level, area_id, recent_events, recent_evals })
 }
 
 /// Asks the coach: the AI picked in the chat tab, or `retry_with` once, or on auto the usable ones in
@@ -128,11 +131,8 @@ pub async fn chat_send(app: AppHandle, question: String, retry_with: Option<Prov
         return Ok(failed(format!("{}에게 지금 물을 수 없어요.", p.label()), left_out));
     }
     // The answer joins the conversation of the character it was asked for, even after a switch.
-    let id = app.state::<AppState>().current_id();
-    let request = {
-        let (plan, ctx) = context(&app.state::<AppState>());
-        chat_request(plan.as_deref(), &ctx, &chat.turns(&id), &question)
-    };
+    let (id, plan, ctx) = context(&app.state::<AppState>());
+    let request = chat_request(plan.as_deref(), &ctx, &chat.turns(&id), &question);
     let reply = ai::chat(request, &order, |d| {
         let _ = match d {
             ChatDelta::Text(t) => app.emit_to("companion", "chat-delta", t),

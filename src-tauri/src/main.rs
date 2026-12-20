@@ -135,7 +135,7 @@ fn main() {
             let records = characters::prepare(&data_dir);
             let state = AppState::new(data_dir, agent_dir.map(|d| d.join("builds")), records);
             let settings = state.settings.lock().unwrap().clone();
-            app.manage(gear::Gear::load(&state.char_dir()));
+            app.manage(gear::Gear::load(&state.current_id(), state.char_dir()));
             app.manage(state);
             app.manage(OverlayState {
                 user_hidden: AtomicBool::new(false),

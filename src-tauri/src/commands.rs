@@ -29,7 +29,39 @@ pub struct Tracking {
 /// The id used before any character is known, and to key memory in an old-layout run.
 const FIRST_ID: &str = "c1";
 
-/// Each lock is held briefly and never while taking another.
+/// The current character's records in memory, with its id and the folder they belong to. They are kept under one
+/// lock, so a writer always saves data into the folder it came from, even while a switch is going on (spec 6.3).
+#[derive(Debug, Clone)]
+pub struct Slot {
+    /// Keys what is kept per character in memory (chat, gear reminders).
+    pub id: String,
+    /// `state.json`, `gear.json`, `character.json`, `history/`; `data_dir` itself after a failed move.
+    pub dir: PathBuf,
+    /// `character.json`.
+    pub character: CharacterFile,
+    /// `state.json`.
+    pub stored: Stored,
+}
+
+impl Slot {
+    /// Character `id`'s records in `dir`. Reads files only: no lock is taken.
+    pub fn read(id: &str, dir: PathBuf) -> Slot {
+        Slot { id: id.to_string(), character: characters::load_character_file(&dir), stored: store::load_state(&dir), dir }
+    }
+}
+
+/// Where a question comes from: the character's id, folder and selected build when it was asked. Its answer is kept
+/// there even if the player switches before it comes.
+#[derive(Debug, Clone)]
+pub struct Origin {
+    pub id: String,
+    pub dir: PathBuf,
+    pub build: Option<String>,
+}
+
+/// Each lock is held briefly and never while taking another. The one exception is `switch_gate`: a switch takes it
+/// first, with no other lock held, and keeps it to its end while it takes the others one at a time, so two switches
+/// never interleave. Nothing else takes it, so it cannot deadlock.
 pub struct AppState {
     /// Shared by all characters: settings, AI accounts. The character's own records are in `char_dir()`.
     pub data_dir: PathBuf,
@@ -41,14 +73,14 @@ pub struct AppState {
     old_layout: bool,
     /// `characters.json` could not be read this run: the roster is never written.
     roster_read_only: bool,
-    /// The current character's `character.json`.
-    pub character: Mutex<CharacterFile>,
-    /// The current character's `state.json`.
-    pub stored: Mutex<Stored>,
+    /// The current character's records with their folder.
+    pub slot: Mutex<Slot>,
     pub builds: Mutex<Catalog>,
     pub tracking: Mutex<Tracking>,
     /// Deferred roster writes (spec 6.3: at most once a minute).
     pub roster_writes: Mutex<RosterWrites>,
+    /// Held by a switch from its start to its end (see the lock rule above).
+    pub switch_gate: Mutex<()>,
 }
 
 impl AppState {
@@ -57,23 +89,23 @@ impl AppState {
             Records::Characters { roster, read_only } => (roster, false, read_only),
             Records::OldLayout => (Roster::default(), true, false),
         };
-        let dir = Self::dir_of(&data_dir, &roster, old_layout);
+        let id = roster.current.clone().filter(|_| !old_layout).unwrap_or_else(|| FIRST_ID.to_string());
+        let dir = if old_layout { data_dir.clone() } else { characters::char_dir(&data_dir, &id) };
         let settings = store::load_settings(&data_dir);
-        let character = if old_layout && !dir.join("character.json").is_file() {
-            CharacterFile { selected_build: settings.selected_build.clone(), ..CharacterFile::default() }
-        } else {
-            characters::load_character_file(&dir)
-        };
+        let mut slot = Slot::read(&id, dir);
+        if old_layout && !slot.dir.join("character.json").is_file() {
+            slot.character = CharacterFile { selected_build: settings.selected_build.clone(), ..CharacterFile::default() };
+        }
         AppState {
             settings: Mutex::new(settings),
-            character: Mutex::new(character),
-            stored: Mutex::new(store::load_state(&dir)),
+            slot: Mutex::new(slot),
             roster: Mutex::new(roster),
             old_layout,
             roster_read_only,
             builds: Mutex::new(Catalog::default()),
             tracking: Mutex::new(Tracking::default()),
             roster_writes: Mutex::new(RosterWrites::default()),
+            switch_gate: Mutex::new(()),
             data_dir,
             builds_dir,
         }
@@ -82,14 +114,7 @@ impl AppState {
     /// Where the current character's records are: `state.json`, `gear.json`, `character.json`, `history/`.
     /// After a failed move it is `data_dir` itself.
     pub fn char_dir(&self) -> PathBuf {
-        Self::dir_of(&self.data_dir, &self.roster.lock().unwrap(), self.old_layout)
-    }
-
-    fn dir_of(data_dir: &std::path::Path, roster: &Roster, old_layout: bool) -> PathBuf {
-        if old_layout {
-            return data_dir.to_path_buf();
-        }
-        characters::char_dir(data_dir, roster.current.as_deref().unwrap_or(FIRST_ID))
+        self.slot.lock().unwrap().dir.clone()
     }
 
     /// The move to character folders failed this run: no switching, no registering, no `characters/` folder.
@@ -99,7 +124,29 @@ impl AppState {
 
     /// The current character's id, which keys what is kept per character in memory (chat, gear reminders).
     pub fn current_id(&self) -> String {
-        self.roster.lock().unwrap().current.clone().unwrap_or_else(|| FIRST_ID.to_string())
+        self.slot.lock().unwrap().id.clone()
+    }
+
+    /// The current character's id, folder and selected build, read together when a question is asked.
+    pub fn origin(&self) -> Origin {
+        let slot = self.slot.lock().unwrap();
+        Origin { id: slot.id.clone(), dir: slot.dir.clone(), build: slot.character.selected_build.clone() }
+    }
+
+    /// Puts another character's records in place and gives back the ones that were.
+    pub(crate) fn take_slot(&self, slot: Slot) -> Slot {
+        std::mem::replace(&mut *self.slot.lock().unwrap(), slot)
+    }
+
+    /// Changes the current character's `character.json` and saves it into the folder it came from, under one lock.
+    /// Nothing changes when it cannot be saved.
+    pub(crate) fn change_character(&self, change: impl FnOnce(&mut CharacterFile)) -> std::io::Result<()> {
+        let mut slot = self.slot.lock().unwrap();
+        let mut next = slot.character.clone();
+        change(&mut next);
+        characters::save_character_file(&slot.dir, &next)?;
+        slot.character = next;
+        Ok(())
     }
 
     /// The folders whose saved AI reviews count: the current character's first, then the others' (spec 6.2).
@@ -107,8 +154,9 @@ impl AppState {
         if self.old_layout {
             return vec![self.data_dir.clone()];
         }
+        let id = self.current_id();
         let roster = self.roster.lock().unwrap().clone();
-        characters::review_dirs(&self.data_dir, &roster, roster.current.as_deref().unwrap_or(FIRST_ID))
+        characters::review_dirs(&self.data_dir, &roster, &id)
     }
 
     /// The newest saved AI review for the question `key`, from any character's folder, the current one's first.
@@ -116,8 +164,9 @@ impl AppState {
         if self.old_layout {
             return store::find_item_eval(&self.data_dir, key);
         }
+        let id = self.current_id();
         let roster = self.roster.lock().unwrap().clone();
-        characters::find_saved_review(&self.data_dir, &roster, roster.current.as_deref().unwrap_or(FIRST_ID), key)
+        characters::find_saved_review(&self.data_dir, &roster, &id, key)
     }
 
     /// Saves the roster; does nothing while it is read-only or the records are the old layout. The file is written
@@ -132,14 +181,20 @@ impl AppState {
 
     /// The selected build's file name and plan, when it is in the folder and has no errors.
     pub fn selected_plan(&self) -> Option<(String, Arc<ResolvedPlan>)> {
-        let file = self.character.lock().unwrap().selected_build.clone()?;
+        let file = self.slot.lock().unwrap().character.selected_build.clone()?;
+        self.plan_of(file)
+    }
+
+    /// Build file `file` with its plan, when it is in the folder and has no errors.
+    pub fn plan_of(&self, file: String) -> Option<(String, Arc<ResolvedPlan>)> {
         let plan = self.builds.lock().unwrap().resolved(&file)?;
         Some((file, plan))
     }
 
     pub fn selected_marks(&self) -> Marks {
-        let Some(file) = self.character.lock().unwrap().selected_build.clone() else { return Marks::default() };
-        self.stored.lock().unwrap().marks.get(&file).cloned().unwrap_or_default()
+        let slot = self.slot.lock().unwrap();
+        let Some(file) = &slot.character.selected_build else { return Marks::default() };
+        slot.stored.marks.get(file).cloned().unwrap_or_default()
     }
 
     pub fn progress_view(&self) -> ProgressView {
@@ -191,12 +246,7 @@ pub fn list_builds(state: State<'_, AppState>) -> Vec<BuildEntry> {
 
 #[tauri::command]
 pub fn select_build(app: AppHandle, state: State<'_, AppState>, file: String) -> Result<(), String> {
-    {
-        let mut next = state.character.lock().unwrap().clone();
-        next.selected_build = Some(file);
-        characters::save_character_file(&state.char_dir(), &next).map_err(|e| format!("고른 빌드를 저장하지 못했어요: {e}"))?;
-        *state.character.lock().unwrap() = next;
-    }
+    state.change_character(|c| c.selected_build = Some(file)).map_err(|e| format!("고른 빌드를 저장하지 못했어요: {e}"))?;
     emit_progress(&app);
     Ok(())
 }
@@ -204,7 +254,7 @@ pub fn select_build(app: AppHandle, state: State<'_, AppState>, file: String) ->
 /// The current character's selected build file name.
 #[tauri::command]
 pub fn get_selected_build(state: State<'_, AppState>) -> Option<String> {
-    state.character.lock().unwrap().selected_build.clone()
+    state.slot.lock().unwrap().character.selected_build.clone()
 }
 
 #[tauri::command]
@@ -238,12 +288,13 @@ pub fn set_level(app: AppHandle, state: State<'_, AppState>, level: u8) -> Resul
     Ok(())
 }
 
+/// Changes the selected build's checks and saves them into the folder they came from, under one lock.
 pub(crate) fn mark(state: &AppState, edit: impl FnOnce(&mut Marks)) -> Result<(), String> {
-    let file = state.character.lock().unwrap().selected_build.clone().ok_or("빌드를 먼저 골라 주세요.")?;
-    let dir = state.char_dir();
-    let mut stored = state.stored.lock().unwrap();
+    let mut slot = state.slot.lock().unwrap();
+    let Slot { dir, character, stored, .. } = &mut *slot;
+    let file = character.selected_build.clone().ok_or("빌드를 먼저 골라 주세요.")?;
     edit(stored.marks.entry(file).or_default());
-    store::save_state(&dir, &stored).map_err(|e| format!("완료 표시를 저장하지 못했어요: {e}"))
+    store::save_state(dir, stored).map_err(|e| format!("완료 표시를 저장하지 못했어요: {e}"))
 }
 
 fn set_done(set: &mut std::collections::HashSet<String>, id: String, done: bool) {
@@ -427,10 +478,10 @@ mod tests {
         std::fs::write(dir.path().join("settings.json"), r#"{"selected_build":"from-settings.json"}"#).unwrap();
         let state = AppState::new(dir.path().to_path_buf(), None, Records::OldLayout);
         assert_eq!(state.char_dir(), dir.path());
-        assert_eq!(state.character.lock().unwrap().selected_build.as_deref(), Some("from-settings.json"));
+        assert_eq!(state.slot.lock().unwrap().character.selected_build.as_deref(), Some("from-settings.json"));
         std::fs::write(dir.path().join("character.json"), r#"{"selected_build":"picked.json"}"#).unwrap();
         let again = AppState::new(dir.path().to_path_buf(), None, Records::OldLayout);
-        assert_eq!(again.character.lock().unwrap().selected_build.as_deref(), Some("picked.json"));
+        assert_eq!(again.slot.lock().unwrap().character.selected_build.as_deref(), Some("picked.json"));
     }
 
     #[test]

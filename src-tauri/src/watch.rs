@@ -245,7 +245,7 @@ fn handle_event(app: &AppHandle, event: &LogEvent) {
         switch::announce(app, switched);
     }
     for card in &line.cards {
-        deliver(app, card);
+        deliver(app, &line.dir, card);
     }
     if let Some(nudge) = line.nudge {
         crate::gear::show_nudge(app, nudge);
@@ -278,10 +278,10 @@ pub(crate) fn record_card(dir: &Path, card: &Card) -> std::io::Result<()> {
     store::append_event(dir, &serde_json::json!({ "kind": "card", "card": card }))
 }
 
-fn deliver(app: &AppHandle, card: &Card) {
+/// Shows a card and keeps it in `dir`, the folder of the character the log line was applied to.
+fn deliver(app: &AppHandle, dir: &Path, card: &Card) {
     show_card(app, card);
-    let state = app.state::<AppState>();
-    match record_card(&state.char_dir(), card) {
+    match record_card(dir, card) {
         Ok(()) => {
             let _ = app.emit("history-changed", ());
         }
