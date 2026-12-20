@@ -1,5 +1,6 @@
 //! What the app's pages can ask for (Tauri commands) and the state behind it.
 
+use crate::paths::{self, FoundPaths};
 use crate::hotkeys::EvalModeNow;
 use crate::characters::{self, Records};
 use crate::store::{self, CharacterFile, ItemEvalMode, Settings, State as Stored};
@@ -294,6 +295,24 @@ pub fn send_to_game(state: State<'_, AppState>) -> Result<String, String> {
         .ok_or("게임 폴더(문서\\My Games\\Path of Exile 2)를 찾지 못했어요. 게임을 한 번 켠 뒤 다시 해 보세요.")?;
     let path = write_build(&dir, &to_build_file(&plan)).map_err(|e| e.to_string())?;
     Ok(path.display().to_string())
+}
+
+/// What is found on this PC now (spec 6.6): the stored log while it exists, else the game window's or the install
+/// folders'. Reads only; nothing is written to the settings.
+#[tauri::command]
+pub fn found_paths(state: State<'_, AppState>) -> FoundPaths {
+    let stored = state.settings.lock().unwrap().log_path.clone();
+    let log = paths::pick_log(&stored, paths::log_by_game_window, paths::log_in_installs);
+    paths::found_folders(log, state.builds_dir.as_deref())
+}
+
+/// [다시 찾기]: looks again at the game window and the install folders, ignoring the stored path, which stays
+/// as it is unless nothing is found. The caller shows the result; the player's choice is never overwritten here.
+#[tauri::command]
+pub fn refind_log(state: State<'_, AppState>) -> FoundPaths {
+    let stored = state.settings.lock().unwrap().log_path.clone();
+    let log = paths::log_by_game_window().or_else(paths::log_in_installs).or_else(|| stored.is_file().then_some(stored));
+    paths::found_folders(log, state.builds_dir.as_deref())
 }
 
 #[tauri::command]

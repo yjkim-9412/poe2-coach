@@ -2,7 +2,7 @@
 
 use crate::account_check;
 use crate::commands::{emit_progress, AppState};
-use crate::gamewin;
+use crate::paths;
 use crate::store::{self, CardMode};
 use coach_core::gamedata::GameData;
 use coach_core::log::{parse_line, restore, LogEvent, LogTail, RESTORE_BYTES};
@@ -29,8 +29,6 @@ const RESCAN_EVERY: Duration = Duration::from_secs(30);
 const LOG_POLL_EVERY: Duration = Duration::from_millis(250);
 /// How often to look again for a log file that is not there yet.
 const LOG_SEARCH_EVERY: Duration = Duration::from_secs(2);
-/// The game's log names, Kakao client first.
-const LOG_NAMES: &[&str] = &["KakaoClient.txt", "Client.txt"];
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct BuildEntry {
@@ -169,22 +167,22 @@ pub fn run_builds(app: AppHandle) {
     }
 }
 
-/// The log to follow: the configured one, or the one next to the running game (spec 6.4), which is then saved.
+/// The log to follow (spec 6.6): the stored one while it exists, else the one next to the running game, which is
+/// then saved (the stored path was gone, so nothing the player kept is overwritten), else the newest log in the
+/// install folders, which is followed but not saved: the player may only have a drive unplugged.
 fn find_log(app: &AppHandle) -> Option<PathBuf> {
     let state = app.state::<AppState>();
-    let configured = state.settings.lock().unwrap().log_path.clone();
-    if configured.is_file() {
-        return Some(configured);
-    }
-    let game = gamewin::find_game_window()?;
-    let logs = game.exe_path.parent()?.join("logs");
-    let found = LOG_NAMES.iter().map(|n| logs.join(n)).find(|p| p.is_file())?;
-    let mut settings = state.settings.lock().unwrap();
-    settings.log_path = found.clone();
-    if let Err(e) = store::save_settings(&state.data_dir, &settings) {
-        eprintln!("설정을 저장하지 못했어요: {e}");
-    }
-    Some(found)
+    let stored = state.settings.lock().unwrap().log_path.clone();
+    let from_window = || {
+        let found = paths::log_by_game_window()?;
+        let mut settings = state.settings.lock().unwrap();
+        settings.log_path = found.clone();
+        if let Err(e) = store::save_settings(&state.data_dir, &settings) {
+            eprintln!("설정을 저장하지 못했어요: {e}");
+        }
+        Some(found)
+    };
+    paths::pick_log(&stored, from_window, paths::log_in_installs)
 }
 
 /// Follows the game log: restores where the player is, then turns new lines into cards. The first restore is the
@@ -228,7 +226,8 @@ pub fn run_log(app: AppHandle) {
             if switch::flush_due(&state, switch::now()) {
                 let _ = app.emit("characters-changed", ());
             }
-            if state.settings.lock().unwrap().log_path != path {
+            let stored = state.settings.lock().unwrap().log_path.clone();
+            if stored != path && stored.is_file() {
                 break; // The player chose another log.
             }
             let Ok(lines) = tail.poll() else { break };

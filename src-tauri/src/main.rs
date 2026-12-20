@@ -10,6 +10,7 @@ mod gamewin;
 mod gear;
 mod hotkeys;
 mod overlay;
+mod paths;
 mod store;
 mod switch;
 mod watch;
@@ -93,6 +94,8 @@ fn main() {
             commands::get_plan,
             commands::send_to_game,
             commands::get_progress,
+            commands::found_paths,
+            commands::refind_log,
             commands::set_level,
             commands::get_marks,
             commands::mark_target,

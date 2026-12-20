@@ -429,3 +429,12 @@ export interface EvalModeNow {
   detailed: boolean;
   whyKo: string;
 }
+
+/** What was found on this PC (spec 6.6); null is not found. */
+export interface FoundPaths {
+  log: string | null;
+  pobBuilds: string | null;
+  buildPlanner: string | null;
+  /** The app's own agent build folder. */
+  builds: string | null;
+}

@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
-  AccountView, BuildEntry, ChatAi, ChatReply, EvalModeNow, HistoryLine, ItemEval, ItemEvalMode, Marks, Provider, ProgressView,
+  AccountView, BuildEntry, FoundPaths, ChatAi, ChatReply, EvalModeNow, HistoryLine, ItemEval, ItemEvalMode, Marks, Provider, ProgressView,
   ResolvedPlan, Roadmap, Settings,
 } from "./types";
 
@@ -12,6 +12,8 @@ export const api = {
   getPlan: () => invoke<ResolvedPlan | null>("get_plan"),
   sendToGame: () => invoke<string>("send_to_game"),
   getProgress: () => invoke<ProgressView>("get_progress"),
+  foundPaths: () => invoke<FoundPaths>("found_paths"),
+  refindLog: () => invoke<FoundPaths>("refind_log"),
   setLevel: (level: number) => invoke<void>("set_level", { level }),
   getMarks: () => invoke<Marks>("get_marks"),
   markTarget: (nodeId: string, done: boolean) => invoke<void>("mark_target", { nodeId, done }),
