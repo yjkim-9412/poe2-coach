@@ -130,10 +130,18 @@ fn save_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
 }
 
 pub fn load_settings(dir: &Path) -> Settings {
-    load_json(&dir.join(SETTINGS_FILE))
+    let mut s: Settings = load_json(&dir.join(SETTINGS_FILE));
+    // Older versions could persist a level outside the playable range.
+    if !(1..=100).contains(&s.eval_level) {
+        s.eval_level = DEFAULT_EVAL_LEVEL;
+    }
+    s
 }
 
 pub fn save_settings(dir: &Path, s: &Settings) -> io::Result<()> {
+    if !(1..=100).contains(&s.eval_level) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "상세 평가 시작 레벨은 1부터 100까지예요."));
+    }
     save_json(&dir.join(SETTINGS_FILE), s)
 }
 
@@ -241,6 +249,24 @@ mod tests {
         let s = Settings { selected_build: Some("chayula.json".into()), card_mode: CardMode::Toast, ..Settings::default() };
         save_settings(dir.path(), &s).unwrap();
         assert_eq!(load_settings(dir.path()), s);
+    }
+
+    #[test]
+    fn evaluation_levels_are_checked_on_save_and_repaired_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        for eval_level in [1, 100] {
+            let s = Settings { eval_level, ..Settings::default() };
+            save_settings(dir.path(), &s).unwrap();
+            assert_eq!(load_settings(dir.path()), s);
+        }
+        for eval_level in [0, 101, u8::MAX] {
+            let s = Settings { eval_level, hotkey_eval: "F4".into(), ..Settings::default() };
+            assert!(save_settings(dir.path(), &s).is_err());
+            save_json(&dir.path().join(SETTINGS_FILE), &s).unwrap();
+            let loaded = load_settings(dir.path());
+            assert_eq!(loaded.eval_level, DEFAULT_EVAL_LEVEL);
+            assert_eq!(loaded.hotkey_eval, "F4");
+        }
     }
 
     #[test]

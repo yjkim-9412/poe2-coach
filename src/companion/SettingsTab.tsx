@@ -31,7 +31,8 @@ export function SettingsTab({ progress }: { progress: ProgressView | null }) {
   const [message, setMessage] = useState<Status | null>(null);
 
   useEffect(() => void api.getSettings().then(setSettings), []);
-  const modeNow = useEvalModeNow(settings?.item_eval_mode, settings?.eval_level);
+  const invalidLevel = settings && (!Number.isInteger(settings.eval_level) || settings.eval_level < 1 || settings.eval_level > 100);
+  const modeNow = useEvalModeNow(settings?.item_eval_mode, invalidLevel ? undefined : settings?.eval_level);
 
   if (!settings) return null;
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => setSettings({ ...settings, [key]: value });
@@ -74,7 +75,8 @@ export function SettingsTab({ progress }: { progress: ProgressView | null }) {
                   {v === "level" ? (
                     <>
                       레벨
-                      <input type="number" min={1} max={100} aria-label="상세 평가를 시작할 레벨" value={settings.eval_level}
+                      <input type="number" min={1} max={100} aria-label="상세 평가를 시작할 레벨" value={settings.eval_level || ""}
+                        aria-invalid={!!invalidLevel} aria-describedby={invalidLevel ? "eval-level-error" : undefined}
                         style={{ width: 64 }} onChange={(e) => set("eval_level", Number(e.target.value))} />
                       부터 상세 평가
                     </>
@@ -84,7 +86,9 @@ export function SettingsTab({ progress }: { progress: ProgressView | null }) {
                 </label>
               ))}
             </div>
-            {modeNow && (
+            {invalidLevel ? (
+              <p className="message error" role="alert" id="eval-level-error">상세 평가 시작 레벨에 1부터 100까지의 정수를 입력해 주세요.</p>
+            ) : modeNow && (
               <p className="small" style={{ marginTop: 4 }}>
                 지금 캐릭터는 <strong>{modeLabel(modeNow.detailed)}</strong>로 봐요 ({modeNow.whyKo}).
               </p>
@@ -122,7 +126,7 @@ export function SettingsTab({ progress }: { progress: ProgressView | null }) {
 
           <span />
           <div>
-            <button type="button" className="primary" onClick={() => void run(api.saveSettings(settings), "설정을 저장했어요.")}>
+            <button type="button" className="primary" disabled={!!invalidLevel} onClick={() => void run(api.saveSettings(settings), "설정을 저장했어요.")}>
               설정 저장
             </button>
           </div>

@@ -145,6 +145,13 @@ pub struct Progress {
 }
 
 impl Progress {
+    /// Area and act are live game state. Death counts belong to one character.
+    pub fn switch_character(&mut self, character: Option<String>, level: u8) {
+        self.character = character;
+        self.level = level;
+        self.deaths.clear();
+    }
+
     /// Starts from the end of the log. A chosen character other than the log's latest one has no known level.
     pub fn from_restored(r: &Restored, chosen_character: Option<&str>) -> Self {
         let character = chosen_character.map(str::to_string).or_else(|| r.character.clone());

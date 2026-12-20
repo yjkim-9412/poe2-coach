@@ -30,23 +30,30 @@ struct OverlayState {
     /// Hidden by the player (F3 by default, or the tray menu).
     user_hidden: AtomicBool,
     corner: Mutex<Corner>,
-    toggle: Mutex<Option<Shortcut>>,
 }
 
-/// Registers `key` (such as "F3") as the overlay toggle in place of the current one.
-pub fn set_toggle_hotkey(app: &AppHandle, key: &str) -> Result<(), String> {
-    hotkeys::replace_shortcut(app, &app.state::<OverlayState>().toggle, key)
+fn handle_shortcut(app: &AppHandle, shortcut: &Shortcut) -> bool {
+    let keys = *app.state::<hotkeys::Keys>().bindings.lock().unwrap();
+    if *shortcut == keys.toggle {
+        toggle_overlay(app);
+    } else if *shortcut == keys.eval || *shortcut == keys.detailed {
+        let was_hidden = app.state::<OverlayState>().user_hidden.swap(false, Ordering::Relaxed);
+        hotkeys::on_eval_pressed(app, was_hidden, *shortcut == keys.detailed);
+    } else {
+        return false;
+    }
+    true
 }
 
 /// Registers the hotkeys when the game comes to the front and lets go of them when it leaves, so F2
 /// and F3 keep working in other programs.
 fn gate_hotkeys(app: &AppHandle, game_in_front: bool) {
     let keys = app.state::<hotkeys::Keys>();
-    let mut gate = keys.0.lock().unwrap();
+    let mut gate = keys.gate.lock().unwrap();
     let Some(live) = gate.update(game_in_front) else { return };
     let shortcuts = app.global_shortcut();
-    let toggle = *app.state::<OverlayState>().toggle.lock().unwrap();
-    for key in std::iter::once(toggle).chain(hotkeys::eval_keys(app)).flatten() {
+    let bindings = *keys.bindings.lock().unwrap();
+    for key in bindings.all() {
         if live {
             if let Err(e) = shortcuts.register(key) {
                 eprintln!("단축키를 등록하지 못했어요: {e}");
@@ -74,14 +81,7 @@ fn main() {
                     if event.state() != ShortcutState::Pressed {
                         return;
                     }
-                    let toggle = *app.state::<OverlayState>().toggle.lock().unwrap();
-                    if toggle == Some(*shortcut) {
-                        toggle_overlay(app);
-                    } else if let Some(detailed) = hotkeys::eval_key_detailed(app, shortcut) {
-                        // The player asked for a card: bring back an overlay they hid with the toggle key.
-                        let was_hidden = app.state::<OverlayState>().user_hidden.swap(false, Ordering::Relaxed);
-                        hotkeys::on_eval_pressed(app, was_hidden, detailed);
-                    }
+                    handle_shortcut(app, shortcut);
                 })
                 .build(),
         )
@@ -135,19 +135,12 @@ fn main() {
             app.manage(OverlayState {
                 user_hidden: AtomicBool::new(false),
                 corner: Mutex::new(settings.corner),
-                toggle: Mutex::new(None),
             });
             app.manage(hotkeys::EvalState::default());
-            app.manage(hotkeys::Keys::default());
+            app.manage(hotkeys::Keys::new(&settings));
             app.manage(chat::ChatState::default());
             app.manage(account_check::Accounts::default());
             account_check::refresh(&handle, &ai::CHAIN);
-            if let Err(e) = set_toggle_hotkey(&handle, &settings.hotkey_toggle) {
-                eprintln!("{e}");
-            }
-            if let Err(e) = hotkeys::set_eval_hotkeys(&handle, &settings.hotkey_eval, &settings.hotkey_eval_detailed) {
-                eprintln!("{e}");
-            }
 
             let overlay = app.get_webview_window("overlay").expect("overlay window is in tauri.conf.json");
             // Clicks go through to the game; cards are handled with shortcuts only.
@@ -216,12 +209,21 @@ fn follow_game(app: AppHandle) {
     let mut game_hwnd = None;
     let mut placed: Option<Rect> = None;
     let mut shown = false;
+    let mut was_in_front = false;
     loop {
         // The overlay shows only over the game in front, so only the front window needs a look.
         let game = game_hwnd.and_then(gamewin::game_window_at).or_else(gamewin::foreground_game_window);
         game_hwnd = game.as_ref().map(|g| g.hwnd);
         let in_front = game.filter(|g| gamewin::is_foreground(g.hwnd));
-        gate_hotkeys(&app, in_front.is_some());
+        // The shortcut plugin synchronously calls the main thread. Never wait for
+        // that thread with the gate locked while settings could be saved there.
+        let active = in_front.is_some();
+        if active != was_in_front {
+            let handle = app.clone();
+            if app.run_on_main_thread(move || gate_hotkeys(&handle, active)).is_ok() {
+                was_in_front = active;
+            }
+        }
         let target = in_front
             .filter(|_| !state.user_hidden.load(Ordering::Relaxed))
             .map(|g| overlay_rect(g.rect, *state.corner.lock().unwrap(), g.scale()));

@@ -5,6 +5,13 @@ export interface Shown {
   card: Card;
 }
 
+/** CSS zoom applies only to the cards. The gaps between them stay in viewport pixels. */
+export function cardZoom(available: number, content: number, gaps: number): number {
+  if (content <= available || available <= gaps) return 1;
+  // Leave room for fractional pixels at the bottom of the stack.
+  return Math.max(1, available - gaps - 3) / (content - gaps);
+}
+
 function sameDeath(a: Card, b: Card): boolean {
   return a.kind === "repeatedDeath" && b.kind === "repeatedDeath" && a.areaId === b.areaId && a.count === b.count;
 }

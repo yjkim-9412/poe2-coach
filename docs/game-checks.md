@@ -7,10 +7,10 @@
 | 줄 | 현재 상태 | 확인 방법 |
 |---|---|---|
 | 지역 이동 `Generating level N area "…"` | 언어와 상관없이 같은 형식이라 인식해요 | 지역을 한 번 이동 |
-| 레벨업 `: 이름 (직업)의 레벨이 N이(가) 되었습니다` | 게임의 한국어 문구(exiled-exchange-2 `ko/client_strings.js`의 `LOG_LEVEL_UP`)로 인식해요. 실제 줄로는 아직 확인 못 했어요 | 레벨업 한 번 |
+| 레벨업 `: 이름(직업) 님이 N레벨이 되었습니다.` | 2026-12-20 카카오 로그에서 확인했어요. 기존 한국어 문구도 지원해요 | 익명화한 표본을 `parses_korean_sample`로 검증해요 |
 | 사망 | 한국어 문구를 몰라서 인식하지 못해요(영어 `has been slain.`만 인식) | 한 번 사망 |
 
-확인한 줄은 `crates/coach-core/tests/fixtures/kakao/client-sample.txt`에 넣고(캐릭터 이름은 `TestChar`로 바꾸기), `tests/log.rs`의 `parses_korean_sample` 테스트의 `#[ignore]`를 지워요. 한국어 사망 줄은 `src/log.rs`의 `PATTERNS` 표에 `("ko", Kind::Death, …)` 한 줄로 더해요.
+한국어 사망 줄을 확인하면 캐릭터 이름을 `TestChar`로 바꿔 `crates/coach-core/tests/fixtures/kakao/client-sample.txt`에 추가해요. `src/log.rs`의 `PATTERNS`에 사망 규칙을 넣고 `tests/log.rs`의 `parses_korean_death_sample`에서 `#[ignore]`를 지워요.
 
 **실제 로그에서 본 것(2026-12-19, 83,634줄):**
 - 지역 이동 `Generating level 4 area "G1_4"` 바로 뒤에 `[LOADING SCREEN] (그렐우드) Duration = …`가 와요. 한국어 지역 이름은 이 줄에서 얻을 수 있어요(앱은 아직 쓰지 않아요).

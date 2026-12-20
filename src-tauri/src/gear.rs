@@ -362,7 +362,12 @@ pub fn gear_save_evaluated(app: AppHandle, at: String) -> Result<String, String>
     Ok(slot.label_ko().to_string())
 }
 
-/// Called with each game log line the app reads (watch.rs): "다시 동기화할 때예요" when it is due.
+pub fn reset_reminders(app: &AppHandle) {
+    *app.state::<Gear>().nudger.lock().unwrap() = Nudger::default();
+    emit_changed(app);
+}
+
+/// Only area changes and events for the tracked character reach the nudger.
 pub fn on_log_event(app: &AppHandle, event: &LogEvent) {
     let gear = app.state::<Gear>();
     let (settings, last) = {

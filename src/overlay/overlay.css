@@ -26,6 +26,8 @@ body {
 }
 
 .card {
+  flex: none;
+  overflow-wrap: anywhere;
   background: rgba(23, 21, 15, 0.94);
   border: 1px solid #4a3f2c;
   border-radius: 10px;
@@ -34,6 +36,20 @@ body {
   flex-direction: column;
   gap: 8px;
   animation: card-in 0.18s ease-out;
+}
+
+.column.compact {
+  gap: 6px;
+}
+
+.compact .card {
+  zoom: var(--card-zoom, 1);
+  padding: 8px 12px;
+  gap: 3px;
+}
+
+.compact .card:not(:first-child) .card-head {
+  display: none;
 }
 
 .card-head {

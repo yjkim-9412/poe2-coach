@@ -30,12 +30,9 @@ const NOTE_SECONDS: u64 = 8;
 /// Evaluations kept for the companion's list.
 pub const ITEMS_SHOWN: usize = 200;
 
-/// The evaluation keys and the item card they control.
+/// The item card controlled by the evaluation keys.
 #[derive(Default)]
 pub struct EvalState {
-    key: Mutex<Option<Shortcut>>,
-    /// Evaluates one item in the detailed mode.
-    detailed_key: Mutex<Option<Shortcut>>,
     /// An item card is on the overlay: the next press closes it.
     card_open: AtomicBool,
     /// Bumped by each press and each close, so a late answer for an older press is dropped.
@@ -61,49 +58,94 @@ impl KeyGate {
     }
 }
 
-/// The gate as app state. Taken before a shortcut slot whenever shortcuts are registered or let go.
-#[derive(Default)]
-pub struct Keys(pub Mutex<KeyGate>);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bindings {
+    pub toggle: Shortcut,
+    pub eval: Shortcut,
+    pub detailed: Shortcut,
+}
 
-/// Puts `key` in place of the shortcut held in `slot`. It is registered at once only while the game
-/// is in front; otherwise it is registered and let go, to check no other program holds it.
-pub fn replace_shortcut(app: &AppHandle, slot: &Mutex<Option<Shortcut>>, key: &str) -> Result<(), String> {
-    let wanted: Shortcut = key.parse().map_err(|_| format!("'{key}' 키는 단축키로 쓸 수 없어요."))?;
-    let keys = app.state::<Keys>();
-    let gate = keys.0.lock().unwrap();
-    let mut current = slot.lock().unwrap();
-    if *current == Some(wanted) {
-        return Ok(());
-    }
-    let shortcuts = app.global_shortcut();
-    shortcuts.register(wanted).map_err(|e| format!("'{key}' 단축키를 등록하지 못했어요: {e}"))?;
-    if !gate.live {
-        let _ = shortcuts.unregister(wanted);
-    }
-    if let Some(old) = current.replace(wanted) {
-        if gate.live {
-            let _ = shortcuts.unregister(old);
+impl Bindings {
+    pub fn parse(s: &store::Settings) -> Result<Self, String> {
+        let parse = |key: &str| key.trim().parse::<Shortcut>().map_err(|_| format!("'{key}' 키는 단축키로 쓸 수 없어요."));
+        let keys = Self {
+            toggle: parse(&s.hotkey_toggle)?,
+            eval: parse(&s.hotkey_eval)?,
+            detailed: parse(&s.hotkey_eval_detailed)?,
+        };
+        if keys.eval == keys.toggle {
+            return Err("평가 키와 오버레이 키가 같아요. 서로 다른 키를 골라 주세요.".into());
         }
+        if keys.detailed == keys.eval || keys.detailed == keys.toggle {
+            return Err("1회 상세 평가 키가 다른 키와 같아요. 서로 다른 키를 골라 주세요.".into());
+        }
+        Ok(keys)
     }
-    Ok(())
+
+    pub fn all(self) -> [Shortcut; 3] {
+        [self.toggle, self.eval, self.detailed]
+    }
 }
 
-/// The evaluation key and the one-time detailed key, when set.
-pub fn eval_keys(app: &AppHandle) -> [Option<Shortcut>; 2] {
-    let st = app.state::<EvalState>();
-    let keys = [*st.key.lock().unwrap(), *st.detailed_key.lock().unwrap()];
-    keys
+pub struct Keys {
+    pub gate: Mutex<KeyGate>,
+    pub bindings: Mutex<Bindings>,
 }
 
-pub fn set_eval_hotkeys(app: &AppHandle, key: &str, detailed: &str) -> Result<(), String> {
-    let st = app.state::<EvalState>();
-    replace_shortcut(app, &st.key, key)?;
-    replace_shortcut(app, &st.detailed_key, detailed)
+impl Keys {
+    pub fn new(settings: &store::Settings) -> Self {
+        let bindings = Bindings::parse(settings).unwrap_or_else(|e| {
+            eprintln!("{e}");
+            Bindings::parse(&store::Settings::default()).unwrap()
+        });
+        Self { gate: Mutex::default(), bindings: Mutex::new(bindings) }
+    }
+
+    /// Reserve only new shortcuts, keeping the previous ones until the file is saved.
+    /// Swapping two actions therefore needs no new Windows registrations.
+    fn replace(
+        &self,
+        next: Bindings,
+        mut register: impl FnMut(Shortcut) -> Result<(), String>,
+        mut release: impl FnMut(Shortcut),
+        persist: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let gate = self.gate.lock().unwrap();
+        let old = self.bindings.lock().unwrap().all();
+        let mut reserved = Vec::new();
+        let result = next.all().into_iter().filter(|k| !old.contains(k)).try_for_each(|key| {
+            register(key)?;
+            reserved.push(key);
+            Ok(())
+        }).and_then(|()| persist());
+        if result.is_err() || !gate.live {
+            for key in reserved {
+                release(key);
+            }
+        }
+        result?;
+        *self.bindings.lock().unwrap() = next;
+        if gate.live {
+            for key in old.into_iter().filter(|k| !next.all().contains(k)) {
+                release(key);
+            }
+        }
+        Ok(())
+    }
 }
 
-/// For an evaluation key: whether it is the one-time detailed key. `None` for any other key.
-pub fn eval_key_detailed(app: &AppHandle, shortcut: &Shortcut) -> Option<bool> {
-    eval_keys(app).iter().position(|k| *k == Some(*shortcut)).map(|i| i == 1)
+pub fn save(app: &AppHandle, next: Bindings, persist: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    let shortcuts = app.global_shortcut();
+    app.state::<Keys>().replace(
+        next,
+        |key| shortcuts.register(key).map_err(|e| format!("'{key}' 단축키를 등록하지 못했어요: {e}")),
+        |key| {
+            if let Err(e) = shortcuts.unregister(key) {
+                eprintln!("단축키를 해제하지 못했어요: {e}");
+            }
+        },
+        persist,
+    )
 }
 
 fn close_card(app: &AppHandle) {
@@ -366,6 +408,51 @@ mod tests {
         assert_eq!(gate.update(true), Some(true));
         assert_eq!(gate.update(true), None);
         assert_eq!(gate.update(false), Some(false));
+    }
+
+    #[test]
+    fn invalid_or_duplicate_detailed_keys_fail_before_registration() {
+        for detailed in ["InvalidKey", "f8", "F3"] {
+            let settings = store::Settings {
+                hotkey_eval: "F8".into(), hotkey_eval_detailed: detailed.into(), ..Default::default()
+            };
+            assert!(Bindings::parse(&settings).is_err());
+        }
+    }
+
+    #[test]
+    fn registration_and_disk_errors_leave_all_old_keys_in_place() {
+        let keys = Keys::new(&store::Settings::default());
+        let old = *keys.bindings.lock().unwrap();
+        let next = Bindings { eval: "F8".parse().unwrap(), detailed: "F9".parse().unwrap(), ..old };
+        for live in [false, true] {
+            keys.gate.lock().unwrap().update(live);
+            let mut released = Vec::new();
+            let err = keys.replace(
+                next,
+                |k| if k == next.detailed { Err("busy".into()) } else { Ok(()) },
+                |k| released.push(k),
+                || panic!("must not write settings"),
+            );
+            assert!(err.is_err());
+            assert_eq!(released, [next.eval]);
+            assert_eq!(*keys.bindings.lock().unwrap(), old);
+            released.clear();
+            let err = keys.replace(next, |_| Ok(()), |k| released.push(k), || Err("disk full".into()));
+            assert!(err.is_err());
+            assert_eq!(released, [next.eval, next.detailed]);
+            assert_eq!(*keys.bindings.lock().unwrap(), old);
+        }
+    }
+
+    #[test]
+    fn swapping_hotkeys_reuses_their_registrations() {
+        let keys = Keys::new(&store::Settings::default());
+        keys.gate.lock().unwrap().update(true);
+        let old = *keys.bindings.lock().unwrap();
+        let next = Bindings { toggle: old.eval, eval: old.toggle, ..old };
+        keys.replace(next, |_| panic!(), |_| panic!(), || Ok(())).unwrap();
+        assert_eq!(*keys.bindings.lock().unwrap(), next);
     }
     use coach_core::gamedata::GameData;
     use coach_core::plan::check;

@@ -4,12 +4,13 @@ use crate::hotkeys::EvalModeNow;
 use crate::store::{self, ItemEvalMode, Settings, State as Stored};
 use crate::watch::{BuildEntry, Catalog};
 use coach_core::buildfile::{build_planner_dir, to_build_file, write_build};
-use coach_core::log::Restored;
+use coach_core::log::{LogEvent, Restored};
 use coach_core::plan::ResolvedPlan;
 use coach_core::gamedata::GameData;
 use coach_core::progress::{current_stage, ActKey, Marks, Progress};
 use coach_core::roadmap::{character_tree, roadmap, Roadmap};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -21,10 +22,56 @@ use tauri_plugin_opener::OpenerExt;
 pub struct Tracking {
     /// `None` while no log file is found.
     pub log_path: Option<PathBuf>,
-    pub restored: Restored,
+    latest: Option<String>,
+    levels: HashMap<String, u8>,
     pub progress: Progress,
     /// Characters named in the log, most recent first. Shown on screen only, never sent anywhere.
     pub characters_seen: Vec<String>,
+}
+
+impl Tracking {
+    pub fn start(&mut self, path: PathBuf, restored: Restored, chosen: Option<&str>) {
+        self.progress = Progress::from_restored(&restored, chosen);
+        self.log_path = Some(path);
+        self.characters_seen = restored.characters_seen;
+        self.levels.clear();
+        self.latest = restored.character;
+        if let (Some(name), Some(level)) = (&self.latest, restored.level) {
+            self.levels.insert(name.clone(), level);
+        }
+    }
+
+    /// Remember names for the picker even when a party member's event is ignored.
+    /// Only the selected character may advance progress or trigger gear reminders.
+    pub fn observe(&mut self, event: &LogEvent) -> bool {
+        let name = match event {
+            LogEvent::AreaEntered { .. } => return true,
+            LogEvent::LevelUp { character, level, .. } => {
+                self.latest = Some(character.clone());
+                self.levels.insert(character.clone(), *level);
+                character
+            }
+            LogEvent::Death { character } => character,
+        };
+        self.characters_seen.retain(|n| n != name);
+        self.characters_seen.insert(0, name.clone());
+        self.progress.character.as_ref().is_none_or(|active| active == name)
+    }
+
+    /// Switching the filter never replays the startup log. The area (including
+    /// the last act before a hideout) belongs to the live game window.
+    fn follow(&mut self, chosen: Option<String>) -> bool {
+        let next = chosen.or_else(|| self.latest.clone());
+        if self.progress.character == next {
+            return false;
+        }
+        if let Some(name) = &self.progress.character {
+            self.levels.insert(name.clone(), self.progress.level);
+        }
+        let level = next.as_ref().and_then(|name| self.levels.get(name)).copied().unwrap_or(0);
+        self.progress.switch_character(next, level);
+        true
+    }
 }
 
 /// Each lock is held briefly and never while taking another.
@@ -138,13 +185,13 @@ pub fn get_progress(state: State<'_, AppState>) -> ProgressView {
     state.progress_view()
 }
 
-/// Follows `name`, or the log's latest character with `None`. The level is known again at its next level-up.
+/// Follows `name`, or the latest level-up in the log with `None`.
 #[tauri::command]
 pub fn set_character(app: AppHandle, state: State<'_, AppState>, name: Option<String>) -> Result<(), String> {
     state.update_settings(|s| s.character = name.clone())?;
-    {
-        let mut t = state.tracking.lock().unwrap();
-        t.progress = Progress::from_restored(&t.restored, name.as_deref());
+    let changed = state.tracking.lock().unwrap().follow(name);
+    if changed {
+        crate::gear::reset_reminders(&app);
     }
     emit_progress(&app);
     Ok(())
@@ -244,17 +291,11 @@ pub fn get_settings(state: State<'_, AppState>) -> Settings {
 
 #[tauri::command]
 pub fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> Result<(), String> {
-    if same_key(&settings.hotkey_eval, &settings.hotkey_toggle) {
-        return Err("평가 키와 오버레이 키가 같아요. 서로 다른 키를 골라 주세요.".into());
-    }
-    let detailed = &settings.hotkey_eval_detailed;
-    if same_key(detailed, &settings.hotkey_eval) || same_key(detailed, &settings.hotkey_toggle) {
-        return Err("1회 상세 평가 키가 다른 키와 같아요. 서로 다른 키를 골라 주세요.".into());
-    }
-    crate::set_toggle_hotkey(&app, &settings.hotkey_toggle)?;
-    crate::hotkeys::set_eval_hotkeys(&app, &settings.hotkey_eval, detailed)?;
-    crate::set_corner(&app, settings.corner);
-    state.update_settings(|s| *s = keep_chat_ai(settings, s))
+    let bindings = crate::hotkeys::Bindings::parse(&settings)?;
+    let corner = settings.corner;
+    crate::hotkeys::save(&app, bindings, || state.update_settings(|s| *s = keep_chat_ai(settings, s)))?;
+    crate::set_corner(&app, corner);
+    Ok(())
 }
 
 /// The settings tab's save carries the chat AI it loaded, which may be older than the chat tab's
@@ -267,15 +308,6 @@ fn keep_chat_ai(incoming: Settings, current: &Settings) -> Settings {
 #[tauri::command]
 pub fn set_chat_ai(state: State<'_, AppState>, ai: crate::store::ChatAi) -> Result<(), String> {
     state.update_settings(|s| s.chat_ai = ai)
-}
-
-/// Whether two hotkey texts name the same key, such as "Ctrl+F2" and "control+f2".
-fn same_key(a: &str, b: &str) -> bool {
-    use tauri_plugin_global_shortcut::Shortcut;
-    match (a.trim().parse::<Shortcut>(), b.trim().parse::<Shortcut>()) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => a.trim().eq_ignore_ascii_case(b.trim()),
-    }
 }
 
 /// Whether the evaluation key gives the detailed evaluation now, and why. `mode` and `eval_level` as the
@@ -300,6 +332,52 @@ pub fn list_events(state: State<'_, AppState>, day: String) -> Vec<serde_json::V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn level(name: &str, level: u8) -> LogEvent {
+        LogEvent::LevelUp { character: name.into(), class: "Monk".into(), level }
+    }
+
+    fn apply(t: &mut Tracking, event: LogEvent) -> bool {
+        let accepted = t.observe(&event);
+        if accepted {
+            t.progress.apply(&event, None, &Marks::default());
+        }
+        accepted
+    }
+
+    #[test]
+    fn switching_to_auto_keeps_the_live_area_level_and_act() {
+        let mut t = Tracking::default();
+        let initial = Restored {
+            character: Some("Player".into()), level: Some(20),
+            area_id: Some("MapBeach".into()), ..Restored::default()
+        };
+        t.start("log".into(), initial, Some("Player"));
+        apply(&mut t, LogEvent::AreaEntered { area_id: "G3_1".into(), level: 30 });
+        apply(&mut t, level("Player", 22));
+        assert!(!t.follow(None));
+        assert_eq!(t.progress.level, 22);
+        assert_eq!(t.progress.area_id.as_deref(), Some("G3_1"));
+        assert_eq!(t.progress.act, Some(ActKey::Act(3)));
+    }
+
+    #[test]
+    fn another_character_is_selectable_but_does_not_trigger_gear_reminders() {
+        let mut t = Tracking::default();
+        assert!(apply(&mut t, level("Player", 22)));
+        apply(&mut t, LogEvent::AreaEntered { area_id: "MapBeach".into(), level: 70 });
+        apply(&mut t, LogEvent::AreaEntered { area_id: "Hideout".into(), level: 1 });
+        assert!(!apply(&mut t, level("Other", 99)));
+        assert_eq!(t.progress.level, 22);
+        assert_eq!(t.characters_seen, ["Other", "Player"]);
+        t.progress.level = 24; // Manual override.
+        assert!(t.follow(Some("Other".into())));
+        assert_eq!(t.progress.level, 99);
+        assert_eq!(t.progress.act, Some(ActKey::Endgame));
+        assert!(t.follow(Some("Player".into())));
+        assert_eq!(t.progress.level, 24);
+        assert_eq!(t.progress.area_id.as_deref(), Some("Hideout"));
+    }
 
     #[test]
     fn saving_settings_keeps_the_chosen_chat_ai() {
@@ -335,9 +413,14 @@ mod tests {
 
     #[test]
     fn the_same_key_written_two_ways_is_the_same_key() {
-        assert!(same_key("Ctrl+F2", "control+f2"));
-        assert!(same_key(" F3", "f3"));
-        assert!(!same_key("F2", "F3"));
-        assert!(!same_key("Ctrl+F2", "F2"));
+        let clashes = |a: &str, b: &str| {
+            crate::hotkeys::Bindings::parse(&Settings {
+                hotkey_toggle: a.into(), hotkey_eval: b.into(), ..Settings::default()
+            }).is_err()
+        };
+        assert!(clashes("Ctrl+F2", "control+f2"));
+        assert!(clashes(" F3", "f3"));
+        assert!(!clashes("F2", "F3"));
+        assert!(!clashes("Ctrl+F2", "F2"));
     }
 }

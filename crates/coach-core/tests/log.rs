@@ -40,14 +40,20 @@ fn player_chat_is_not_an_event() {
     assert_eq!(parse_line("2026/12/19 20:01:02 1 a [INFO Client 1] Other: TestChar (Monk) is now level 7"), None);
 }
 
+const KAKAO_SAMPLE: &str = include_str!("fixtures/kakao/client-sample.txt");
+
 #[test]
-#[ignore = "needs tests/fixtures/kakao/client-sample.txt from the game check (Task G)"]
 fn parses_korean_sample() {
-    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/kakao/client-sample.txt")).unwrap();
-    let evs: Vec<_> = text.lines().filter_map(parse_line).collect();
-    assert!(evs.iter().any(|e| matches!(e, LogEvent::LevelUp { .. })));
-    assert!(evs.iter().any(|e| matches!(e, LogEvent::Death { .. })));
-    assert!(evs.iter().any(|e| matches!(e, LogEvent::AreaEntered { .. })));
+    let evs: Vec<_> = KAKAO_SAMPLE.lines().filter_map(parse_line).collect();
+    assert!(evs.contains(&LogEvent::LevelUp { character: "TestChar".into(), class: "몽크".into(), level: 6 }));
+    assert!(evs.contains(&LogEvent::AreaEntered { area_id: "G1_town".into(), level: 15 }));
+    assert_eq!(parse_line("[INFO Client 1] #Other: TestChar(몽크) 님이 6레벨이 되었습니다."), None);
+}
+
+#[test]
+#[ignore = "needs a real Korean death line in tests/fixtures/kakao/client-sample.txt (Task G)"]
+fn parses_korean_death_sample() {
+    assert!(KAKAO_SAMPLE.lines().filter_map(parse_line).any(|e| matches!(e, LogEvent::Death { .. })));
 }
 
 #[test]

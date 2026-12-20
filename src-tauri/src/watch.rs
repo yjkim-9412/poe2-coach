@@ -9,7 +9,7 @@ use coach_core::log::{parse_line, restore, LogEvent, LogTail, RESTORE_BYTES};
 use coach_core::plan::{load_plan, validate, Issue, ResolvedPlan};
 use crate::ai;
 use coach_core::judge::NO_SHORT_ORB;
-use coach_core::progress::{nearest_stage, ActKey, AiPart, Card, ItemCard, Progress};
+use coach_core::progress::{nearest_stage, ActKey, AiPart, Card, ItemCard};
 use coach_core::prompts::{death_advice_request, Fit, NO_ORB};
 use notify::{RecursiveMode, Watcher};
 use serde::Serialize;
@@ -197,15 +197,11 @@ pub fn run_log(app: AppHandle) {
             std::thread::sleep(LOG_SEARCH_EVERY);
             continue;
         };
-        let mut restored = restore(&path, RESTORE_BYTES).unwrap_or_default();
+        let restored = restore(&path, RESTORE_BYTES).unwrap_or_default();
         let tail = LogTail::open_at_end(&path);
         {
             let character = state.settings.lock().unwrap().character.clone();
-            let mut t = state.tracking.lock().unwrap();
-            t.log_path = Some(path.clone());
-            t.progress = Progress::from_restored(&restored, character.as_deref());
-            t.characters_seen = std::mem::take(&mut restored.characters_seen);
-            t.restored = restored;
+            state.tracking.lock().unwrap().start(path.clone(), restored, character.as_deref());
         }
         emit_progress(&app);
         let Ok(mut tail) = tail else {
@@ -231,17 +227,14 @@ fn handle_event(app: &AppHandle, event: &LogEvent) {
     let marks = state.selected_marks();
     let cards = {
         let mut t = state.tracking.lock().unwrap();
-        if let LogEvent::LevelUp { character, .. } | LogEvent::Death { character } = event {
-            if !t.characters_seen.contains(character) {
-                t.characters_seen.insert(0, character.clone());
-            }
-        }
-        t.progress.apply(event, plan.as_deref(), &marks)
+        t.observe(event).then(|| t.progress.apply(event, plan.as_deref(), &marks))
     };
-    for card in &cards {
-        deliver(app, card);
+    if let Some(cards) = cards {
+        for card in &cards {
+            deliver(app, card);
+        }
+        crate::gear::on_log_event(app, event);
     }
-    crate::gear::on_log_event(app, event);
     emit_progress(app);
 }
 
