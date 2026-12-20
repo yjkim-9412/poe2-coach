@@ -296,8 +296,10 @@ fn deliver(app: &AppHandle, dir: &Path, card: &Card) {
 /// Without a build or an answer the card stays as it was.
 fn add_death_advice(app: &AppHandle, area_id: String, count: u32) {
     let state = app.state::<AppState>();
-    let Some((_, plan)) = state.selected_plan() else { return };
-    let level = state.tracking.lock().unwrap().progress.level;
+    // The build and level of one character, read for its id.
+    let origin = state.origin();
+    let Some((_, plan)) = origin.build.and_then(|b| state.plan_of(b)) else { return };
+    let level = state.progress_for(&origin.id).level;
     let Some(stage) = nearest_stage(&plan, level) else { return };
     let request = death_advice_request(&plan, stage, &area_id, count);
     let app = app.clone();

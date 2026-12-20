@@ -206,6 +206,15 @@ pub fn mode_now(state: &AppState, mode: Option<ItemEvalMode>, eval_level: Option
     detailed_now(mode, eval_level, &state.tracking.lock().unwrap().progress)
 }
 
+/// How the evaluation key judges an item for a character at `seen`, by the saved settings.
+fn mode_for(state: &AppState, seen: &Progress) -> EvalModeNow {
+    let (mode, eval_level) = {
+        let s = state.settings.lock().unwrap();
+        (s.item_eval_mode, s.eval_level)
+    };
+    detailed_now(mode, eval_level, seen)
+}
+
 /// One press; `detailed` for the one-time detailed key. The caller has already shown the overlay again
 /// if the player had hidden it. The item is read and judged off the shortcut thread, which on Windows runs
 /// the windows.
@@ -228,8 +237,10 @@ fn evaluate(app: &AppHandle, generation: u64, detailed: bool) {
     // Where the evaluation is kept, read when the key is pressed: a switch while the AI answers does not move it.
     let origin = state.origin();
     let selected = origin.build.clone().and_then(|b| state.plan_of(b));
-    let detailed = detailed || mode_now(&state, None, None).detailed;
-    let level = state.tracking.lock().unwrap().progress.level;
+    // The level and act of that character: the log's while the progress is its, else its record's.
+    let seen = state.progress_for(&origin.id);
+    let detailed = detailed || mode_for(&state, &seen).detailed;
+    let level = seen.level;
     let Eval { mut card, ask } = match prepare(&text, selected.as_ref().map(|(_, p)| &**p), level, detailed) {
         Prepared::NoItem => return show(app, Card::NoItem, generation),
         Prepared::NoBuild => {

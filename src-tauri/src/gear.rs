@@ -5,7 +5,7 @@
 
 use crate::account_check;
 use crate::ai;
-use crate::commands::AppState;
+use crate::commands::{AppState, SWITCHING};
 use crate::gamewin;
 use crate::store::{self, CardMode};
 use coach_core::gear::{read_gear, GearError, GearItem, GearSettings, GearSlot, GearStore, SyncOutcome, SyncResult, SyncSource, AfterSync};
@@ -28,8 +28,6 @@ use tauri_plugin_notification::NotificationExt;
 const WATCH_EVERY: Duration = Duration::from_secs(2);
 /// Item evaluations searched for a saved review of the same item.
 const SAVED_SCAN: usize = 2000;
-/// Said when what is changed and the gear in place are no longer the same character's: a switch came in between.
-const SWITCHING: &str = "캐릭터가 바뀌는 중이었어요. 다시 해 주세요.";
 
 /// Sent with a [`GearPayload`] whenever the gear or its reminder changes.
 pub const GEAR_CHANGED: &str = "gear-changed";
@@ -73,8 +71,11 @@ impl Gear {
         self.held.lock().unwrap().store.clone()
     }
 
-    fn settings(&self) -> GearSettings {
-        self.held.lock().unwrap().store.settings.clone()
+    /// The id of the character whose gear is in place, with its settings, read together: a sync chosen by these
+    /// settings goes only into that character's gear.
+    pub(crate) fn settings(&self) -> (String, GearSettings) {
+        let held = self.held.lock().unwrap();
+        (held.id.clone(), held.store.settings.clone())
     }
 
     /// Character `id`'s reminder state.
@@ -269,16 +270,16 @@ fn synced_toast(view: &GearView, slots: &[GearSlot]) -> GearToast {
 }
 
 /// Takes what a sync read, saves it, and tells the screens. A failure keeps the gear and is said on the bar.
-fn sync(app: &AppHandle, source: SyncSource, text: Result<String, GearError>) -> GearPayload {
-    let (outcome, after) = sync_store(&app.state::<AppState>(), &app.state::<Gear>(), source, text, now());
+fn sync(app: &AppHandle, id: &str, source: SyncSource, text: Result<String, GearError>) -> GearPayload {
+    let (outcome, after) = sync_store(&app.state::<AppState>(), &app.state::<Gear>(), id, source, text, now());
     let p = emit_changed(app);
     if let (Some(SyncOutcome::Changed { slots }), Some(view)) = (&outcome, &p.view) {
         show_toast(app, &synced_toast(view, slots));
         if after == AfterSync::Ai {
             for &slot in slots {
-                let app = app.clone();
+                let (app, id) = (app.clone(), id.to_string());
                 tauri::async_runtime::spawn(async move {
-                    if let Err(e) = review_slot(&app, slot, false).await {
+                    if let Err(e) = review_slot(&app, slot, false, Some(&id)).await {
                         eprintln!("{} AI 리뷰를 받지 못했어요: {e}", slot.label_ko());
                     }
                     emit_changed(&app);
@@ -289,16 +290,18 @@ fn sync(app: &AppHandle, source: SyncSource, text: Result<String, GearError>) ->
     p
 }
 
-/// What a sync read goes into the gear in place and is saved into that gear's own folder; the reminder of the
-/// character it belongs to starts over when it was read.
-pub(crate) fn sync_store(state: &AppState, gear: &Gear, source: SyncSource, text: Result<String, GearError>, now: i64) -> (Option<SyncOutcome>, AfterSync) {
-    let level = {
-        let l = state.tracking.lock().unwrap().progress.level;
-        (l > 0).then_some(l)
-    };
-    let (outcome, after, id) = {
+/// What a sync read for character `id` (chosen by the settings read with that id) goes into that character's gear and
+/// is saved into its own folder, and its reminder starts over when it was read. Nothing changes when another
+/// character's gear is in place by then: `None`, so no review starts either. The log's level goes with it only
+/// while the progress is that character's; otherwise the snapshot takes PoB's.
+pub(crate) fn sync_store(state: &AppState, gear: &Gear, id: &str, source: SyncSource, text: Result<String, GearError>, now: i64) -> (Option<SyncOutcome>, AfterSync) {
+    let level = state.progress_if(id).map(|p| p.level).filter(|l| *l > 0);
+    let outcome = {
         let mut held = gear.held.lock().unwrap();
-        let Held { id, dir, store } = &mut *held;
+        let Held { id: held_id, dir, store } = &mut *held;
+        if held_id != id {
+            return (None, store.settings.after);
+        }
         let outcome = match text.and_then(|t| read_gear(&t)) {
             Ok(read) => Some(store.apply(read, source, now, level)),
             Err(e) => {
@@ -307,12 +310,12 @@ pub(crate) fn sync_store(state: &AppState, gear: &Gear, source: SyncSource, text
             }
         };
         save(dir, store);
-        (outcome, store.settings.after, id.clone())
+        (outcome, store.settings.after)
     };
-    if outcome.is_some() {
-        gear.nudgers.lock().unwrap().entry(id).or_default().synced();
+    if outcome.0.is_some() {
+        gear.nudgers.lock().unwrap().entry(id.to_string()).or_default().synced();
     }
-    (outcome, after)
+    outcome
 }
 
 fn read_file(path: Option<&str>) -> Result<String, GearError> {
@@ -320,8 +323,9 @@ fn read_file(path: Option<&str>) -> Result<String, GearError> {
     std::fs::read_to_string(path).map_err(|e| GearError::File(e.to_string()))
 }
 
-/// Asks the AI about one slot, or gives back the saved answer to the same question.
-async fn review_slot(app: &AppHandle, slot: GearSlot, again: bool) -> Result<Review, String> {
+/// Asks the AI about one slot, or gives back the saved answer to the same question. `for_id`: only for that
+/// character, refused once another is in place (a review started by a sync).
+async fn review_slot(app: &AppHandle, slot: GearSlot, again: bool, for_id: Option<&str>) -> Result<Review, String> {
     let state = app.state::<AppState>();
     // Where the answer is kept, read when asking: a switch while the AI answers does not move it (spec 6.3).
     let origin = state.origin();
@@ -331,7 +335,7 @@ async fn review_slot(app: &AppHandle, slot: GearSlot, again: bool) -> Result<Rev
         .and_then(|b| state.plan_of(b))
         .ok_or("빌드를 먼저 골라 주세요. 코치 창의 빌드 가이드에서 고를 수 있어요.")?;
     let Held { dir, store, .. } = app.state::<Gear>().held.lock().unwrap().clone();
-    if dir != origin.dir {
+    if dir != origin.dir || for_id.is_some_and(|id| id != origin.id) {
         return Err(SWITCHING.into());
     }
     let ask = review_request(&store, &plan, slot).ok_or("이 부위에는 리뷰할 장비가 없거나, 지금 레벨의 빌드 단계가 없어요.")?;
@@ -370,19 +374,19 @@ pub fn get_gear(app: AppHandle) -> GearPayload {
 /// "지금 동기화": the chosen file with ②, else the clipboard, read once.
 #[tauri::command]
 pub fn gear_sync_now(app: AppHandle) -> GearPayload {
-    let settings = app.state::<Gear>().settings();
+    let (id, settings) = app.state::<Gear>().settings();
     match settings.method {
-        SyncSource::File => sync(&app, SyncSource::File, read_file(settings.watch_path.as_deref())),
+        SyncSource::File => sync(&app, &id, SyncSource::File, read_file(settings.watch_path.as_deref())),
         SyncSource::Code | SyncSource::Item => {
             let text = app.clipboard().read_text().unwrap_or_default();
-            sync(&app, SyncSource::Code, Ok(text))
+            sync(&app, &id, SyncSource::Code, Ok(text))
         }
     }
 }
 
 #[tauri::command]
 pub async fn gear_review(app: AppHandle, slot: GearSlot, again: bool) -> Result<Review, String> {
-    review_slot(&app, slot, again).await
+    review_slot(&app, slot, again, None).await
 }
 
 #[tauri::command]
@@ -412,29 +416,39 @@ pub async fn gear_pick_file(app: AppHandle) -> Result<Option<String>, String> {
 /// where the worse ring is.
 #[tauri::command]
 pub fn gear_save_evaluated(app: AppHandle, at: String) -> Result<String, String> {
-    let state = app.state::<AppState>();
-    let gear = app.state::<Gear>();
-    let dir = gear.held.lock().unwrap().dir.clone();
-    let record = store::list_item_evals(&dir, SAVED_SCAN)
-        .into_iter()
-        .find(|r| r["at"].as_str() == Some(at.as_str()))
-        .ok_or("저장할 평가를 찾지 못했어요.")?;
-    let item = GearItem::from_evaluated(&record["item"]).ok_or("이 아이템은 장비로 저장할 수 없어요.")?;
-    let plan = state.selected_plan().map(|(_, p)| p);
-    let slot = {
-        let mut held = gear.held.lock().unwrap();
-        let Held { dir: held_dir, store, .. } = &mut *held;
-        // The item is from the folder read above: it goes into that character's gear only.
-        if *held_dir != dir {
-            return Err(SWITCHING.into());
-        }
-        let slot = place(store, plan.as_deref(), &item).ok_or("어느 부위에 끼는 아이템인지 알 수 없어요.")?;
-        store.put_item(slot, item, now());
-        save(held_dir, store);
-        slot
-    };
+    let slot = save_evaluated(&app.state::<AppState>(), &app.state::<Gear>(), &at, now())?;
     emit_changed(&app);
     Ok(slot.label_ko().to_string())
+}
+
+/// The item evaluation saved at `at`, in the folder of the gear in place, goes into that gear's slot, placed by that
+/// character's build. Refused when the records or the gear in place are another character's by then.
+pub(crate) fn save_evaluated(state: &AppState, gear: &Gear, at: &str, now: i64) -> Result<GearSlot, String> {
+    let (id, dir) = {
+        let held = gear.held.lock().unwrap();
+        (held.id.clone(), held.dir.clone())
+    };
+    let record = store::list_item_evals(&dir, SAVED_SCAN)
+        .into_iter()
+        .find(|r| r["at"].as_str() == Some(at))
+        .ok_or("저장할 평가를 찾지 못했어요.")?;
+    let item = GearItem::from_evaluated(&record["item"]).ok_or("이 아이템은 장비로 저장할 수 없어요.")?;
+    // The build of the same character as the gear, or none.
+    let origin = state.origin();
+    if origin.id != id {
+        return Err(SWITCHING.into());
+    }
+    let plan = origin.build.and_then(|b| state.plan_of(b)).map(|(_, p)| p);
+    let mut held = gear.held.lock().unwrap();
+    let Held { id: held_id, dir: held_dir, store } = &mut *held;
+    // The item and the plan are that character's: they go into its gear only.
+    if *held_id != id {
+        return Err(SWITCHING.into());
+    }
+    let slot = place(store, plan.as_deref(), &item).ok_or("어느 부위에 끼는 아이템인지 알 수 없어요.")?;
+    store.put_item(slot, item, now);
+    save(held_dir, store);
+    Ok(slot)
 }
 
 /// "다시 동기화할 때예요" for a log line of character `id`, the current one, when it is due. Only lines the progress
@@ -476,7 +490,7 @@ pub fn run_watch(app: AppHandle) {
     let mut seen: Option<(PathBuf, Option<SystemTime>)> = None;
     loop {
         std::thread::sleep(WATCH_EVERY);
-        let settings = app.state::<Gear>().settings();
+        let (id, settings) = app.state::<Gear>().settings();
         let path = match (&settings.method, settings.watch_auto, &settings.watch_path) {
             (SyncSource::File, true, Some(p)) => PathBuf::from(p),
             _ => {
@@ -489,7 +503,7 @@ pub fn run_watch(app: AppHandle) {
             Some((p, t)) if *p == path && *t != time && time.is_some() => {
                 seen = Some((path.clone(), time));
                 let text = read_file(Some(&path.display().to_string()));
-                sync(&app, SyncSource::File, text);
+                sync(&app, &id, SyncSource::File, text);
             }
             Some((p, _)) if *p == path => {}
             _ => seen = Some((path, time)),

@@ -23,11 +23,16 @@ use tauri_plugin_opener::OpenerExt;
 pub struct Tracking {
     /// `None` while no log file is found.
     pub log_path: Option<PathBuf>,
+    /// The id of the character `progress` belongs to. It changes with the progress, in the same guard.
+    pub id: String,
     pub progress: Progress,
 }
 
 /// The id used before any character is known, and to key memory in an old-layout run.
-const FIRST_ID: &str = "c1";
+pub(crate) const FIRST_ID: &str = "c1";
+
+/// Said when what is changed is no longer the current character's: a switch came in between.
+pub(crate) const SWITCHING: &str = "캐릭터가 바뀌는 중이었어요. 다시 해 주세요.";
 
 /// The current character's records in memory, with its id and the folder they belong to. They are kept under one
 /// lock, so a writer always saves data into the folder it came from, even while a switch is going on (spec 6.3).
@@ -103,7 +108,7 @@ impl AppState {
             old_layout,
             roster_read_only,
             builds: Mutex::new(Catalog::default()),
-            tracking: Mutex::new(Tracking::default()),
+            tracking: Mutex::new(Tracking { id: id.clone(), ..Tracking::default() }),
             roster_writes: Mutex::new(RosterWrites::default()),
             switch_gate: Mutex::new(()),
             data_dir,
@@ -131,6 +136,25 @@ impl AppState {
     pub fn origin(&self) -> Origin {
         let slot = self.slot.lock().unwrap();
         Origin { id: slot.id.clone(), dir: slot.dir.clone(), build: slot.character.selected_build.clone() }
+    }
+
+    /// The progress, when it is character `id`'s: its owner is read in the same guard.
+    pub fn progress_if(&self, id: &str) -> Option<Progress> {
+        let t = self.tracking.lock().unwrap();
+        (t.id == id).then(|| t.progress.clone())
+    }
+
+    /// Character `id`'s progress: the log's while the progress is that character's, else its record's level, act and
+    /// area.
+    pub fn progress_for(&self, id: &str) -> Progress {
+        if let Some(p) = self.progress_if(id) {
+            return p;
+        }
+        let record = self.roster.lock().unwrap().characters.iter().find(|c| c.id == id).cloned().unwrap_or_default();
+        let mut p = Progress::default();
+        p.switch_character(record.name, record.level, record.act);
+        p.area_id = record.area_id;
+        p
     }
 
     /// Puts another character's records in place and gives back the ones that were.
@@ -290,8 +314,17 @@ pub fn set_level(app: AppHandle, state: State<'_, AppState>, level: u8) -> Resul
 
 /// Changes the selected build's checks and saves them into the folder they came from, under one lock.
 pub(crate) fn mark(state: &AppState, edit: impl FnOnce(&mut Marks)) -> Result<(), String> {
+    mark_for(state, None, edit)
+}
+
+/// [`mark`], refused when `asked` is given and its character and build are no longer the ones in place: the check
+/// and the write are under the same guard.
+fn mark_for(state: &AppState, asked: Option<&Origin>, edit: impl FnOnce(&mut Marks)) -> Result<(), String> {
     let mut slot = state.slot.lock().unwrap();
-    let Slot { dir, character, stored, .. } = &mut *slot;
+    let Slot { id, dir, character, stored } = &mut *slot;
+    if asked.is_some_and(|a| a.id != *id || a.build != character.selected_build) {
+        return Err(SWITCHING.into());
+    }
     let file = character.selected_build.clone().ok_or("빌드를 먼저 골라 주세요.")?;
     edit(stored.marks.entry(file).or_default());
     store::save_state(dir, stored).map_err(|e| format!("완료 표시를 저장하지 못했어요: {e}"))
@@ -348,9 +381,16 @@ pub fn open_in_solved_exile(app: AppHandle, state: State<'_, AppState>) -> Resul
 /// The code itself is not kept and never goes to the AI.
 #[tauri::command]
 pub fn import_character_tree(state: State<'_, AppState>, code: String) -> Result<(), String> {
-    let (_, plan) = state.selected_plan().ok_or("빌드를 먼저 골라 주세요.")?;
-    let tree = character_tree(&code, &plan, GameData::bundled())?;
-    mark(&state, |m| m.character = Some(tree))
+    let asked = state.origin();
+    import_tree(&state, &asked, &code)
+}
+
+/// Keeps the tree of `code`, read with the build of the character `asked` for, with that character's build: refused
+/// when another character or build is in place by the time it is kept.
+pub(crate) fn import_tree(state: &AppState, asked: &Origin, code: &str) -> Result<(), String> {
+    let (_, plan) = asked.build.clone().and_then(|b| state.plan_of(b)).ok_or("빌드를 먼저 골라 주세요.")?;
+    let tree = character_tree(code, &plan, GameData::bundled())?;
+    mark_for(state, Some(asked), |m| m.character = Some(tree))
 }
 
 #[tauri::command]

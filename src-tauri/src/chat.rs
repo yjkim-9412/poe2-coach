@@ -93,10 +93,9 @@ fn eval_line(eval: &serde_json::Value) -> Option<String> {
 pub(crate) fn context(state: &AppState) -> (String, Option<std::sync::Arc<coach_core::plan::ResolvedPlan>>, ChatContext) {
     let origin = state.origin();
     let plan = origin.build.and_then(|b| state.plan_of(b)).map(|(_, p)| p);
-    let (level, area_id) = {
-        let t = state.tracking.lock().unwrap();
-        (t.progress.level, t.progress.area_id.clone())
-    };
+    // That character's level and place: the log's while the progress is its, else its record's.
+    let seen = state.progress_for(&origin.id);
+    let (level, area_id) = (seen.level, seen.area_id);
     let events = store::list_events(&origin.dir, &store::today());
     let mut recent_events: Vec<String> = events.iter().rev().filter_map(event_line).take(RECENT_EVENTS).collect();
     recent_events.reverse();
