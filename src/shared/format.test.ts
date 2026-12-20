@@ -98,7 +98,7 @@ test("a usage window says how much is used and when it resets", () => {
 
 test("an account line says the sign-in, or what is left of the tightest limit", () => {
   const view = (status: AccountView["status"], checking = false): AccountView =>
-    ({ provider: "claude", label: "Claude Opus 5.5", status, checking });
+    ({ provider: "claude", label: "Claude Opus 5.5", status, checking, signingIn: false });
   const status = (signIn: "yes" | "no" | "unknown" | "notInstalled", windows: UsageWindow[] = []) =>
     ({ signIn, plan: null, windows, checkedAt: 0 });
   expect(accountLine(view(status("notInstalled")), now)).toBe("설치 안 됨");
@@ -120,7 +120,7 @@ test("reasons read as short Korean", () => {
 });
 
 test("the note under an answer names the AIs passed over, but not missing ones", () => {
-  const skip = (provider: Skip["provider"], reason: Skip["reason"]): Skip => ({ provider, label: "", reason });
+  const skip = (provider: Skip["provider"], reason: Skip["reason"]): Skip => ({ provider, reason });
   const usedUp = skip("claude", { kind: "usedUp", window: "5시간", resetsAt: fiveHour.resetsAt });
   expect(skipNote([usedUp], "codex", now)).toBe("Claude 5시간 한도 소진(오후 5:10 풀림) → Codex가 답했어요");
   expect(skipNote([usedUp, skip("codex", { kind: "failed", message: "x" })], "agy", now)).toBe(

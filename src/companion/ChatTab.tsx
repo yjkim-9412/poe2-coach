@@ -11,12 +11,6 @@ type Turn =
   /** A line only the screen shows, such as "이제부터 Codex가 답해요". */
   | { role: "note"; text: string };
 
-const AI_CHOICES: [Provider, string][] = [
-  ["claude", "Claude Opus 5.5"],
-  ["codex", "Codex gpt-6.3-astra"],
-  ["agy", "agy Gemini Neon"],
-];
-
 const EXAMPLES = ["2막 보스 패턴 알려줘", "카오스 오브 써도 돼?", "지금 레벨에서 뭘 준비해야 해?"];
 
 function Sources({ sources }: { sources: Source[] }) {
@@ -63,10 +57,6 @@ export function ChatTab() {
       { role: "note", text: next === "auto" ? "이제부터 자동으로 골라요" : `이제부터 ${shortName(next)}가 답해요` },
     ]);
     api.setChatAi(next).catch((e) => setTurns((t) => [...t, { role: "note", text: errorText(e) }]));
-  };
-  const choiceText = (p: Provider, name: string) => {
-    const a = accounts.find((x) => x.provider === p);
-    return a ? `${name} — ${accountLine(a)}` : name;
   };
 
   useEffect(() => {
@@ -124,8 +114,8 @@ export function ChatTab() {
           <select id="chat-ai" value={ai ?? "auto"} disabled={ai === null || pending}
             onChange={(e) => choose(e.target.value as ChatAi)}>
             <option value="auto">자동 (Claude → Codex → agy)</option>
-            {AI_CHOICES.map(([p, name]) => (
-              <option key={p} value={p}>{choiceText(p, name)}</option>
+            {accounts.map((a) => (
+              <option key={a.provider} value={a.provider}>{`${a.label} — ${accountLine(a)}`}</option>
             ))}
           </select>
           <button type="button" onClick={clear} disabled={pending || turns.length === 0}>

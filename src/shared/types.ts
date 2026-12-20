@@ -252,6 +252,8 @@ export interface AccountView {
   /** `null` until the first check ends. */
   status: AccountStatus | null;
   checking: boolean;
+  /** Its sign-in window is open. */
+  signingIn: boolean;
 }
 
 /** Why an AI was not asked, or did not answer. */
@@ -263,7 +265,6 @@ export type Reason =
 
 export interface Skip {
   provider: Provider;
-  label: string;
   reason: Reason;
 }
 

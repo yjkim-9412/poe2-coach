@@ -185,7 +185,7 @@ pub fn on_eval_pressed(app: &AppHandle, overlay_was_hidden: bool) {
     let build = selected.map(|(file, _)| file);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let card = match ai::evaluate_item(request, &account_check::auto_order(&app)).await {
+        let card = match ai::evaluate_item(request, &account_check::order(&app, None).0).await {
             Ok((verdict, by, skips)) => {
                 account_check::refresh(&app, &ai::failed(&skips));
                 let record = serde_json::json!({

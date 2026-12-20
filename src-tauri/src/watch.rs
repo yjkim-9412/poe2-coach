@@ -284,7 +284,7 @@ fn add_death_advice(app: &AppHandle, area_id: String, count: u32) {
     let request = death_advice_request(&plan, stage, &area_id, count);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        match ai::death_advice(request, &account_check::auto_order(&app)).await {
+        match ai::death_advice(request, &account_check::order(&app, None).0).await {
             Ok((advice, skips)) => {
                 account_check::refresh(&app, &ai::failed(&skips));
                 show_card(&app, &Card::RepeatedDeath { area_id, count, advice: Some(advice) })

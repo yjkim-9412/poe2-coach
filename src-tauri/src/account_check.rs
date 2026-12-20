@@ -3,7 +3,7 @@
 //! are the tools' own, and the app never reads them.
 
 use crate::accounts::{self, AccountStatus, Reason, SignIn, UsageWindow};
-use crate::ai::{self, Provider, CHAIN};
+use crate::ai::{self, Provider, Skip, CHAIN};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -16,7 +16,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 /// How long one status command may take.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 /// Seconds after which a state is checked again when a screen asks for it.
-pub const STALE_AFTER: i64 = 120;
+const STALE_AFTER: i64 = 120;
 
 /// The latest state of each AI, the checks running now and the sign-in windows open now.
 #[derive(Default)]
@@ -46,13 +46,19 @@ impl Accounts {
         }
     }
 
-    pub fn stale(&self, p: Provider, now: i64) -> bool {
+    fn stale(&self, p: Provider, now: i64) -> bool {
         self.statuses.lock().unwrap().get(&p).is_none_or(|s| now - s.checked_at > STALE_AFTER)
+    }
+
+    /// The AIs in `left_out` whose record is old: they may have been signed in or reset since.
+    fn recheck(&self, left_out: &[Skip], now: i64) -> Vec<Provider> {
+        left_out.iter().map(|s| s.provider).filter(|p| self.stale(*p, now)).collect()
     }
 
     fn views(&self) -> Vec<AccountView> {
         let statuses = self.statuses.lock().unwrap();
         let checking = self.checking.lock().unwrap();
+        let signing_in = self.signing_in.lock().unwrap();
         CHAIN
             .iter()
             .map(|&p| AccountView {
@@ -60,6 +66,7 @@ impl Accounts {
                 label: p.label(),
                 status: statuses.get(&p).cloned(),
                 checking: checking.contains(&p),
+                signing_in: signing_in.contains(&p),
             })
             .collect()
     }
@@ -73,17 +80,35 @@ pub struct AccountView {
     pub label: &'static str,
     pub status: Option<AccountStatus>,
     pub checking: bool,
+    /// Its sign-in window is open.
+    pub signing_in: bool,
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
-/// The AIs to ask on auto, best first, leaving out the ones known to be unusable.
-pub fn auto_order(app: &AppHandle) -> Vec<Provider> {
+/// Which AIs to ask for `choice` (`None` is auto) and the ones left out (spec 2026-12-20 5.6). AIs
+/// left out on an old record are checked again in the background, so one signed in or reset since
+/// comes back by itself; this question still goes by what is known now.
+pub fn order(app: &AppHandle, choice: Option<Provider>) -> (Vec<Provider>, Vec<Skip>) {
     let accounts = app.state::<Accounts>();
     let now = now();
-    ai::order(None, |p| accounts.unavailable(p, now)).0
+    let (order, left_out) = ai::order(choice, |p| accounts.unavailable(p, now));
+    refresh(app, &accounts.recheck(&left_out, now));
+    (order, left_out)
+}
+
+/// The AI to offer after `p` could not answer: the next one in the chain not known to be unusable.
+pub fn retry_after(app: &AppHandle, p: Provider) -> Option<Provider> {
+    let accounts = app.state::<Accounts>();
+    let now = now();
+    ai::retry_after(p, |q| accounts.unavailable(q, now))
+}
+
+/// Tells the screens the states now, as "ai-accounts".
+fn announce(app: &AppHandle) {
+    let _ = app.emit_to("companion", "ai-accounts", app.state::<Accounts>().views());
 }
 
 /// Checks `which` again in the background, each at most once at a time. The screens hear of each
@@ -94,33 +119,37 @@ pub fn refresh(app: &AppHandle, which: &[Provider]) {
     if started.is_empty() {
         return;
     }
-    let _ = app.emit_to("companion", "ai-accounts", accounts.views());
+    announce(app);
     for p in started {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             let status = check(p).await;
-            let accounts = app.state::<Accounts>();
-            accounts.finish(p, status);
-            let _ = app.emit_to("companion", "ai-accounts", accounts.views());
+            app.state::<Accounts>().finish(p, status);
+            announce(&app);
         });
     }
 }
 
 /// What a status command printed, and how it ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StatusOutput {
-    pub code: Option<i32>,
-    pub stdout: String,
-    pub stderr: String,
+struct StatusOutput {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+/// Starts a status command in the empty work folder, without API keys, its stdout piped.
+fn start(program: &Path, args: &[String], stdin: Stdio, stderr: Stdio) -> Option<tokio::process::Child> {
+    let dir = ai::work_dir();
+    std::fs::create_dir_all(&dir).ok()?;
+    let mut cmd = ai::tool_command(program, args, &dir);
+    cmd.stdin(stdin).stdout(Stdio::piped()).stderr(stderr);
+    cmd.spawn().ok()
 }
 
 /// Runs a status command to its end, or gives up after `timeout`.
 async fn run_status(program: &Path, args: &[String], timeout: Duration) -> Option<StatusOutput> {
-    let dir = ai::work_dir();
-    std::fs::create_dir_all(&dir).ok()?;
-    let mut cmd = ai::tool_command(program, args, &dir);
-    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().ok()?;
+    let mut child = start(program, args, Stdio::null(), Stdio::piped())?;
     let pid = child.id();
     let mut stdout = child.stdout.take()?;
     let mut stderr = child.stderr.take()?;
@@ -153,11 +182,7 @@ async fn converse<T>(
     timeout: Duration,
     mut reply: impl FnMut(&str) -> Step<T>,
 ) -> Option<T> {
-    let dir = ai::work_dir();
-    std::fs::create_dir_all(&dir).ok()?;
-    let mut cmd = ai::tool_command(program, args, &dir);
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    let mut child = cmd.spawn().ok()?;
+    let mut child = start(program, args, Stdio::piped(), Stdio::null())?;
     let pid = child.id();
     let mut stdin = child.stdin.take()?;
     let mut lines = BufReader::new(child.stdout.take()?).lines();
@@ -337,9 +362,11 @@ pub fn ai_login(app: AppHandle, provider: Provider) -> Result<(), String> {
             return Err(format!("로그인 창을 열지 못했어요: {e}"));
         }
     };
+    announce(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let _ = child.wait();
         app.state::<Accounts>().signing_in.lock().unwrap().remove(&provider);
+        announce(&app);
         refresh(&app, &[provider]);
     });
     Ok(())
@@ -349,17 +376,9 @@ pub fn ai_login(app: AppHandle, provider: Provider) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::accounts::{AccountStatus, SignIn};
+    use crate::ai::test_util::{block_on, node};
     use crate::ai::Provider;
-    use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
-
-    fn node() -> Option<PathBuf> {
-        std::env::var_os("PATH")?.to_str()?.split(';').map(|d| Path::new(d).join("node.exe")).find(|p| p.is_file())
-    }
-
-    fn block_on<F: std::future::Future>(f: F) -> F::Output {
-        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(f)
-    }
 
     fn script(js: &str) -> Vec<String> {
         vec!["-e".into(), js.into()]
@@ -445,6 +464,17 @@ mod tests {
                 assert!(!s.windows.is_empty(), "{}: signed in but no usage read", p.label());
             }
         }
+    }
+
+    #[test]
+    fn ais_left_out_on_an_old_record_are_checked_again() {
+        let accounts = Accounts::default();
+        let signed_out = |at| AccountStatus { sign_in: SignIn::No, plan: None, windows: vec![], checked_at: at };
+        accounts.finish(Provider::Claude, signed_out(0));
+        accounts.finish(Provider::Codex, signed_out(1_000));
+        let now = 1_000 + STALE_AFTER / 2;
+        let (_, left_out) = crate::ai::order(None, |p| accounts.unavailable(p, now));
+        assert_eq!(accounts.recheck(&left_out, now), vec![Provider::Claude], "a fresh record is left alone");
     }
 
     #[test]

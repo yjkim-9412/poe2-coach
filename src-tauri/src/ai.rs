@@ -444,14 +444,26 @@ pub enum ChatDelta<'a> {
 #[serde(rename_all = "camelCase")]
 pub struct Skip {
     pub provider: Provider,
-    pub label: &'static str,
     pub reason: Reason,
 }
 
 impl Skip {
     fn new(provider: Provider, reason: Reason) -> Skip {
-        Skip { provider, label: provider.label(), reason }
+        Skip { provider, reason }
     }
+}
+
+/// Where `p` stands in the chain.
+fn rank(p: Provider) -> usize {
+    CHAIN.iter().position(|c| *c == p).unwrap_or(CHAIN.len())
+}
+
+/// The AIs passed over before `answered`, in the order they are asked: the ones left out ahead of
+/// it, and the ones that failed. AIs after it were never in the way.
+pub fn passed_over(left_out: Vec<Skip>, failed: Vec<Skip>, answered: Provider) -> Vec<Skip> {
+    let mut skips: Vec<Skip> = left_out.into_iter().filter(|s| rank(s.provider) < rank(answered)).chain(failed).collect();
+    skips.sort_by_key(|s| rank(s.provider));
+    skips
 }
 
 /// The AIs that were asked and failed, to be checked again.
@@ -482,7 +494,7 @@ pub fn order(choice: Option<Provider>, unavailable: impl Fn(Provider) -> Option<
 
 /// The AI to ask again after `p` could not answer: the next usable one in the chain, wrapping round.
 pub fn retry_after(p: Provider, unavailable: impl Fn(Provider) -> Option<Reason>) -> Option<Provider> {
-    let at = CHAIN.iter().position(|c| *c == p)?;
+    let at = rank(p);
     (1..CHAIN.len()).map(|i| CHAIN[(at + i) % CHAIN.len()]).find(|c| unavailable(*c).is_none())
 }
 
@@ -609,8 +621,24 @@ pub async fn chat(
     chat_with(&Cli, r, order, on).await
 }
 
+/// Helpers the tests of several modules share.
+#[cfg(test)]
+pub(crate) mod test_util {
+    use std::path::{Path, PathBuf};
+
+    /// Node, when installed: the tests stand in for the AI tools with small node scripts.
+    pub fn node() -> Option<PathBuf> {
+        std::env::var_os("PATH")?.to_str()?.split(';').map(|d| Path::new(d).join("node.exe")).find(|p| p.is_file())
+    }
+
+    pub fn block_on<F: std::future::Future>(f: F) -> F::Output {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(f)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::test_util::{block_on, node};
     use super::*;
     use std::collections::HashMap;
     use std::sync::Mutex;
@@ -775,10 +803,6 @@ mod tests {
         }
     }
 
-    fn block_on<F: std::future::Future>(f: F) -> F::Output {
-        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(f)
-    }
-
     fn chat_request() -> ChatRequest {
         ChatRequest {
             system: "규칙".into(),
@@ -795,7 +819,7 @@ mod tests {
     }
 
     fn skip(p: Provider, reason: Reason) -> Skip {
-        Skip { provider: p, label: p.label(), reason }
+        Skip::new(p, reason)
     }
 
     #[test]
@@ -913,10 +937,6 @@ mod tests {
         let (v, p, _) = block_on(evaluate_item_with(&script, r, &CHAIN)).unwrap();
         assert_eq!(p, Provider::Codex);
         assert_eq!(v.orb, "없음", "an orb not on the list is dropped");
-    }
-
-    fn node() -> Option<PathBuf> {
-        std::env::var_os("PATH")?.to_str()?.split(';').map(|d| Path::new(d).join("node.exe")).find(|p| p.is_file())
     }
 
     fn node_reads(script: &str, input: &str, limits: Limits) -> Result<String, String> {

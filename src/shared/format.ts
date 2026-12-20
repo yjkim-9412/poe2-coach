@@ -1,5 +1,5 @@
 import type {
-  AccountView, ActKey, Card, Fit, Marks, ModReason, OpenSlots, Provider, Reason, SlotKind, Skip, StageProgress, UsageWindow,
+  AccountView, ActKey, Card, Fit, Marks, ModReason, OpenSlots, Provider, Reason, SignIn, SlotKind, Skip, StageProgress, UsageWindow,
 } from "./types";
 
 /** How long an event card stays on the overlay. */
@@ -144,24 +144,25 @@ export function tightest(ws: UsageWindow[]): UsageWindow | null {
   return ws.reduce<UsageWindow | null>((top, w) => (top === null || w.usedPercent > top.usedPercent ? w : top), null);
 }
 
-/** One line on an AI for the chat's picker. */
+const SIGN_IN_TEXT: Record<SignIn, string> = {
+  yes: "로그인됨",
+  no: "로그인 필요",
+  unknown: "확인 못 함",
+  notInstalled: "설치 안 됨",
+};
+
+/** An AI's sign-in, such as "로그인 필요"; "확인 중" before its first check ends. */
+export function signInText(a: AccountView): string {
+  if (a.status === null) return a.checking ? "확인 중" : SIGN_IN_TEXT.unknown;
+  return SIGN_IN_TEXT[a.status.signIn];
+}
+
+/** One line on an AI for the chat's picker: its tightest limit when signed in, else its sign-in. */
 export function accountLine(a: AccountView, now = new Date()): string {
-  const s = a.status;
-  if (s === null) return a.checking ? "확인 중" : "확인 못 함";
-  switch (s.signIn) {
-    case "notInstalled":
-      return "설치 안 됨";
-    case "no":
-      return "로그인 필요";
-    case "unknown":
-      return "확인 못 함";
-    case "yes": {
-      const w = tightest(s.windows);
-      if (w === null) return "로그인됨";
-      const left = `${w.label} ${100 - Math.round(w.usedPercent)}% 남음`;
-      return w.resetsAt === null ? left : `${left} · ${resetText(w.resetsAt, now)} 초기화`;
-    }
-  }
+  const w = a.status?.signIn === "yes" ? tightest(a.status.windows) : null;
+  if (w === null) return signInText(a);
+  const left = `${w.label} ${100 - Math.round(w.usedPercent)}% 남음`;
+  return w.resetsAt === null ? left : `${left} · ${resetText(w.resetsAt, now)} 초기화`;
 }
 
 export function reasonText(r: Reason, now = new Date()): string {
@@ -169,9 +170,9 @@ export function reasonText(r: Reason, now = new Date()): string {
     case "usedUp":
       return r.resetsAt === null ? `${r.window} 한도 소진` : `${r.window} 한도 소진(${resetText(r.resetsAt, now)} 풀림)`;
     case "signedOut":
-      return "로그인 필요";
+      return SIGN_IN_TEXT.no;
     case "notInstalled":
-      return "설치 안 됨";
+      return SIGN_IN_TEXT.notInstalled;
     case "failed":
       return "응답 실패";
   }

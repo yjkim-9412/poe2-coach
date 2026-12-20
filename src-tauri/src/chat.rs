@@ -1,7 +1,7 @@
 //! "코치에게 묻기" (spec 6.7): the conversation lives in memory and ends with the app.
 
-use crate::account_check::{self, Accounts};
-use crate::ai::{self, allowed_link, ChatAnswer, ChatDelta, Provider, Skip, CHAIN};
+use crate::account_check;
+use crate::ai::{self, allowed_link, ChatAnswer, ChatDelta, Provider, Skip};
 use crate::commands::AppState;
 use crate::store;
 use crate::watch::{act_label, fit_label};
@@ -98,16 +98,15 @@ pub async fn chat_send(app: AppHandle, question: String, retry_with: Option<Prov
     }
     let _busy = Busy(&chat.busy);
     let choice = retry_with.or_else(|| app.state::<AppState>().settings.lock().unwrap().chat_ai.provider());
-    let accounts = app.state::<Accounts>();
-    let now = chrono::Utc::now().timestamp();
-    let unavailable = |p| accounts.unavailable(p, now);
-    let (order, left_out) = ai::order(choice, unavailable);
+    let (order, left_out) = account_check::order(&app, choice);
+    // A chosen AI that could not answer is never swapped: the player is offered the next one.
+    let failed = |message: String, skips: Vec<Skip>| ChatReply::Failed {
+        message,
+        skips,
+        retry_with: choice.and_then(|p| account_check::retry_after(&app, p)),
+    };
     if let (Some(p), true) = (choice, order.is_empty()) {
-        return Ok(ChatReply::Failed {
-            message: format!("{}에게 지금 물을 수 없어요.", p.label()),
-            skips: left_out,
-            retry_with: ai::retry_after(p, unavailable),
-        });
+        return Ok(failed(format!("{}에게 지금 물을 수 없어요.", p.label()), left_out));
     }
     let request = {
         let (plan, ctx) = context(&app.state::<AppState>());
@@ -124,28 +123,15 @@ pub async fn chat_send(app: AppHandle, question: String, retry_with: Option<Prov
     match reply {
         Ok(mut answer) => {
             account_check::refresh(&app, &ai::failed(&answer.skips));
-            answer.skips = passed_over(left_out, answer.skips, answer.provider);
+            answer.skips = ai::passed_over(left_out, answer.skips, answer.provider);
             remember(&mut chat.history.lock().unwrap(), &question, &answer);
             Ok(ChatReply::Answer(answer))
         }
         Err(e) => {
             account_check::refresh(&app, &e.failed());
-            Ok(ChatReply::Failed {
-                message: e.message_ko(),
-                skips: left_out,
-                retry_with: choice.and_then(|p| ai::retry_after(p, unavailable)),
-            })
+            Ok(failed(e.message_ko(), left_out))
         }
     }
-}
-
-/// The AIs passed over before `answered`, in the order they are asked: the ones left out ahead of
-/// it, and the ones that failed. AIs after it were never in the way.
-fn passed_over(left_out: Vec<Skip>, failed: Vec<Skip>, answered: Provider) -> Vec<Skip> {
-    let at = |p: Provider| CHAIN.iter().position(|c| *c == p);
-    let mut skips: Vec<Skip> = left_out.into_iter().filter(|s| at(s.provider) < at(answered)).chain(failed).collect();
-    skips.sort_by_key(|s| at(s.provider));
-    skips
 }
 
 /// Starts a new conversation.

@@ -558,6 +558,10 @@ button.link {
 }
 
 /* "AI 계정" (SettingsTab). */
+.accounts-note {
+  margin: 2px 0 0;
+}
+
 .accounts-list {
   display: flex;
   flex-direction: column;

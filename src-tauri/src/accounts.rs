@@ -146,7 +146,7 @@ pub fn agy_usage(stdout: &str) -> Option<Vec<UsageWindow>> {
 }
 
 /// A limit's name from its length, such as "5시간" or "주간".
-pub fn window_label(minutes: u64) -> String {
+fn window_label(minutes: u64) -> String {
     match minutes {
         300 => "5시간".into(),
         10080 => "주간".into(),
