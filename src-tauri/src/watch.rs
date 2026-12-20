@@ -197,14 +197,14 @@ pub fn run_log(app: AppHandle) {
             std::thread::sleep(LOG_SEARCH_EVERY);
             continue;
         };
-        let mut restored = restore(&path, RESTORE_BYTES).unwrap_or_default();
+        let restored = restore(&path, RESTORE_BYTES).unwrap_or_default();
         let tail = LogTail::open_at_end(&path);
         {
             let character = state.settings.lock().unwrap().character.clone();
             let mut t = state.tracking.lock().unwrap();
             t.log_path = Some(path.clone());
             t.progress = Progress::from_restored(&restored, character.as_deref());
-            t.characters_seen = std::mem::take(&mut restored.characters_seen);
+            t.characters_seen = restored.names.iter().map(|n| n.name.clone()).collect();
             t.restored = restored;
         }
         emit_progress(&app);

@@ -1,4 +1,4 @@
-use coach_core::log::{parse_line, restore, LogEvent, LogTail};
+use coach_core::log::{parse_line, restore, LogEvent, LogTail, SeenName};
 use std::io::Write;
 
 fn append(path: &std::path::Path, text: &str) {
@@ -107,5 +107,41 @@ fn restore_reads_only_the_end() {
     assert_eq!(r.level, Some(23));
     assert_eq!(r.area_id.as_deref(), Some("G2_1"));
     assert_eq!(r.character.as_deref(), Some("TestChar"));
-    assert!(r.characters_seen.contains(&"TestChar".to_string()));
+    assert!(r.names.iter().any(|n| n.name == "TestChar"));
+}
+
+fn seen(name: &str, class: Option<&str>, level: Option<u8>) -> SeenName {
+    SeenName { name: name.into(), class: class.map(Into::into), level }
+}
+
+fn level_up(who: &str, class: &str, level: u8) -> String {
+    format!("2026/12/19 20:01:00 1 a [INFO Client 1] : {who} ({class}) is now level {level}\n")
+}
+
+fn death(who: &str) -> String {
+    format!("2026/12/19 20:01:00 1 a [INFO Client 1] : {who} has been slain.\n")
+}
+
+#[test]
+fn restore_lists_each_name_with_its_latest_level() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("Client.txt");
+    let text = level_up("A", "Monk", 10) + &level_up("B", "Witch", 3) + &level_up("A", "Monk", 11) + &death("B");
+    std::fs::write(&p, text).unwrap();
+    let r = restore(&p, 1024 * 1024).unwrap();
+    assert_eq!(r.names, vec![seen("B", Some("Witch"), Some(3)), seen("A", Some("Monk"), Some(11))]);
+    assert_eq!(r.last_named.as_deref(), Some("B"));
+    assert_eq!(r.character.as_deref(), Some("A"));
+    assert_eq!(r.level, Some(11));
+}
+
+#[test]
+fn restore_name_seen_only_in_a_death_has_no_class_or_level() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("Client.txt");
+    std::fs::write(&p, level_up("A", "Monk", 5) + &death("C")).unwrap();
+    let r = restore(&p, 1024 * 1024).unwrap();
+    assert_eq!(r.names, vec![seen("C", None, None), seen("A", Some("Monk"), Some(5))]);
+    assert_eq!(r.last_named.as_deref(), Some("C"));
+    assert_eq!(r.character.as_deref(), Some("A"));
 }

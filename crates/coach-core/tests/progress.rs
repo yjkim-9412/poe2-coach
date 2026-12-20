@@ -1,7 +1,7 @@
 mod common;
 
 use coach_core::gamedata::GameData;
-use coach_core::log::{LogEvent, Restored};
+use coach_core::log::{LogEvent, Restored, SeenName};
 use coach_core::plan::{validate, ResolvedPlan};
 use coach_core::progress::{act_of, current_stage, next_target, ActKey, Card, Marks, Progress};
 
@@ -16,7 +16,8 @@ fn playing(character: &str, level: u8, area: &str) -> Progress {
         character: Some(character.into()),
         level: Some(level),
         area_id: Some(area.into()),
-        characters_seen: vec![character.into()],
+        names: vec![SeenName { name: character.into(), class: None, level: None }],
+        last_named: None,
     };
     Progress::from_restored(&restored, None)
 }
@@ -115,7 +116,11 @@ fn chosen_character_other_than_the_last_one_has_no_level_yet() {
         character: Some("TestChar".into()),
         level: Some(23),
         area_id: Some("G2_1".into()),
-        characters_seen: vec!["TestChar".into(), "Alt".into()],
+        names: vec![
+            SeenName { name: "TestChar".into(), class: None, level: None },
+            SeenName { name: "Alt".into(), class: None, level: None },
+        ],
+        last_named: None,
     };
     let p = Progress::from_restored(&restored, Some("Alt"));
     assert_eq!(p.character.as_deref(), Some("Alt"));

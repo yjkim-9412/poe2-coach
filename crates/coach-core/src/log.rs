@@ -95,13 +95,25 @@ impl LogTail {
     }
 }
 
+/// A character name in the restored window with the class and level of its latest level-up line.
+/// A name that only died in the window has neither.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeenName {
+    pub name: String,
+    pub class: Option<String>,
+    pub level: Option<u8>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Restored {
     pub character: Option<String>,
     pub level: Option<u8>,
     pub area_id: Option<String>,
-    /// Characters named in the window, most recent first.
-    pub characters_seen: Vec<String>,
+    /// Names in the window, most recent first, each with its latest class and level.
+    pub names: Vec<SeenName>,
+    /// Owner of the most recent level-up or death line.
+    pub last_named: Option<String>,
 }
 
 /// Where the player was, from the last `max_bytes` of the log: the latest level-up and area.
@@ -117,23 +129,32 @@ pub fn restore(path: &Path, max_bytes: u64) -> io::Result<Restored> {
     let text = if start > 0 { text.split_once('\n').map_or("", |(_, rest)| rest) } else { &text };
 
     let mut r = Restored::default();
+    // Newest first, so the first level-up met for a name is its latest.
     for event in text.lines().rev().filter_map(parse_line) {
-        let who = match event {
+        let (who, class, level) = match event {
             LogEvent::AreaEntered { area_id, .. } => {
                 r.area_id.get_or_insert(area_id);
-                None
+                continue;
             }
-            LogEvent::LevelUp { character, level, .. } => {
+            LogEvent::LevelUp { character, class, level } => {
                 if r.character.is_none() {
                     r.character = Some(character.clone());
                     r.level = Some(level);
                 }
-                Some(character)
+                (character, Some(class), Some(level))
             }
-            LogEvent::Death { character } => Some(character),
+            LogEvent::Death { character } => (character, None, None),
         };
-        if let Some(who) = who.filter(|w| !r.characters_seen.contains(w)) {
-            r.characters_seen.push(who);
+        if r.last_named.is_none() {
+            r.last_named = Some(who.clone());
+        }
+        match r.names.iter_mut().find(|n| n.name == who) {
+            Some(seen) if seen.level.is_none() => {
+                seen.class = class;
+                seen.level = level;
+            }
+            Some(_) => {}
+            None => r.names.push(SeenName { name: who, class, level }),
         }
     }
     Ok(r)
