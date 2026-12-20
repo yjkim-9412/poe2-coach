@@ -112,6 +112,20 @@ fn a_plain_copy_says_what_it_cannot_tell() {
 }
 
 #[test]
+fn kakao_bow_fire_damage_counts_towards_the_combined_elemental_wish() {
+    let text = common::fixture("ko-magic-bow-advanced.txt");
+    let (_, reading) = read(&text);
+    let ranks = guess_ranks(ModData::bundled(), reading.pool.as_ref(),
+        &["물리 피해 추가".into(), "번개·냉기·화염 피해 추가".into()]);
+    let score = eval(&text, &ranks, &[]);
+    assert_eq!(score.fit, Fit::Fit);
+    assert_eq!(score.key_numbers[0].line, None);
+    assert!(score.key_numbers[1].line.as_deref().unwrap().starts_with("화염 피해"));
+    assert!(!ranks[1].exact);
+    assert_eq!(score.strong, None);
+}
+
+#[test]
 fn old_build_files_guess_ranks_from_words() {
     let data = ModData::bundled();
     let (_, reading) = read(&ring("희귀", &[]));

@@ -11,11 +11,13 @@ export interface ResolvedTarget {
 }
 
 export interface ResolvedSupport {
+  uncutLevel?: number | null;
   gameId: string;
   nameEn: string;
 }
 
 export interface ResolvedSkill {
+  uncutLevel?: number | null;
   gameId: string;
   nameEn: string;
   nameKo: string | null;
@@ -121,6 +123,7 @@ export interface ModReason {
 
 /** The AI's verdict, as its JSON schema names it (snake_case). */
 export interface ItemVerdict {
+  swap?: { choice: "equip" | "keep" | "check"; reason: string };
   verdict: Fit;
   good_mods: ModReason[];
   /** Plain option text, with no reason. */
@@ -206,7 +209,66 @@ export type AiPart =
   | { state: "answered"; verdict: ItemVerdict; reused: boolean }
   | { state: "failed"; messageKo: string };
 
+export interface GearDifference {
+  kind: "gained" | "lost" | "changed";
+  text: string;
+  before: string | null;
+  after: string | null;
+}
+
+export interface Equipped extends Pick<ParsedItem, "name" | "base" | "itemLevel" | "quality" | "rarity" | "corrupted"> {
+  copied: boolean;
+  mods: string[];
+  implicits: string[];
+}
+
+export type Comparison =
+  | { state: "deferred"; reason: string }
+  | { state: "ready"; slot: string; savedAt: number; current: Equipped; lines: GearDifference[] };
+
+export interface GemGoal {
+  uncutLevel: number | null;
+  name: string;
+  nameEn: string;
+  level: number;
+  spirit: boolean;
+  needSkill: boolean;
+  supports: { name: string; nameEn: string; uncutLevel: number | null }[];
+  hint: string | null;
+}
+
+export interface GemBoard {
+  level: number;
+  now: GemGoal[];
+  soon: GemGoal[];
+  later: GemGoal | null;
+}
+
+export interface Guide {
+  gemSync?: GemSync;
+  gems?: GemBoard | null;
+  selected?: number;
+  undo?: string | null;
+  warning?: string | null;
+  nextKey?: string;
+  doneKey?: string;
+  title: string;
+  now: string;
+  next: string | null;
+  target: string | null;
+  targetOrder?: number | null;
+  pinned: boolean;
+  key: string;
+  levelUp: boolean;
+  remainingSeconds?: number | null;
+}
+
 export interface ItemCard {
+  /** The overlay receives the baseline. AI gets only the matched slot's normalized data. */
+  comparison?: Comparison | null;
+  evalKey?: string;
+  detailedKey?: string;
+  referenceKey?: string;
   item: ParsedItem;
   stageTitle: string;
   app: AppEval;
@@ -246,6 +308,7 @@ export interface ParsedItem {
 /** One line of history/items.jsonl. Lines from before the quick mode have no `app` or `mods`. */
 export interface ItemEval {
   at: string;
+  evalId?: string;
   build: string | null;
   stage: string;
   item: ParsedItem;
@@ -282,6 +345,13 @@ export interface Settings {
   /** Evaluates one item in the detailed mode. */
   hotkey_eval_detailed: string;
   hotkey_toggle: string;
+  hotkey_reference: string;
+  hotkey_guide: string;
+  guide_pinned: boolean;
+  guide_on_level: boolean;
+  gem_alerts: boolean;
+  hotkey_gem_next: string;
+  hotkey_gem_done: string;
   item_eval_mode: ItemEvalMode;
   /** Where the "level" mode turns detailed. */
   eval_level: number;
@@ -292,12 +362,30 @@ export interface Settings {
   chat_ai: ChatAi;
 }
 
-/** As in state.json. */
+export interface GemSync {
+  at: number | null;
+  level: number | null;
+  skills: number;
+  links: number;
+  warning: string | null;
+}
+
+/** Manual checks plus the tracked character's last imported gems. */
 export interface Marks {
+  gemSync?: GemSync;
   targets_done: string[];
   gems_done: string[];
-  /** The tree of a pasted PoB code of the player's character. */
+  supports_done?: Record<string, string[]>;
+  /** The imported tree plus the tracked character's changes from the game log. */
   character: CharacterTree | null;
+  passive?: {
+    imported: boolean;
+    watching: boolean;
+    count: number;
+    latest: string | null;
+    time: string | null;
+    warning: string | null;
+  };
 }
 
 export interface CharacterTree {
@@ -407,8 +495,21 @@ export interface ChatAnswer {
   skips: Skip[];
 }
 
+export type ChatExchange = Omit<ChatAnswer, "skips"> & { question: string };
+
+export interface ChatIndex {
+  active: number | null;
+  sessions: { id: number; title: string; updatedAt: number; count: number }[];
+  warning: string | null;
+}
+
+export interface ChatView {
+  index: ChatIndex;
+  exchanges: ChatExchange[];
+}
+
 export type ChatReply =
-  | ({ kind: "answer" } & ChatAnswer)
+  | ({ kind: "answer"; index: ChatIndex } & ChatAnswer)
   | { kind: "failed"; message: string; skips: Skip[]; retryWith: Provider | null };
 
 /** Whether the evaluation key gives the detailed evaluation now, and why. */

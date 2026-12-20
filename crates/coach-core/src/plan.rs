@@ -211,6 +211,7 @@ pub struct ResolvedSkill {
     pub name_en: String,
     pub name_ko: Option<String>,
     pub from_level: u8,
+    pub uncut_level: Option<u8>,
     pub supports: Vec<ResolvedSupport>,
     pub note_ko: Option<String>,
 }
@@ -219,6 +220,7 @@ pub struct ResolvedSkill {
 #[serde(rename_all = "camelCase")]
 pub struct ResolvedSupport {
     pub game_id: String,
+    pub uncut_level: Option<u8>,
     pub name_en: String,
 }
 
@@ -510,7 +512,7 @@ impl<'a> Checker<'a> {
             let mut supports = Vec::new();
             for (ui, name) in s.supports.iter().enumerate() {
                 if let Some(g) = self.resolve_gem(&format!("{kp}.supports[{ui}]"), name, true) {
-                    supports.push(ResolvedSupport { game_id: g.game_id.clone(), name_en: g.name.clone() });
+                    supports.push(ResolvedSupport { game_id: g.game_id.clone(), name_en: g.name.clone(), uncut_level: g.uncut_level });
                 }
             }
             let Some(gem) = gem else { continue };
@@ -521,6 +523,7 @@ impl<'a> Checker<'a> {
                 name_en: gem.name.clone(),
                 name_ko: s.name_ko.clone(),
                 from_level,
+                uncut_level: gem.uncut_level,
                 supports,
                 note_ko: s.note_ko.clone(),
             });

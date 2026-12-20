@@ -1,10 +1,19 @@
 import type {
-  AccountView, ActKey, AffixKind, AppEval, Card, Fit, ItemCard, ItemVerdict, ModReason, OpenSlots, OrbCall, OrbOdds,
+  AccountView, ActKey, AffixKind, AppEval, Card, Fit, Guide, ItemCard, ItemVerdict, ModReason, OpenSlots, OrbCall, OrbOdds,
   ParsedItem, Provider, Reason, ReadMod, SignIn, SlotKind, Skip, StageProgress, UsageWindow,
 } from "./types";
 
 /** How long an event card stays on the overlay. */
 export const CARD_SECONDS = 8;
+export const LEVEL_UP_SECONDS = 20;
+
+export function guideTime(guide: Guide): string {
+  const seconds = guide.remainingSeconds ?? (guide.levelUp ? LEVEL_UP_SECONDS : 10);
+  if (guide.pinned && !guide.levelUp) return "고정";
+  return (guide.pinned ? "고정 · " : "") + seconds + "초";
+}
+
+export const SWAP_LABEL = { equip: "교체 추천", keep: "기준 유지", check: "판단 보류" };
 
 /**
  * Whether the game must restart before a written `.build` shows in Build Planner (spec 4.3 #1).

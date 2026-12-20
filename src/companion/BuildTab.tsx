@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { api } from "../shared/api";
+import { GemSyncStatus } from "./GemSyncStatus";
+import { PassiveStatus } from "./PassiveStatus";
 import { gemStatus, nameOf, nextGemLevel, slotLabel, stageProgressText, STRONG_LABEL, timeText } from "../shared/format";
 import type {
   BuildEntry, Issue, ItemEval, Marks, ProgressView, ResolvedKeyItem, ResolvedPlan, ResolvedStage, Roadmap, TargetProgress,
@@ -51,7 +53,10 @@ function BuildPicker({ builds, selected, onSelect }: { builds: BuildEntry[]; sel
 
 type OnMark = (id: string, done: boolean) => void;
 
-function GemTable({ plan, stage, level, marks, onMark }: { plan: ResolvedPlan; stage: ResolvedStage; level: number; marks: Marks; onMark: OnMark }) {
+function GemTable({ plan, stage, level, marks, onMark, onSupport }: {
+  plan: ResolvedPlan; stage: ResolvedStage; level: number; marks: Marks; onMark: OnMark;
+  onSupport: (id: string, support: string, done: boolean) => void;
+}) {
   const next = nextGemLevel(plan.stages.flatMap((s) => s.skills.map((k) => k.fromLevel)), level);
   const skills = [...stage.skills].sort((a, b) => a.fromLevel - b.fromLevel);
   return (
@@ -76,7 +81,16 @@ function GemTable({ plan, stage, level, marks, onMark }: { plan: ResolvedPlan; s
                   {nameOf(k)}
                   {k.noteKo && <div className="small muted">{k.noteKo}</div>}
                 </td>
-                <td>{k.supports.map((s) => s.nameEn).join(", ") || "—"}</td>
+                <td>
+                  {k.supports.length === 0 ? "—" : k.supports.map((s) => (
+                    <label key={s.gameId} className="check small">
+                      <input type="checkbox" aria-label={nameOf(k) + " 보조 " + s.nameEn}
+                        checked={!!marks.supports_done?.[k.gameId]?.includes(s.gameId)}
+                        onChange={(e) => onSupport(k.gameId, s.gameId, e.target.checked)} />
+                      {s.nameEn}
+                    </label>
+                  ))}
+                </td>
                 <td>
                   <label className="check">
                     <input type="checkbox" checked={done} onChange={(e) => onMark(k.gameId, e.target.checked)} />
@@ -182,7 +196,7 @@ function Targets({ stage, flags, onMark }: { stage: ResolvedStage; flags: Map<st
             />
             <span>
               {i + 1}. {nameOf(t)}
-              {inTree && <span className="badge"> 붙여 넣은 트리</span>}
+              {inTree && <span className="badge"> 내 트리</span>}
               {t.noteKo && <span className="muted"> — {t.noteKo}</span>}
             </span>
           </label>
@@ -200,17 +214,18 @@ function CharacterPaste({ marks, roadmap, onChange }: { marks: Marks; roadmap: R
   return (
     <section className="section">
       <h2>내 캐릭터 비교하기</h2>
+      <PassiveStatus marks={marks} />
       <p className="small muted">
         PoB나 Solved Exile에서 내 캐릭터의 빌드 코드를 복사해 붙여 넣거나 내보낸 <code>.xml</code> 파일을 열면 찍은
         노드를 목표와 비교해요. 코드는 내 PC에서만 처리되며 AI로 전송하지 않아요.
       </p>
       {tree && (
         <p className="small">
-          {tree.level ? `레벨 ${tree.level} ` : ""}캐릭터 트리 · 찍은 노드 {tree.nodes.length}개
+          내 트리 · 확인된 노드 {tree.nodes.length}개
           {tree.unknown > 0 && ` · 현재 게임 데이터에 없는 노드 ${tree.unknown}개는 뺐어요`}
           {roadmap?.offPlan != null && ` · 계획 밖 노드 ${roadmap.offPlan.length}개`}{" "}
           <button type="button" className="link" onClick={() => void clearTree()}>
-            지우기
+            비교 트리 초기화
           </button>
         </p>
       )}
@@ -236,7 +251,7 @@ function CharacterPaste({ marks, roadmap, onChange }: { marks: Marks; roadmap: R
 
 export function BuildTab({ progress }: { progress: ProgressView | null }) {
   const level = progress?.level ?? 0;
-  const { builds, selected, plan, marks, roadmap, refresh, refreshMarks, markTarget, markGem } = useSelectedBuild(level);
+  const { builds, selected, plan, marks, roadmap, refresh, refreshMarks, markTarget, markGem, markSupport } = useSelectedBuild(level);
   const [stageIndex, setStageIndex] = useState<number | null>(null);
   const [sendResult, setSendResult] = useState<Status | null>(null);
 
@@ -317,7 +332,8 @@ export function BuildTab({ progress }: { progress: ProgressView | null }) {
               <div className="columns">
                 <section className="section wide">
                   <h2>젬 세공 계획</h2>
-                  <GemTable plan={plan} stage={stage} level={level} marks={marks} onMark={markGem} />
+                  <GemSyncStatus sync={marks.gemSync} onRefresh={refreshMarks} />
+                  <GemTable plan={plan} stage={stage} level={level} marks={marks} onMark={markGem} onSupport={markSupport} />
                 </section>
                 <section className="section narrow">
                   <h2>장비 기준</h2>

@@ -1,4 +1,7 @@
-//! "코치에게 묻기" (spec 6.7): the conversation lives in memory and ends with the app.
+//! "코치에게 묻기" (spec 6.7). The selected local session supplies the chat context.
+
+mod history;
+use history::{ChatIndex, ChatView, History};
 
 use crate::account_check;
 use crate::ai::{self, allowed_link, ChatAnswer, ChatDelta, Provider, Skip};
@@ -6,7 +9,7 @@ use crate::commands::AppState;
 use crate::store;
 use crate::watch::{act_label, fit_label};
 use coach_core::progress::{nearest_stage, ActKey};
-use coach_core::prompts::{chat_request, ChatContext, ChatTurn, Fit};
+use coach_core::prompts::{chat_request, ChatContext, Fit};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use serde::Serialize;
@@ -16,14 +19,16 @@ use tauri_plugin_opener::OpenerExt;
 /// Today's cards and the item evaluations put into the chat's situation.
 const RECENT_EVENTS: usize = 5;
 const RECENT_EVALS: usize = 3;
-/// Turns kept in memory; the AIs get as many of them as fit (spec 2026-12-20 5.5).
-const CHAT_MEMORY_TURNS: usize = 200;
 
 /// What a question led to. A failure is an answer too, so the screen can offer to ask another AI.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ChatReply {
-    Answer(ChatAnswer),
+    Answer {
+        #[serde(flatten)]
+        answer: ChatAnswer,
+        index: ChatIndex,
+    },
     Failed {
         message: String,
         /// The AIs left out, and why.
@@ -34,10 +39,23 @@ pub enum ChatReply {
 }
 
 /// The conversation so far, and whether an answer is on its way.
-#[derive(Default)]
 pub struct ChatState {
-    history: Mutex<Vec<ChatTurn>>,
+    history: Mutex<History>,
     busy: AtomicBool,
+}
+
+impl ChatState {
+    pub fn load(dir: &std::path::Path) -> Self {
+        Self { history: Mutex::new(History::load(dir)), busy: AtomicBool::new(false) }
+    }
+
+    // Keep the destination fixed throughout streaming, without holding a Mutex across await.
+    fn begin(&self) -> Result<Busy<'_>, String> {
+        if self.busy.swap(true, Ordering::SeqCst) {
+            return Err("대화를 처리하고 있어요. 잠시 후 다시 시도해 주세요.".into());
+        }
+        Ok(Busy(&self.busy))
+    }
 }
 
 /// Lets the next question in when the answer ends, however it ends.
@@ -98,10 +116,7 @@ pub async fn chat_send(app: AppHandle, question: String, retry_with: Option<Prov
         return Err("질문을 적어 주세요.".into());
     }
     let chat = app.state::<ChatState>();
-    if chat.busy.swap(true, Ordering::SeqCst) {
-        return Err("이전 질문에 답변하는 중이에요. 답변이 끝나면 다시 질문해 주세요.".into());
-    }
-    let _busy = Busy(&chat.busy);
+    let _busy = chat.begin()?;
     let choice = retry_with.or_else(|| app.state::<AppState>().settings.lock().unwrap().chat_ai.provider());
     let (order, left_out) = account_check::order(&app, choice);
     // A chosen AI that could not answer is never swapped: the player is offered the next one.
@@ -115,7 +130,7 @@ pub async fn chat_send(app: AppHandle, question: String, retry_with: Option<Prov
     }
     let request = {
         let (plan, ctx) = context(&app.state::<AppState>());
-        let history = chat.history.lock().unwrap();
+        let history = chat.history.lock().unwrap().prompt_turns();
         chat_request(plan.as_deref(), &ctx, &history, &question)
     };
     let reply = ai::chat(request, &order, |d| {
@@ -129,8 +144,8 @@ pub async fn chat_send(app: AppHandle, question: String, retry_with: Option<Prov
         Ok(mut answer) => {
             account_check::refresh(&app, &ai::failed(&answer.skips));
             answer.skips = ai::passed_over(left_out, answer.skips, answer.provider);
-            remember(&mut chat.history.lock().unwrap(), &question, &answer);
-            Ok(ChatReply::Answer(answer))
+            let index = chat.history.lock().unwrap().remember(question, &answer);
+            Ok(ChatReply::Answer { answer, index })
         }
         Err(e) => {
             account_check::refresh(&app, &e.failed());
@@ -139,10 +154,22 @@ pub async fn chat_send(app: AppHandle, question: String, retry_with: Option<Prov
     }
 }
 
-/// Starts a new conversation.
 #[tauri::command]
-pub fn chat_clear(state: tauri::State<'_, ChatState>) {
-    state.history.lock().unwrap().clear();
+pub fn chat_history(state: tauri::State<'_, ChatState>) -> ChatView {
+    state.history.lock().unwrap().view()
+}
+
+/// A null selection starts a blank chat and leaves the previous one available.
+#[tauri::command]
+pub async fn chat_select(state: tauri::State<'_, ChatState>, id: Option<u32>) -> Result<ChatView, String> {
+    let _busy = state.begin()?;
+    state.history.lock().unwrap().select(id)
+}
+
+#[tauri::command]
+pub async fn chat_delete(state: tauri::State<'_, ChatState>, id: u32) -> Result<ChatView, String> {
+    let _busy = state.begin()?;
+    state.history.lock().unwrap().delete(id)
 }
 
 /// Opens a cited page in the default browser. Only the sites the chat may search open.
@@ -152,16 +179,6 @@ pub fn open_link(app: AppHandle, url: String) -> Result<(), String> {
         return Err("POE2 자료 사이트 주소만 열 수 있어요.".into());
     }
     app.opener().open_url(url, None::<&str>).map_err(|e| format!("주소를 열지 못했어요: {e}"))
-}
-
-/// Keeps a question with its answer, who gave it and its sources; a question without an answer is
-/// not kept. Only the last `CHAT_MEMORY_TURNS` stay, starting at a question.
-fn remember(history: &mut Vec<ChatTurn>, question: &str, answer: &ChatAnswer) {
-    history.push(ChatTurn::question(question));
-    let sources = answer.sources.iter().map(|s| s.url.clone()).collect();
-    history.push(ChatTurn::answer(&answer.text, answer.model, sources));
-    let over = history.len().saturating_sub(CHAT_MEMORY_TURNS);
-    history.drain(..over);
 }
 
 #[cfg(test)]
@@ -187,34 +204,13 @@ mod tests {
         assert_eq!(eval_line(&serde_json::json!({})), None);
     }
 
-    fn answer(text: &str) -> ChatAnswer {
-        ChatAnswer {
-            text: text.into(),
-            sources: vec![ai::Source { title: "poe2db.tw/a".into(), url: "https://poe2db.tw/a".into() }],
-            model: "Codex gpt-6.3-astra",
-            provider: ai::Provider::Codex,
-            skips: vec![],
-        }
-    }
-
     #[test]
-    fn history_keeps_who_answered_and_sources() {
-        let mut h = Vec::new();
-        remember(&mut h, "질문", &answer("답"));
-        assert_eq!(h.len(), 2);
-        assert_eq!((h[0].text.as_str(), h[1].text.as_str()), ("질문", "답"));
-        assert_eq!(h[1].by.as_deref(), Some("Codex gpt-6.3-astra"));
-        assert_eq!(h[1].sources, ["https://poe2db.tw/a"]);
-    }
-
-    #[test]
-    fn memory_keeps_the_last_200_turns() {
-        let mut h = Vec::new();
-        for n in 0..150 {
-            remember(&mut h, &format!("질문 {n}"), &answer("답"));
-        }
-        assert_eq!(h.len(), CHAT_MEMORY_TURNS);
-        assert_eq!(h[0].role, coach_core::prompts::Role::User);
-        assert_eq!(h[0].text, "질문 50");
+    fn session_cannot_change_during_a_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = ChatState::load(dir.path());
+        let answer = state.begin().unwrap();
+        assert!(state.begin().is_err());
+        drop(answer);
+        assert!(state.begin().is_ok());
     }
 }

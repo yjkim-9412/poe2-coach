@@ -7,8 +7,11 @@ mod chat;
 mod commands;
 mod gamewin;
 mod gear;
+mod gem_sync;
+mod guide;
 mod hotkeys;
 mod overlay;
+mod passives;
 mod store;
 mod watch;
 
@@ -16,11 +19,11 @@ use commands::AppState;
 use overlay::{overlay_rect, Corner, Rect};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WindowEvent};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WindowEvent};
+use tauri_plugin_global_shortcut::{Shortcut, ShortcutState};
 
 /// How often the overlay looks for the game window and follows it.
 const FOLLOW_EVERY: Duration = Duration::from_millis(500);
@@ -29,39 +32,34 @@ const FOLLOW_EVERY: Duration = Duration::from_millis(500);
 struct OverlayState {
     /// Hidden by the player (F3 by default, or the tray menu).
     user_hidden: AtomicBool,
+    hide_after: Mutex<Option<Instant>>,
     corner: Mutex<Corner>,
 }
 
 fn handle_shortcut(app: &AppHandle, shortcut: &Shortcut) -> bool {
     let keys = *app.state::<hotkeys::Keys>().bindings.lock().unwrap();
-    if *shortcut == keys.toggle {
-        toggle_overlay(app);
-    } else if *shortcut == keys.eval || *shortcut == keys.detailed {
-        let was_hidden = app.state::<OverlayState>().user_hidden.swap(false, Ordering::Relaxed);
-        hotkeys::on_eval_pressed(app, was_hidden, *shortcut == keys.detailed);
-    } else {
+    if !keys.all().contains(shortcut) {
         return false;
     }
-    true
-}
-
-/// Registers the hotkeys when the game comes to the front and lets go of them when it leaves, so F2
-/// and F3 keep working in other programs.
-fn gate_hotkeys(app: &AppHandle, game_in_front: bool) {
-    let keys = app.state::<hotkeys::Keys>();
-    let mut gate = keys.gate.lock().unwrap();
-    let Some(live) = gate.update(game_in_front) else { return };
-    let shortcuts = app.global_shortcut();
-    let bindings = *keys.bindings.lock().unwrap();
-    for key in bindings.all() {
-        if live {
-            if let Err(e) = shortcuts.register(key) {
-                eprintln!("단축키를 등록하지 못했어요: {e}");
-            }
+    hotkeys::pressed(app, shortcut);
+    if *shortcut == keys.toggle {
+        toggle_overlay(app);
+    } else if Some(*shortcut) == keys.guide {
+        guide::toggle(app);
+    } else if Some(*shortcut) == keys.gem_next || Some(*shortcut) == keys.gem_done {
+        guide::interact(app, Some(*shortcut) == keys.gem_done);
+    } else {
+        let was_hidden = app.state::<OverlayState>().user_hidden.swap(false, Ordering::Relaxed);
+        if was_hidden {
+            let _ = app.emit_to("overlay", "overlay-feedback", ());
+        }
+        if Some(*shortcut) == keys.reference {
+            hotkeys::on_reference_pressed(app, was_hidden);
         } else {
-            let _ = shortcuts.unregister(key);
+            hotkeys::on_eval_pressed(app, was_hidden, *shortcut == keys.detailed);
         }
     }
+    true
 }
 
 pub fn set_corner(app: &AppHandle, corner: Corner) {
@@ -78,7 +76,8 @@ fn main() {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
-                    if event.state() != ShortcutState::Pressed {
+                    // A queued Windows event can arrive after Alt+Tab, before the next poll.
+                    if event.state() != ShortcutState::Pressed || gamewin::foreground_game_window().is_none() {
                         return;
                     }
                     handle_shortcut(app, shortcut);
@@ -96,6 +95,8 @@ fn main() {
             commands::get_marks,
             commands::mark_target,
             commands::mark_gem,
+            commands::sync_character_gems,
+            commands::mark_support,
             commands::import_character_tree,
             commands::clear_character_tree,
             commands::get_roadmap,
@@ -105,11 +106,15 @@ fn main() {
             commands::set_chat_ai,
             commands::list_events,
             commands::list_item_evals,
+            hotkeys::hotkey_status,
+            hotkeys::quick_clipboard_eval,
             account_check::ai_accounts,
             account_check::ai_login,
             commands::eval_mode_now,
             chat::chat_send,
-            chat::chat_clear,
+            chat::chat_history,
+            chat::chat_select,
+            chat::chat_delete,
             chat::open_link,
             gear::get_gear,
             gear::gear_sync_now,
@@ -131,15 +136,23 @@ fn main() {
             let state = AppState::new(app.path().app_data_dir()?, agent_dir.map(|d| d.join("builds")));
             let settings = state.settings.lock().unwrap().clone();
             app.manage(gear::Gear::load(&state.data_dir));
+            app.manage(chat::ChatState::load(&state.data_dir));
             app.manage(state);
             app.manage(OverlayState {
                 user_hidden: AtomicBool::new(false),
+                hide_after: Mutex::default(),
                 corner: Mutex::new(settings.corner),
             });
             app.manage(hotkeys::EvalState::default());
+            app.manage(guide::GuideState::default());
             app.manage(hotkeys::Keys::new(&settings));
-            app.manage(chat::ChatState::default());
             app.manage(account_check::Accounts::default());
+
+            // WebView2 can dispatch companion IPC while building the other window,
+            // before Tauri calls setup. Allow the page to load only after all state exists.
+            let companion = app.config().app.windows.iter().find(|w| w.label == "companion")
+                .expect("companion window is in tauri.conf.json");
+            tauri::WebviewWindowBuilder::from_config(&handle, companion)?.build()?;
             account_check::refresh(&handle, &ai::CHAIN);
 
             let overlay = app.get_webview_window("overlay").expect("overlay window is in tauri.conf.json");
@@ -198,7 +211,11 @@ fn show_companion(app: &AppHandle) {
 }
 
 fn toggle_overlay(app: &AppHandle) {
-    app.state::<OverlayState>().user_hidden.fetch_xor(true, Ordering::Relaxed);
+    let state = app.state::<OverlayState>();
+    let hidden = !state.user_hidden.fetch_xor(true, Ordering::Relaxed);
+    // Without a card the entire window is transparent. Acknowledge both directions.
+    *state.hide_after.lock().unwrap() = hidden.then(|| Instant::now() + Duration::from_millis(1200));
+    let _ = app.emit_to("overlay", "overlay-feedback", hidden);
 }
 
 /// Keeps the overlay over the game window's chosen corner, shown only while the game is in front
@@ -206,26 +223,21 @@ fn toggle_overlay(app: &AppHandle) {
 fn follow_game(app: AppHandle) {
     let Some(overlay) = app.get_webview_window("overlay") else { return };
     let state = app.state::<OverlayState>();
-    let mut game_hwnd = None;
     let mut placed: Option<Rect> = None;
     let mut shown = false;
-    let mut was_in_front = false;
     loop {
-        // The overlay shows only over the game in front, so only the front window needs a look.
-        let game = game_hwnd.and_then(gamewin::game_window_at).or_else(gamewin::foreground_game_window);
-        game_hwnd = game.as_ref().map(|g| g.hwnd);
-        let in_front = game.filter(|g| gamewin::is_foreground(g.hwnd));
-        // The shortcut plugin synchronously calls the main thread. Never wait for
-        // that thread with the gate locked while settings could be saved there.
-        let active = in_front.is_some();
-        if active != was_in_front {
-            let handle = app.clone();
-            if app.run_on_main_thread(move || gate_hotkeys(&handle, active)).is_ok() {
-                was_in_front = active;
-            }
-        }
+        // Always look up the current foreground HWND. A previously visible client may
+        // still exist when another game window comes to the front.
+        let in_front = gamewin::foreground_game_window();
+        guide::tick(&app, in_front.is_some());
+        // Register and release on the main thread, like settings changes. Retry only
+        // missing keys while focused and outstanding releases after Alt+Tab.
+        let handle = app.clone();
+        let window = in_front.clone();
+        let _ = app.run_on_main_thread(move || hotkeys::gate_hotkeys(&handle, window));
         let target = in_front
-            .filter(|_| !state.user_hidden.load(Ordering::Relaxed))
+            .filter(|_| !state.user_hidden.load(Ordering::Relaxed)
+                || state.hide_after.lock().unwrap().is_some_and(|until| Instant::now() < until))
             .map(|g| overlay_rect(g.rect, *state.corner.lock().unwrap(), g.scale()));
         match target {
             Some(r) => {

@@ -16,6 +16,7 @@ pub enum LogEvent {
     AreaEntered { level: u8, area_id: String },
     LevelUp { character: String, class: String, level: u8 },
     Death { character: String },
+    Passive { node_id: String, name: String, allocated: bool },
 }
 
 #[derive(Clone, Copy)]
@@ -23,12 +24,14 @@ enum Kind {
     Area,
     LevelUp,
     Death,
+    Passive,
 }
 
 /// Every recognised line: (language, kind, pattern). System messages follow "] : "; chat lines never do.
 /// KakaoClient.txt uses "이름(직업) 님이 N레벨이 되었습니다." Keep the older client string as well.
 /// The Korean death line is not known yet: it is added from the game check (Task G, spec 4.3 #2).
 const PATTERNS: &[(&str, Kind, &str)] = &[
+    ("any", Kind::Passive, r"^\[INFO Client [0-9]+\] Successfully (?<action>allocated|unallocated|deallocated|refunded) passive skill id: (?<id>[-A-Za-z0-9_+]{1,128}), name: (?<name>[^[:cntrl:]]{1,160})$"),
     ("any", Kind::Area, r#"\] Generating level (?<level>\d+) area "(?<area>[^"]+)""#),
     ("en", Kind::LevelUp, r"\] : (?<char>\S+) \((?<class>[^)]+)\) is now level (?<level>\d+)$"),
     ("ko", Kind::LevelUp, r"\] : (?<char>\S+) ?\((?<class>[^)]+)\) 님이 (?<level>\d+)레벨이 되었습니다\.$"),
@@ -41,7 +44,16 @@ static COMPILED: LazyLock<Vec<(Kind, Regex)>> = LazyLock::new(|| {
 });
 
 pub fn parse_line(line: &str) -> Option<LogEvent> {
+    // Use only the first header. A player can paste a system line into chat.
+    let line = &line[line.find('[')?..];
     let line = line.trim_end();
+    if !line.starts_with("[INFO Client ") && !line.starts_with("[DEBUG Client ") {
+        return None;
+    }
+    let (_, message) = line.split_once("] ")?;
+    if !message.starts_with(": ") && !message.starts_with("Generating level ") && !message.starts_with("Successfully ") {
+        return None;
+    }
     COMPILED.iter().find_map(|(kind, re)| {
         let c = re.captures(line)?;
         let level = || c.name("level")?.as_str().parse::<u8>().ok();
@@ -51,6 +63,11 @@ pub fn parse_line(line: &str) -> Option<LogEvent> {
                 character: c["char"].to_string(),
                 class: c["class"].to_string(),
                 level: level()?,
+            },
+            Kind::Passive => LogEvent::Passive {
+                node_id: c["id"].to_string(),
+                name: c["name"].to_string(),
+                allocated: &c["action"] == "allocated",
             },
             Kind::Death => LogEvent::Death { character: c["char"].to_string() },
         })
@@ -63,19 +80,35 @@ pub struct LogTail {
     path: PathBuf,
     pos: u64,
     partial: Vec<u8>,
+    truncated: bool,
 }
 
 impl LogTail {
+    /// Replay and follow from the same byte, retaining a write that straddles startup.
+    pub fn resume(path: &Path, max_bytes: u64, observe: impl FnMut(&str, Option<&LogEvent>)) -> io::Result<(Self, Restored)> {
+        let (start, mut bytes) = window(path, max_bytes)?;
+        let pos = start + bytes.len() as u64;
+        let end = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
+        let partial = bytes.split_off(end);
+        let restored = replay(start, &bytes, observe);
+        Ok((Self { path: path.to_path_buf(), pos, partial, truncated: false }, restored))
+    }
+
     pub fn open_at_end(path: &Path) -> io::Result<Self> {
         let pos = std::fs::metadata(path)?.len();
-        Ok(LogTail { path: path.to_path_buf(), pos, partial: Vec::new() })
+        Ok(LogTail { path: path.to_path_buf(), pos, partial: Vec::new(), truncated: false })
+    }
+
+    pub fn truncated(&self) -> bool {
+        self.truncated
     }
 
     /// Lines completed since the last poll, without line endings.
     pub fn poll(&mut self) -> io::Result<Vec<String>> {
         let mut file = std::fs::File::open(&self.path)?;
         let len = file.metadata()?.len();
-        if len < self.pos {
+        self.truncated = len < self.pos;
+        if self.truncated {
             // The file was truncated or replaced: start over from its beginning.
             self.pos = 0;
             self.partial.clear();
@@ -107,35 +140,47 @@ pub struct Restored {
 
 /// Where the player was, from the last `max_bytes` of the log: the latest level-up and area.
 pub fn restore(path: &Path, max_bytes: u64) -> io::Result<Restored> {
+    let (start, bytes) = window(path, max_bytes)?;
+    Ok(replay(start, &bytes, |_, _| {}))
+}
+
+fn window(path: &Path, max_bytes: u64) -> io::Result<(u64, Vec<u8>)> {
     let mut file = std::fs::File::open(path)?;
     let len = file.metadata()?.len();
     let start = len.saturating_sub(max_bytes);
     file.seek(SeekFrom::Start(start))?;
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    let text = String::from_utf8_lossy(&bytes);
+    file.take(len - start).read_to_end(&mut bytes)?;
+    Ok((start, bytes))
+}
+
+fn replay(start: u64, bytes: &[u8], mut observe: impl FnMut(&str, Option<&LogEvent>)) -> Restored {
+    let text = String::from_utf8_lossy(bytes);
     // The first line is cut in the middle unless the window starts at the beginning of the file.
     let text = if start > 0 { text.split_once('\n').map_or("", |(_, rest)| rest) } else { &text };
 
     let mut r = Restored::default();
-    for event in text.lines().rev().filter_map(parse_line) {
+    for line in text.lines() {
+        let event = parse_line(line);
+        observe(line, event.as_ref());
+        let Some(event) = event else { continue };
         let who = match event {
             LogEvent::AreaEntered { area_id, .. } => {
-                r.area_id.get_or_insert(area_id);
+                r.area_id = Some(area_id);
                 None
             }
             LogEvent::LevelUp { character, level, .. } => {
-                if r.character.is_none() {
-                    r.character = Some(character.clone());
-                    r.level = Some(level);
-                }
+                r.character = Some(character.clone());
+                r.level = Some(level);
                 Some(character)
             }
             LogEvent::Death { character } => Some(character),
+            LogEvent::Passive { .. } => None,
         };
-        if let Some(who) = who.filter(|w| !r.characters_seen.contains(w)) {
-            r.characters_seen.push(who);
+        if let Some(who) = who {
+            r.characters_seen.retain(|name| name != &who);
+            r.characters_seen.insert(0, who);
         }
     }
-    Ok(r)
+    r
 }

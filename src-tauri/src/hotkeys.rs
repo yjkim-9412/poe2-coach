@@ -4,7 +4,10 @@
 use crate::account_check;
 use crate::ai;
 use crate::commands::AppState;
+use crate::gamewin;
 use crate::store::{self, CardMode, ItemEvalMode};
+use coach_core::comparison::Comparison;
+use coach_core::odds::WantedRank;
 use coach_core::item::parse_item;
 use coach_core::judge::{app_eval, key_targets, wanted_ranks, KeyTarget};
 use coach_core::mods::ModData;
@@ -15,11 +18,11 @@ use coach_core::prompts::{item_eval_request_detailed, slot_criteria, ItemEvalReq
 use coach_core::reading::read_item;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{atomic::Ordering, Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
@@ -30,32 +33,184 @@ const NOTE_SECONDS: u64 = 8;
 /// Evaluations kept for the companion's list.
 pub const ITEMS_SHOWN: usize = 200;
 
+type Waiters = Vec<(u64, Box<Followup>)>;
+
 /// The item card controlled by the evaluation keys.
 #[derive(Default)]
 pub struct EvalState {
-    /// An item card is on the overlay: the next press closes it.
-    card_open: AtomicBool,
-    /// Bumped by each press and each close, so a late answer for an older press is dropped.
-    generation: AtomicU64,
+    display: Mutex<Display>,
+    // A closed card may still have a request in flight. Explicitly asking for
+    // the same question again joins that request instead of launching another CLI.
+    pending: Mutex<HashMap<String, Waiters>>,
 }
 
-/// Whether the hotkeys are registered with Windows. They are only while the game is the window in
-/// front, so the same keys keep working in other programs.
-#[derive(Debug, Default)]
+#[derive(Default)]
+struct Display {
+    generation: u64,
+    open: bool,
+    busy: bool,
+    followup: Option<Box<Followup>>,
+}
+
+/// An explicit detailed press uses the visible item, even if the clipboard or level has changed.
+struct Followup {
+    build: String,
+    plan: Arc<ResolvedPlan>,
+    stage: usize,
+    card: ItemCard,
+    comparison: Comparison,
+    wanted: Vec<WantedRank>,
+    record_id: Option<String>,
+}
+
+impl Followup {
+    fn using_copy(&self) -> bool {
+        matches!(&self.comparison, Comparison::Ready { current, .. } if current.copied)
+    }
+
+    fn request(&self) -> ItemEvalRequest {
+        let card = &self.card;
+        let reading = read_item(ModData::bundled(), &card.item);
+        let orbs = applicable_orbs(&card.item, &reading.slots);
+        coach_core::prompts::item_eval_with_comparison(
+            &self.plan, self.stage, &card.item, &reading, &card.app, &orbs, Some(&self.comparison),
+        )
+    }
+}
+
+impl Display {
+    fn reset(&mut self) {
+        *self = Self { generation: self.generation + 1, ..Default::default() };
+    }
+
+    fn active(&self, generation: u64) -> bool { self.generation == generation }
+}
+
+/// Keep the last foreground attempt available after Alt+Tab. Do not retain clipboard contents.
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HotkeyStatus {
+    in_front: bool,
+    game_elevated: Option<bool>,
+    coach_elevated: Option<bool>,
+    registered: Vec<String>,
+    failures: Vec<String>,
+    last_press: Option<String>,
+    last_eval: Option<String>,
+    hidden: bool,
+}
+
+#[tauri::command]
+pub fn hotkey_status(keys: State<'_, Keys>, overlay: State<'_, crate::OverlayState>) -> HotkeyStatus {
+    let mut status = keys.gate.lock().unwrap().status.clone();
+    status.hidden = overlay.user_hidden.load(Ordering::Relaxed);
+    status.coach_elevated = gamewin::coach_elevated();
+    status
+}
+
+/// Focus and ownership are independent: a busy shortcut may become available without
+/// another focus transition. Only ever release shortcuts we acquired.
+#[derive(Default)]
 pub struct KeyGate {
-    live: bool,
+    held: Vec<Shortcut>,
+    status: HotkeyStatus,
+    warned: bool,
 }
 
 impl KeyGate {
-    /// The change to make as the game comes to the front or leaves it: `Some(true)` to register,
-    /// `Some(false)` to let go, `None` for no change.
-    pub fn update(&mut self, game_in_front: bool) -> Option<bool> {
-        if self.live == game_in_front {
-            return None;
+    fn reconcile(
+        &mut self,
+        active: bool,
+        bindings: Bindings,
+        mut register: impl FnMut(Shortcut) -> Result<(), String>,
+        mut release: impl FnMut(Shortcut) -> Result<(), String>,
+    ) {
+        let desired = bindings.all();
+        self.status.in_front = active;
+        if active {
+            self.status.failures.clear();
         }
-        self.live = game_in_front;
-        Some(game_in_front)
+        self.held.retain(|key| {
+            if active && desired.contains(key) {
+                return true;
+            }
+            if let Err(e) = release(*key) {
+                let reason = format!("{key} 해제 실패 · {e}");
+                if !self.status.failures.contains(&reason) {
+                    self.status.failures.push(reason);
+                }
+                return true;
+            }
+            false
+        });
+        if active {
+            for &key in &desired {
+                if !self.held.contains(&key) {
+                    match register(key) {
+                        Ok(()) => self.held.push(key),
+                        Err(e) => self.status.failures.push(format!("{key} 등록 실패 · {e}")),
+                    }
+                }
+            }
+            self.status.registered = self.held.iter().filter(|k| desired.contains(k)).map(ToString::to_string).collect();
+        }
     }
+}
+
+pub fn item_in_front(app: &AppHandle) -> bool {
+    let state = app.state::<EvalState>();
+    let display = state.display.lock().unwrap();
+    display.open || display.busy
+}
+
+pub fn gate_hotkeys(app: &AppHandle, window: Option<gamewin::GameWindow>) {
+    let gems = window.is_some() && crate::guide::interactive(app);
+    let keys = app.state::<Keys>();
+    let mut gate = keys.gate.lock().unwrap();
+    let window = window.filter(|w| gamewin::is_foreground(w.hwnd));
+    if window.is_none() && !gate.status.in_front && gate.held.is_empty() {
+        return;
+    }
+    if let Some(window) = window.as_ref().filter(|_| !gate.status.in_front) {
+        gate.status.game_elevated = gamewin::game_elevated(window);
+        gate.status.coach_elevated = gamewin::coach_elevated();
+    }
+    let mut bindings = *keys.bindings.lock().unwrap();
+    if !gems {
+        bindings.gem_next = None;
+        bindings.gem_done = None;
+    }
+    let shortcuts = app.global_shortcut();
+    gate.reconcile(
+        window.is_some(), bindings,
+        |key| shortcuts.register(key).map_err(|e| e.to_string()),
+        |key| shortcuts.unregister(key).map_err(|e| e.to_string()),
+    );
+    if window.is_some() && !gate.warned && !app.state::<crate::OverlayState>().user_hidden.load(Ordering::Relaxed) {
+        let mismatch = gate.status.game_elevated == Some(true) && gate.status.coach_elevated == Some(false);
+        let note = if mismatch {
+            Some("게임과 코치의 실행 권한이 달라요. 단축키가 안 되면 코치 설정을 확인해 주세요.".into())
+        } else {
+            gate.status.failures.first().map(|e| format!("{} · 코치 설정에서 단축키를 확인해 주세요.", e.split(" · ").next().unwrap_or(e)))
+        };
+        if let Some(text) = note {
+            gate.warned = true;
+            drop(gate);
+            crate::watch::show_card(app, &error_card(&text));
+        }
+    }
+}
+
+fn stamped(text: impl std::fmt::Display) -> String {
+    format!("{} · {text}", chrono::Local::now().format("%H:%M:%S"))
+}
+
+pub fn pressed(app: &AppHandle, shortcut: &Shortcut) {
+    app.state::<Keys>().gate.lock().unwrap().status.last_press = Some(stamped(shortcut));
+}
+
+fn eval_status(app: &AppHandle, text: &str) {
+    app.state::<Keys>().gate.lock().unwrap().status.last_eval = Some(stamped(text));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +218,10 @@ pub struct Bindings {
     pub toggle: Shortcut,
     pub eval: Shortcut,
     pub detailed: Shortcut,
+    pub reference: Option<Shortcut>,
+    pub guide: Option<Shortcut>,
+    pub gem_next: Option<Shortcut>,
+    pub gem_done: Option<Shortcut>,
 }
 
 impl Bindings {
@@ -72,6 +231,10 @@ impl Bindings {
             toggle: parse(&s.hotkey_toggle)?,
             eval: parse(&s.hotkey_eval)?,
             detailed: parse(&s.hotkey_eval_detailed)?,
+            gem_next: (!s.hotkey_gem_next.trim().is_empty()).then(|| parse(&s.hotkey_gem_next)).transpose()?,
+            gem_done: (!s.hotkey_gem_done.trim().is_empty()).then(|| parse(&s.hotkey_gem_done)).transpose()?,
+            reference: (!s.hotkey_reference.trim().is_empty()).then(|| parse(&s.hotkey_reference)).transpose()?,
+            guide: (!s.hotkey_guide.trim().is_empty()).then(|| parse(&s.hotkey_guide)).transpose()?,
         };
         if keys.eval == keys.toggle {
             return Err("평가 키와 오버레이 키가 같아요. 서로 다른 키를 골라 주세요.".into());
@@ -79,16 +242,27 @@ impl Bindings {
         if keys.detailed == keys.eval || keys.detailed == keys.toggle {
             return Err("1회 상세 평가 키가 다른 키와 같아요. 서로 다른 키를 골라 주세요.".into());
         }
+        if keys.guide.is_some_and(|key| [keys.toggle, keys.eval, keys.detailed].contains(&key)) {
+            return Err("육성 가이드 키가 다른 키와 같아요. 서로 다른 키를 골라 주세요.".into());
+        }
+        if keys.reference.is_some_and(|k| [keys.toggle, keys.eval, keys.detailed].contains(&k) || Some(k) == keys.guide) {
+            return Err("비교 기준 전환 키가 다른 키와 같아요. 서로 다른 키를 골라 주세요.".into());
+        }
+        let all = keys.all();
+        if all.iter().enumerate().any(|(i, k)| all[..i].contains(k)) {
+            return Err("젬 이동·완료 키가 다른 키와 같아요. 서로 다른 키를 골라 주세요.".into());
+        }
         Ok(keys)
     }
 
-    pub fn all(self) -> [Shortcut; 3] {
-        [self.toggle, self.eval, self.detailed]
+    pub fn all(self) -> Vec<Shortcut> {
+        [self.toggle, self.eval, self.detailed].into_iter().chain(self.reference)
+            .chain(self.gem_next).chain(self.gem_done).chain(self.guide).collect()
     }
 }
 
 pub struct Keys {
-    pub gate: Mutex<KeyGate>,
+    gate: Mutex<KeyGate>,
     pub bindings: Mutex<Bindings>,
 }
 
@@ -107,29 +281,27 @@ impl Keys {
         &self,
         next: Bindings,
         mut register: impl FnMut(Shortcut) -> Result<(), String>,
-        mut release: impl FnMut(Shortcut),
+        mut release: impl FnMut(Shortcut) -> Result<(), String>,
         persist: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
-        let gate = self.gate.lock().unwrap();
+        let mut gate = self.gate.lock().unwrap();
         let old = self.bindings.lock().unwrap().all();
         let mut reserved = Vec::new();
-        let result = next.all().into_iter().filter(|k| !old.contains(k)).try_for_each(|key| {
+        let result = next.all().into_iter().filter(|k| !old.contains(k) && !gate.held.contains(k)).try_for_each(|key| {
             register(key)?;
             reserved.push(key);
             Ok(())
         }).and_then(|()| persist());
-        if result.is_err() || !gate.live {
-            for key in reserved {
-                release(key);
-            }
-        }
+        gate.held.extend(reserved);
+        let keep = if result.is_ok() { next.all() } else { old.clone() };
+        let live = gate.status.in_front;
+        gate.held.retain(|key| (live && keep.contains(key)) || release(*key).is_err());
         result?;
-        *self.bindings.lock().unwrap() = next;
-        if gate.live {
-            for key in old.into_iter().filter(|k| !next.all().contains(k)) {
-                release(key);
-            }
+        if old != next.all() {
+            gate.status.registered.clear();
+            gate.status.failures.clear();
         }
+        *self.bindings.lock().unwrap() = next;
         Ok(())
     }
 }
@@ -139,76 +311,91 @@ pub fn save(app: &AppHandle, next: Bindings, persist: impl FnOnce() -> Result<()
     app.state::<Keys>().replace(
         next,
         |key| shortcuts.register(key).map_err(|e| format!("'{key}' 단축키를 등록하지 못했어요: {e}")),
-        |key| {
-            if let Err(e) = shortcuts.unregister(key) {
-                eprintln!("단축키를 해제하지 못했어요: {e}");
-            }
-        },
+        |key| shortcuts.unregister(key).map_err(|e| e.to_string()),
         persist,
     )
 }
 
-fn close_card(app: &AppHandle) {
-    let st = app.state::<EvalState>();
-    st.card_open.store(false, Ordering::SeqCst);
-    st.generation.fetch_add(1, Ordering::SeqCst);
+pub fn close_card(app: &AppHandle) {
+    close_if_current(app, None);
+}
+
+fn close_if_current(app: &AppHandle, expected: Option<u64>) {
+    let state = app.state::<EvalState>();
+    let mut display = state.display.lock().unwrap();
+    if expected.is_some_and(|generation| !display.active(generation)) { return; }
+    display.reset();
     let _ = app.emit_to("overlay", "item-card-close", ());
 }
 
-/// Shows an item card for press `generation`, unless a later press or a close came first.
-fn show(app: &AppHandle, card: Card, generation: u64) {
-    let st = app.state::<EvalState>();
-    if st.generation.load(Ordering::SeqCst) != generation {
-        return;
-    }
-    let mode = app.state::<AppState>().settings.lock().unwrap().card_mode;
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OverlayCard<'a> {
+    #[serde(flatten)]
+    card: &'a Card,
+    comparison: Option<&'a Comparison>,
+    eval_key: &'a str,
+    detailed_key: &'a str,
+    reference_key: &'a str,
+}
+
+/// A press, its timeout and its AI completion may race. Only the current generation
+/// may publish or replace the follow-up action.
+fn show(app: &AppHandle, card: Card, generation: u64, source: Option<&Followup>, followup: Option<Box<Followup>>) -> bool {
+    let settings = app.state::<AppState>().settings.lock().unwrap().clone();
+    let state = app.state::<EvalState>();
+    let mut display = state.display.lock().unwrap();
+    if !display.active(generation) { return false; }
     let waiting = matches!(&card, Card::ItemResult(c) if c.ai == AiPart::Waiting);
-    if mode == CardMode::Toast {
-        if !waiting {
-            crate::watch::toast(app, &card);
-        }
-        return;
+    display.busy = waiting;
+    if settings.card_mode == CardMode::Toast {
+        drop(display);
+        if !waiting { crate::watch::toast(app, &card); }
+        return true;
     }
-    let seconds = match card {
-        _ if waiting => None,
-        Card::ItemResult(_) => Some(RESULT_SECONDS),
-        _ => Some(NOTE_SECONDS),
+    display.open = true;
+    display.followup = followup;
+    let payload = OverlayCard {
+        card: &card, comparison: source.or(display.followup.as_deref()).map(|s| &s.comparison),
+        reference_key: settings.hotkey_reference.trim(),
+        eval_key: settings.hotkey_eval.trim(), detailed_key: settings.hotkey_eval_detailed.trim(),
     };
-    st.card_open.store(true, Ordering::SeqCst);
-    let _ = app.emit_to("overlay", "item-card", &card);
-    if let Some(seconds) = seconds {
+    let _ = app.emit_to("overlay", "item-card", &payload);
+    drop(display);
+    if !waiting {
+        let seconds = if matches!(card, Card::ItemResult(_)) { RESULT_SECONDS } else { NOTE_SECONDS };
         let app = app.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_secs(seconds));
-            if app.state::<EvalState>().generation.load(Ordering::SeqCst) == generation {
-                close_card(&app);
-            }
+            close_if_current(&app, Some(generation));
         });
     }
+    true
 }
 
 fn error_card(message_ko: &str) -> Card {
     Card::Error { message_ko: message_ko.to_string() }
 }
 
-/// What one press of the evaluation key does.
+/// The entire decision is made under the display lock, before any clipboard or AI work.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Press {
-    /// The card is behind an overlay the player hid: showing the overlay again is the whole press.
+enum Press {
     Reveal,
-    /// Close the card that is up.
     Close,
-    /// Read the clipboard once and evaluate what is on it.
     Evaluate,
+    Followup,
+    Ignore,
 }
 
-/// Decides a press from whether the player had hidden the overlay with the toggle key and whether
-/// an item card is up. A press never closes a card the player cannot see.
-pub fn press(overlay_was_hidden: bool, card_open: bool) -> Press {
-    match (overlay_was_hidden, card_open) {
-        (true, true) => Press::Reveal,
-        (false, true) => Press::Close,
-        (_, false) => Press::Evaluate,
+impl Display {
+    fn press(&self, hidden: bool, detailed: bool) -> Press {
+        if hidden && self.open { return Press::Reveal; }
+        if self.busy && (detailed || !self.open) { return Press::Ignore; }
+        if !self.open { return Press::Evaluate; }
+        if detailed && self.followup.as_ref().is_some_and(|item| !matches!(item.card.ai, AiPart::Answered { .. })) {
+            return Press::Followup;
+        }
+        Press::Close
     }
 }
 
@@ -249,78 +436,266 @@ pub fn mode_now(state: &AppState, mode: Option<ItemEvalMode>, eval_level: Option
     detailed_now(mode, eval_level, &state.tracking.lock().unwrap().progress)
 }
 
-/// One press; `detailed` for the one-time detailed key. The caller has already shown the overlay again
-/// if the player had hidden it. The item is read and judged off the shortcut thread, which on Windows runs
-/// the windows.
+/// F2 closes. The detailed key can promote a quick result or retry a failed one.
+/// A hidden card is always revealed first, without starting a paid request.
 pub fn on_eval_pressed(app: &AppHandle, overlay_was_hidden: bool, detailed: bool) {
     let st = app.state::<EvalState>();
-    match press(overlay_was_hidden, st.card_open.load(Ordering::SeqCst)) {
-        Press::Reveal => return,
-        Press::Close => return close_card(app),
-        Press::Evaluate => {}
-    }
-    let generation = st.generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let mut display = st.display.lock().unwrap();
+    let followup = match display.press(overlay_was_hidden, detailed) {
+        Press::Reveal => {
+            drop(display);
+            return eval_status(app, "이전 카드 다시 표시");
+        }
+        Press::Ignore => return,
+        Press::Close => {
+            display.reset();
+            let _ = app.emit_to("overlay", "item-card-close", ());
+            drop(display);
+            return eval_status(app, "카드 닫기");
+        }
+        Press::Followup => display.followup.take(),
+        Press::Evaluate => None,
+    };
+    display.generation += 1;
+    display.busy = true;
+    let generation = display.generation;
+    drop(display);
     let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || evaluate(&app, generation, detailed));
+    if let Some(mut item) = followup {
+        tauri::async_runtime::spawn_blocking(move || {
+            if !item.using_copy() {
+                item.comparison = crate::gear::comparison(&app, &item.card, &item.wanted);
+            }
+            let request = item.request();
+            ask_ai(&app, generation, item, request);
+        });
+    } else {
+        eval_status(&app, "클립보드 확인 중");
+        tauri::async_runtime::spawn_blocking(move || evaluate(&app, generation, detailed));
+    }
 }
 
-/// Reads the clipboard once and shows press `generation`'s card; in the detailed mode, then asks the AI.
-fn evaluate(app: &AppHandle, generation: u64, detailed: bool) {
-    let text = app.clipboard().read_text().unwrap_or_default();
-    let state = app.state::<AppState>();
-    let selected = state.selected_plan();
-    let detailed = detailed || mode_now(&state, None, None).detailed;
-    let level = state.tracking.lock().unwrap().progress.level;
-    let Eval { mut card, ask } = match prepare(&text, selected.as_ref().map(|(_, p)| &**p), level, detailed) {
-        Prepared::NoItem => return show(app, Card::NoItem, generation),
-        Prepared::NoBuild => {
-            return show(app, error_card("빌드를 먼저 골라 주세요. 코치 창의 빌드 가이드에서 고를 수 있어요."), generation)
+/// Toggle only the visible candidate. No clipboard read on return to synced
+/// gear, no sticky override and no AI request as a side effect of switching.
+pub fn on_reference_pressed(app: &AppHandle, hidden: bool) {
+    let state = app.state::<EvalState>();
+    let mut display = state.display.lock().unwrap();
+    if display.busy || (hidden && display.open) { return; }
+    let Some(mut item) = display.followup.take() else {
+        drop(display);
+        let settings = app.state::<AppState>().settings.lock().unwrap().clone();
+        if settings.card_mode == CardMode::Toast {
+            use tauri_plugin_notification::NotificationExt;
+            let _ = app.notification().builder().title("장비 비교").body("설정에서 오버레이 카드를 켜 주세요").show();
+        } else {
+            let message = format!("후보 복사 후 {} → 비교할 장비 복사 후 {}", settings.hotkey_eval.trim(), settings.hotkey_reference.trim());
+            reference_notice(app, &message);
         }
-        Prepared::NoCriteria => return show(app, error_card("이 장비 부위의 기준이 빌드에 없어요."), generation),
-        Prepared::Ready(eval) => *eval,
+        return;
     };
-    let build = selected.map(|(file, _)| file);
-    let Some(request) = ask else {
-        record(app, build.as_deref(), &card, "app", None);
-        return show(app, Card::ItemResult(Box::new(card)), generation);
-    };
-    let key = request_key(&request);
-    if let Some(verdict) = saved_verdict(&state.data_dir, &key) {
-        card.ai = AiPart::Answered { verdict, reused: true };
-        return show(app, Card::ItemResult(Box::new(card)), generation);
-    }
-    show(app, Card::ItemResult(Box::new(card.clone())), generation);
+    let generation = display.generation;
+    display.busy = true;
+    drop(display);
     let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        match ai::evaluate_item(request, &account_check::order(&app, None).0).await {
-            Ok((verdict, by, skips)) => {
-                account_check::refresh(&app, &ai::failed(&skips));
-                card.ai = AiPart::Answered { verdict, reused: false };
-                record(&app, build.as_deref(), &card, by.label(), Some(&key));
+    tauri::async_runtime::spawn_blocking(move || {
+        let restore = item.using_copy();
+        let result = if restore {
+            Ok(crate::gear::comparison(&app, &item.card, &item.wanted))
+        } else {
+            clipboard_text(&app)
+                .and_then(|text| parse_item(&text).ok_or("비교할 장비를 먼저 복사해 주세요"))
+                .and_then(|parsed| crate::gear::copied_comparison(&item.card, &item.wanted, &parsed))
+        };
+        let state = app.state::<EvalState>();
+        let mut display = state.display.lock().unwrap();
+        if !display.active(generation) { return; }
+        match result {
+            Err(reason) => {
+                display.followup = Some(item);
+                display.busy = false;
+                drop(display);
+                reference_notice(&app, reason);
             }
-            Err(e) => {
-                account_check::refresh(&app, &e.failed());
-                card.ai = AiPart::Failed { message_ko: e.message_ko() };
+            Ok(comparison) => {
+                item.comparison = comparison;
+                item.card.ai = AiPart::Off;
+                display.generation += 1;
+                let next = display.generation;
+                drop(display);
+                if show(&app, Card::ItemResult(Box::new(item.card.clone())), next, None, Some(item)) {
+                    eval_status(&app, if restore { "내 장비 기준으로 복귀" } else { "이 카드만 복사 장비와 비교" });
+                }
             }
         }
-        show(&app, Card::ItemResult(Box::new(card)), generation);
     });
 }
 
-/// Saves an evaluation for the item tab: a quick one at once, a detailed one with the AI's answer and the
-/// key of its question. A record without an answer is a quick one.
-fn record(app: &AppHandle, build: Option<&str>, card: &ItemCard, model: &str, key: Option<&str>) {
+fn reference_notice(app: &AppHandle, message: &str) {
+    let title = "비교 기준 유지";
+    eval_status(app, &format!("{title} · {message}"));
+    let _ = app.emit_to("overlay", "comparison-reference", serde_json::json!({
+        "ok": false, "title": title, "message": message
+    }));
+}
+
+fn clipboard_text(app: &AppHandle) -> Result<String, &'static str> {
+    app.clipboard().read_text().map_err(|_| "클립보드에서 글을 읽지 못했어요. 아이템을 다시 복사해 주세요.")
+}
+
+/// Read exactly once per explicit action. A clipboard access failure is distinct from
+/// successfully reading text that is not a PoE item.
+fn read_clipboard(app: &AppHandle, detailed: bool) -> Result<(String, Arc<ResolvedPlan>, Eval), Box<Card>> {
+    let text = clipboard_text(app).map_err(error_card)?;
+    let state = app.state::<AppState>();
+    let selected = state.selected_plan();
+    let level = state.tracking.lock().unwrap().progress.level;
+    match prepare(&text, selected.as_ref().map(|(_, p)| &**p), level, detailed) {
+        Prepared::NoItem => Err(Box::new(Card::NoItem)),
+        Prepared::NoBuild => Err(Box::new(error_card("빌드를 먼저 골라 주세요. 코치 창의 빌드 가이드에서 고를 수 있어요."))),
+        Prepared::NoCriteria => Err(Box::new(error_card("이 장비 부위의 기준이 빌드에 없어요."))),
+        Prepared::Ready(eval) => {
+            let (file, plan) = selected.expect("prepared evaluation needs a build");
+            Ok((file, plan, *eval))
+        }
+    }
+}
+
+/// Allows a quick local evaluation from the companion even if Windows cannot deliver
+/// a shortcut. No hidden overlay, AI call or automatic clipboard reads.
+#[tauri::command]
+pub async fn quick_clipboard_eval(app: AppHandle) -> Result<String, String> {
+    let (build, _, eval) = read_clipboard(&app, false).map_err(|card| crate::watch::card_text(&card).1)?;
+    record(&app, &build, &eval.card, "app", None, None)?;
+    Ok(format!("{} · 빠른 평가를 내역에 추가했어요.", eval.card.item.base))
+}
+
+fn evaluate(app: &AppHandle, generation: u64, detailed: bool) {
+    let state = app.state::<AppState>();
+    let detailed = detailed || mode_now(&state, None, None).detailed;
+    let (build, plan, eval) = match read_clipboard(app, detailed) {
+        Ok(prepared) => prepared,
+        Err(card) => {
+            let text = crate::watch::card_text(&card).1;
+            if show(app, *card, generation, None, None) {
+                eval_status(app, &text);
+            }
+            return;
+        }
+    };
+    let comparison = crate::gear::comparison(app, &eval.card, &eval.wanted);
+    let mut item = Box::new(Followup {
+        build, plan, stage: eval.stage, card: eval.card, comparison, wanted: eval.wanted, record_id: None,
+    });
+    if let Some(request) = eval.ask {
+        let request = if matches!(item.comparison, Comparison::Ready { .. }) { item.request() } else { request };
+        return ask_ai(app, generation, item, request);
+    }
+    if !app.state::<EvalState>().display.lock().unwrap().active(generation) { return; }
+    let id = format!("{}-{}-{generation}", chrono::Utc::now().to_rfc3339(), std::process::id());
+    match record(app, &item.build, &item.card, "app", None, Some(&id)) {
+        Ok(()) => {
+            item.record_id = Some(id);
+            eval_status(app, "빠른 평가 저장 완료");
+        }
+        Err(message) => {
+            eval_status(app, &message);
+            item.card.app.notes_ko.push(message);
+        }
+    }
+    show(app, Card::ItemResult(Box::new(item.card.clone())), generation, None, Some(item));
+}
+
+fn ask_ai(app: &AppHandle, generation: u64, mut item: Box<Followup>, request: ItemEvalRequest) {
+    let state = app.state::<EvalState>();
+    if !state.display.lock().unwrap().active(generation) { return; }
+    let key = request_key(&request);
+    // Only evaluation workers take this lock. The shortcut handler remains available for F2/F3.
+    let mut pending = state.pending.lock().unwrap();
+    if let Some((verdict, model)) = saved_verdict(&app.state::<AppState>().data_dir, &key) {
+        drop(pending);
+        finish_ai(app, generation, item, &key, Ok((&verdict, &model)), true);
+        return;
+    }
+    item.card.ai = AiPart::Waiting;
+    if !show(app, Card::ItemResult(Box::new(item.card.clone())), generation, Some(&item), None) { return; }
+    eval_status(app, "상세 평가 중");
+    if let Some(waiters) = pending.get_mut(&key) {
+        waiters.push((generation, item));
+        return;
+    }
+    pending.insert(key.clone(), Vec::new());
+    drop(pending);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let response = match ai::evaluate_item(request, &account_check::order(&app, None).0).await {
+            Ok((verdict, by, skips)) => {
+                account_check::refresh(&app, &ai::failed(&skips));
+                Ok((verdict, by.label()))
+            }
+            Err(e) => {
+                account_check::refresh(&app, &e.failed());
+                Err(e.message_ko())
+            }
+        };
+        let answer = response.as_ref().map(|(verdict, model)| (verdict, *model)).map_err(String::as_str);
+        // Publish the saved answer before removing this key from the in-flight set.
+        finish_ai(&app, generation, item, &key, answer, false);
+        let waiters = app.state::<EvalState>().pending.lock().unwrap().remove(&key).unwrap_or_default();
+        for (generation, item) in waiters {
+            finish_ai(&app, generation, item, &key, answer, true);
+        }
+    });
+}
+
+fn finish_ai(
+    app: &AppHandle, generation: u64, mut item: Box<Followup>, key: &str,
+    answer: Result<(&ItemVerdict, &str), &str>, reused: bool,
+) {
+    match answer {
+        Ok((verdict, model)) => {
+            let mut verdict = verdict.clone();
+            if !matches!(item.comparison, Comparison::Ready { .. }) { verdict.swap = None; }
+            item.card.ai = AiPart::Answered { verdict, reused };
+            let mut status = if reused { "이전 상세 평가 재사용" } else { "상세 평가 저장 완료" }.to_string();
+            if !reused || item.record_id.is_some() {
+                if let Err(message) = record(app, &item.build, &item.card, model, Some(key), item.record_id.as_deref()) {
+                    item.card.app.notes_ko.push(message.clone());
+                    status = message;
+                }
+            }
+            // A later Ctrl+F2 can rebase even a completed answer without another
+            // candidate copy. A new comparison must not overwrite this answer.
+            item.record_id = None;
+            if show(app, Card::ItemResult(Box::new(item.card.clone())), generation, None, Some(item)) {
+                eval_status(app, &status);
+            }
+        }
+        Err(message) => {
+            item.card.ai = AiPart::Failed { message_ko: message.to_string() };
+            if show(app, Card::ItemResult(Box::new(item.card.clone())), generation, None, Some(item)) {
+                eval_status(app, "AI 응답 실패 · 앱 계산만 표시");
+            }
+        }
+    }
+}
+
+fn record(app: &AppHandle, build: &str, card: &ItemCard, model: &str, key: Option<&str>, id: Option<&str>) -> Result<(), String> {
+    append_record(&app.state::<AppState>().data_dir, build, card, model, key, id)
+        .map_err(|e| format!("평가 내역을 저장하지 못했어요. {e}"))?;
+    let _ = app.emit("items-changed", ());
+    Ok(())
+}
+
+fn append_record(dir: &Path, build: &str, card: &ItemCard, model: &str, key: Option<&str>, id: Option<&str>) -> std::io::Result<()> {
     let verdict = match &card.ai {
         AiPart::Answered { verdict, .. } => Some(verdict),
         _ => None,
     };
-    let record = serde_json::json!({
+    let mut record = serde_json::json!({
         "build": build, "stage": card.stage_title, "item": card.item, "openSlots": card.open_slots, "app": card.app, "mods": card.mods, "verdict": verdict, "model": model, "key": key,
     });
-    if let Err(e) = store::append_item_eval(&app.state::<AppState>().data_dir, &record) {
-        eprintln!("평가 기록을 저장하지 못했어요: {e}");
-    }
-    let _ = app.emit("items-changed", ());
+    if let Some(id) = id { record["evalId"] = serde_json::json!(id); }
+    store::append_item_eval(dir, &record)
 }
 
 /// What one press of the evaluation key leads to, before anything is sent.
@@ -338,6 +713,8 @@ pub enum Prepared {
 /// An item card to show, and in the detailed mode what goes to the AI.
 #[derive(Debug)]
 pub struct Eval {
+    stage: usize,
+    wanted: Vec<WantedRank>,
     /// `AiPart::Off` in the quick mode, `AiPart::Waiting` in the detailed one.
     pub card: ItemCard,
     /// The detailed mode's question. Its hash is the key its answer is saved under: the same item under the
@@ -356,8 +733,10 @@ fn request_key(request: &ItemEvalRequest) -> String {
 }
 
 /// The AI's answer saved for `key`, when there is one.
-pub fn saved_verdict(dir: &Path, key: &str) -> Option<ItemVerdict> {
-    serde_json::from_value(store::find_item_eval(dir, key)?["verdict"].take()).ok()
+fn saved_verdict(dir: &Path, key: &str) -> Option<(ItemVerdict, String)> {
+    let mut saved = store::find_item_eval(dir, key)?;
+    let model = saved["model"].as_str().unwrap_or("AI").to_owned();
+    Some((serde_json::from_value(saved["verdict"].take()).ok()?, model))
 }
 
 /// Decides from the clipboard text, the selected plan, the level (0 when unknown) and the mode.
@@ -385,7 +764,7 @@ pub fn prepare(clipboard: &str, plan: Option<&ResolvedPlan>, level: u8, detailed
         ai: if detailed { AiPart::Waiting } else { AiPart::Off },
         item,
     };
-    Prepared::Ready(Box::new(Eval { card, ask }))
+    Prepared::Ready(Box::new(Eval { card, ask, stage, wanted }))
 }
 
 #[cfg(test)]
@@ -395,19 +774,98 @@ mod tests {
     #[test]
     fn the_evaluation_key_never_acts_on_a_card_the_player_cannot_see() {
         // Overlay hidden with the toggle key, a card up: show it again rather than close it.
-        assert_eq!(press(true, true), Press::Reveal);
-        assert_eq!(press(true, false), Press::Evaluate);
-        assert_eq!(press(false, true), Press::Close);
-        assert_eq!(press(false, false), Press::Evaluate);
+        let mut display = Display::default();
+        for detailed in [false, true] {
+            assert_eq!(display.press(true, detailed), Press::Evaluate);
+            assert_eq!(display.press(false, detailed), Press::Evaluate);
+        }
+        display.open = true;
+        assert_eq!(display.press(true, false), Press::Reveal);
+        assert_eq!(display.press(true, true), Press::Reveal);
+        assert_eq!(display.press(false, false), Press::Close);
+    }
+
+    #[test]
+    fn repeated_presses_cannot_launch_another_ai_or_read_a_second_item_while_waiting() {
+        let mut display = Display { busy: true, ..Display::default() };
+        assert_eq!(display.press(false, false), Press::Ignore);
+        assert_eq!(display.press(false, true), Press::Ignore);
+        display.open = true;
+        assert_eq!(display.press(false, true), Press::Ignore);
+        assert_eq!(display.press(true, true), Press::Reveal);
+        assert_eq!(display.press(false, false), Press::Close);
     }
 
     #[test]
     fn hotkeys_are_held_only_while_the_game_is_in_front() {
+        let keys = Bindings::parse(&store::Settings::default()).unwrap();
         let mut gate = KeyGate::default();
-        assert_eq!(gate.update(false), None, "not held while the game is not in front, start included");
-        assert_eq!(gate.update(true), Some(true));
-        assert_eq!(gate.update(true), None);
-        assert_eq!(gate.update(false), Some(false));
+        gate.reconcile(false, keys, |_| panic!(), |_| panic!());
+        gate.reconcile(true, keys, |_| Ok(()), |_| panic!());
+        gate.reconcile(true, keys, |_| panic!(), |_| panic!());
+        assert_eq!(gate.held, keys.all());
+        gate.reconcile(false, keys, |_| panic!(), |_| Ok(()));
+        assert!(gate.held.is_empty());
+        assert!(!gate.status.in_front);
+        assert_eq!(gate.status.registered.len(), keys.all().len());
+    }
+
+    #[test]
+    fn busy_eval_is_retried_without_reregistering_the_other_keys() {
+        let keys = Bindings::parse(&store::Settings::default()).unwrap();
+        let mut gate = KeyGate::default();
+        let busy = |k| if k == keys.eval { Err("busy".into()) } else { Ok(()) };
+        gate.reconcile(true, keys, busy, |_| panic!());
+        assert_eq!(gate.held, keys.all().into_iter().filter(|k| *k != keys.eval).collect::<Vec<_>>());
+        assert!(gate.status.failures[0].contains("F2"));
+        gate.reconcile(false, keys, |_| panic!(), |k| { assert_ne!(k, keys.eval); Ok(()) });
+        assert_eq!(gate.status.failures.len(), 1, "still visible after Alt+Tab");
+        gate.reconcile(true, keys, busy, |_| panic!());
+        gate.reconcile(true, keys, |k| { assert_eq!(k, keys.eval); Ok(()) }, |_| panic!());
+        assert!(gate.status.failures.is_empty());
+        assert_eq!(gate.held.len(), keys.all().len());
+    }
+
+    #[test]
+    fn changing_then_restoring_keys_does_not_leave_f7_or_f8_registered() {
+        let keys = Keys::new(&store::Settings::default());
+        let default = *keys.bindings.lock().unwrap();
+        let other = Bindings { eval: "F7".parse().unwrap(), toggle: "F8".parse().unwrap(), ..default };
+        let held = std::cell::RefCell::new(Vec::new());
+        let register = |k| {
+            assert!(!held.borrow().contains(&k));
+            held.borrow_mut().push(k);
+            Ok(())
+        };
+        let release = |k| {
+            assert!(held.borrow().contains(&k));
+            held.borrow_mut().retain(|key| *key != k);
+            Ok(())
+        };
+        for active in [false, true] {
+            keys.gate.lock().unwrap().reconcile(active, default, register, release);
+            for desired in [other, default] {
+                keys.replace(desired, register, release, || Ok(())).unwrap();
+                let actual = held.borrow();
+                assert_eq!(actual.len(), if active { desired.all().len() } else { 0 });
+                assert!(actual.iter().all(|k| desired.all().contains(k)));
+            }
+        }
+        keys.gate.lock().unwrap().reconcile(false, default, register, release);
+        assert!(held.borrow().is_empty());
+    }
+
+    #[test]
+    fn failed_release_is_retried_until_the_key_is_free() {
+        let keys = Bindings::parse(&store::Settings::default()).unwrap();
+        let mut gate = KeyGate::default();
+        gate.reconcile(true, keys, |_| Ok(()), |_| panic!());
+        gate.reconcile(false, keys, |_| panic!(), |key| {
+            if key == keys.toggle { Err("release failed".into()) } else { Ok(()) }
+        });
+        assert_eq!(gate.held, [keys.toggle]);
+        gate.reconcile(false, keys, |_| panic!(), |_| Ok(()));
+        assert!(gate.held.is_empty());
     }
 
     #[test]
@@ -426,19 +884,19 @@ mod tests {
         let old = *keys.bindings.lock().unwrap();
         let next = Bindings { eval: "F8".parse().unwrap(), detailed: "F9".parse().unwrap(), ..old };
         for live in [false, true] {
-            keys.gate.lock().unwrap().update(live);
+            keys.gate.lock().unwrap().reconcile(live, old, |_| Ok(()), |_| panic!());
             let mut released = Vec::new();
             let err = keys.replace(
                 next,
                 |k| if k == next.detailed { Err("busy".into()) } else { Ok(()) },
-                |k| released.push(k),
+                |k| { released.push(k); Ok(()) },
                 || panic!("must not write settings"),
             );
             assert!(err.is_err());
             assert_eq!(released, [next.eval]);
             assert_eq!(*keys.bindings.lock().unwrap(), old);
             released.clear();
-            let err = keys.replace(next, |_| Ok(()), |k| released.push(k), || Err("disk full".into()));
+            let err = keys.replace(next, |_| Ok(()), |k| { released.push(k); Ok(()) }, || Err("disk full".into()));
             assert!(err.is_err());
             assert_eq!(released, [next.eval, next.detailed]);
             assert_eq!(*keys.bindings.lock().unwrap(), old);
@@ -448,8 +906,8 @@ mod tests {
     #[test]
     fn swapping_hotkeys_reuses_their_registrations() {
         let keys = Keys::new(&store::Settings::default());
-        keys.gate.lock().unwrap().update(true);
         let old = *keys.bindings.lock().unwrap();
+        keys.gate.lock().unwrap().reconcile(true, old, |_| Ok(()), |_| panic!());
         let next = Bindings { toggle: old.eval, eval: old.toggle, ..old };
         keys.replace(next, |_| panic!(), |_| panic!(), || Ok(())).unwrap();
         assert_eq!(*keys.bindings.lock().unwrap(), next);
@@ -505,7 +963,7 @@ Healthy Ruby Ring
 
     #[test]
     fn the_detailed_mode_sends_the_app_figures_with_the_stage() {
-        let Eval { card, ask } = ready(BODY, 10, true);
+        let Eval { card, ask, .. } = ready(BODY, 10, true);
         assert_eq!(card.item.base, "Waxed Jacket");
         assert_eq!(card.open_slots.prefix, Some(2));
         assert_eq!(card.stage_title, "1~3막");
@@ -517,8 +975,31 @@ Healthy Ruby Ring
     }
 
     #[test]
+    fn kakao_bow_at_level_six_adds_a_ninth_local_record() {
+        let text = include_str!("../../crates/coach-core/tests/fixtures/items/ko-magic-bow-advanced.txt");
+        let p = progress(6, Some("G1_1"));
+        let detailed = detailed_now(ItemEvalMode::Auto, 65, &p).detailed;
+        let eval = ready(text, p.level, detailed);
+        assert!(eval.ask.is_none());
+        assert_eq!(eval.card.item.item_level, Some(5));
+        assert_eq!(eval.card.mods.iter().map(|m| m.tier).collect::<Vec<_>>(), [Some(10), Some(6)]);
+        assert!(eval.card.mods.iter().all(|m| m.known));
+        assert_eq!(eval.card.open_slots.any, Some(0));
+        let dir = tempfile::tempdir().unwrap();
+        for n in 0..8 {
+            store::append_item_eval(dir.path(), &serde_json::json!({ "old": n })).unwrap();
+        }
+        append_record(dir.path(), "bow.json", &eval.card, "app", None, None).unwrap();
+        let records = store::list_item_evals(dir.path(), ITEMS_SHOWN);
+        assert_eq!(records.len(), 9);
+        assert_eq!(records[0]["item"]["itemClass"], "활");
+        assert_eq!(records[0]["model"], "app");
+        assert_eq!(records[1]["old"], 7);
+    }
+
+    #[test]
     fn the_quick_mode_asks_nothing() {
-        let Eval { card, ask } = ready(BODY, 10, false);
+        let Eval { card, ask, .. } = ready(BODY, 10, false);
         assert!(ask.is_none());
         assert_eq!(card.ai, AiPart::Off);
         assert!(!card.app.line_ko.is_empty());
@@ -584,7 +1065,7 @@ Healthy Ruby Ring
             "openSlots": { "prefix": 1, "suffix": 0, "any": 1 },
         });
         store::append_item_eval(dir.path(), &record).unwrap();
-        assert_eq!(saved_verdict(dir.path(), "k").expect("the saved answer").summary, "좋아요");
+        assert_eq!(saved_verdict(dir.path(), "k").expect("the saved answer").0.summary, "좋아요");
         assert_eq!(saved_verdict(dir.path(), "other"), None);
     }
 
@@ -592,5 +1073,118 @@ Healthy Ruby Ring
     fn unknown_or_past_the_plan_levels_use_the_nearest_stage() {
         assert!(matches!(prepare(BODY, Some(&example()), 0, false), Prepared::Ready(_)));
         assert!(matches!(prepare(BODY, Some(&example()), 90, false), Prepared::NoCriteria)); // last stage: weapon only
+    }
+
+    #[test]
+    fn optional_guide_rejects_duplicates_and_rolls_back_without_losing_eval() {
+        let mut settings = store::Settings::default();
+        let keys = Keys::new(&settings);
+        let before = *keys.bindings.lock().unwrap();
+        assert_eq!(before.guide, None);
+        for key in ["shift+f2", "F2", "f3", "Ctrl+F2", "Shift+F3", "Ctrl+Shift+F3", "NotAKey"] {
+            settings.hotkey_guide = key.into();
+            assert!(Bindings::parse(&settings).is_err());
+        }
+        settings.hotkey_guide = "Ctrl+F3".into();
+        let next = Bindings::parse(&settings).unwrap();
+        keys.gate.lock().unwrap().reconcile(true, before, |_| Ok(()), |_| panic!());
+        assert!(keys.replace(next, |_| Err("busy".into()), |_| panic!(), || panic!()).is_err());
+        assert_eq!(keys.gate.lock().unwrap().held, before.all());
+        assert!(keys.replace(next, |_| Ok(()), |k| { assert_eq!(Some(k), next.guide); Ok(()) }, || Err("disk".into())).is_err());
+        assert_eq!(*keys.bindings.lock().unwrap(), before);
+        keys.replace(next, |_| Ok(()), |_| panic!(), || Ok(())).unwrap();
+        assert_eq!(keys.gate.lock().unwrap().held, next.all());
+        keys.replace(before, |_| panic!(), |k| { assert_eq!(Some(k), next.guide); Ok(()) }, || Ok(())).unwrap();
+        assert_eq!(keys.gate.lock().unwrap().held, before.all());
+    }
+
+    #[test]
+    fn copied_comparison_belongs_only_to_the_visible_card() {
+        let text = include_str!("../../crates/coach-core/tests/fixtures/items/ko-magic-bow-advanced.txt");
+        let eval = ready(text, 6, false);
+        let mut entry = Followup {
+            build: "test.json".into(), plan: Arc::new(example()), stage: eval.stage, card: eval.card,
+            wanted: eval.wanted, comparison: Comparison::Deferred { reason: "missing" }, record_id: None,
+        };
+        let candidate = entry.card.item.clone();
+        let read = |s: &str| crate::gear::copied_comparison(&entry.card, &entry.wanted, &parse_item(s).unwrap());
+        assert!(read(&text.replace("치명타 확률", "모르는 값")).is_err());
+        assert!(read(&text.replace("종류: 활", "종류: 반지")).is_err());
+        assert!(!entry.using_copy());
+        entry.comparison = read(&text.replace("13(10-16)", "11(10-16)")).unwrap();
+        assert!(entry.using_copy());
+        assert_eq!(entry.card.item, candidate);
+        assert!(entry.request().user.contains("치명타 확률 11% 증가"));
+        let mut display = Display { open: true, followup: Some(Box::new(entry)), ..Default::default() };
+        display.reset();
+        assert!(display.followup.is_none());
+        assert!(!display.active(0));
+    }
+
+    #[test]
+    fn comparison_prompt_has_only_current_slot_data_and_keys_the_pair() {
+        let text = include_str!("../../crates/coach-core/tests/fixtures/items/ko-magic-bow-advanced.txt");
+        let eval = ready(text, 6, false);
+        let mut entry = Followup {
+            build: "test.json".into(), plan: Arc::new(example()), stage: eval.stage, card: eval.card,
+            wanted: eval.wanted, comparison: Comparison::Deferred { reason: "missing" }, record_id: None,
+        };
+        let without = entry.request();
+        assert!(!without.user.contains("\"swap\""));
+        let mut pair = |roll: u8, at: i64, copied: bool| {
+            let worn = format!("아이템 종류: 활\n아이템 희귀도: 희귀\n장착 이름 비공개\n단궁\n--------\n아이템 레벨: 7\n--------\n물리 피해 47% 증가\n냉기 피해 1~4 추가\n번개 피해 1~4 추가\n민첩 +{roll}\n");
+            let old = coach_core::gear::GearItem::from_evaluated(&serde_json::json!(parse_item(&worn).unwrap())).unwrap();
+            entry.comparison = coach_core::comparison::compare_to(
+                &entry.card.item, &entry.card.mods, &old, at, &entry.wanted, copied,
+            ).unwrap();
+            entry.request()
+        };
+        let first = pair(8, 123456789, true);
+        for expected in ["단궁", "물리 피해 47% 증가", "민첩 +8", "화염 피해", "치명타 확률", "\"swap\"", "\"keep\""] {
+            assert!(first.user.contains(expected), "missing {expected}");
+        }
+        assert!(!first.user.contains("장착 이름 비공개"));
+        assert!(!first.user.contains("123456789"));
+        assert_eq!(first, pair(8, 12, false));
+        assert_ne!(request_key(&first), request_key(&without));
+        assert_ne!(request_key(&first), request_key(&pair(9, 12, true)));
+    }
+
+    #[test]
+    fn promoting_the_visible_item_uses_its_original_stage_and_one_history_entry() {
+        let text = include_str!("../../crates/coach-core/tests/fixtures/items/ko-magic-bow-advanced.txt");
+        let eval = ready(text, 6, false);
+        let mut entry = Followup {
+            build: "test.json".into(), plan: Arc::new(example()), stage: eval.stage, card: eval.card,
+            wanted: eval.wanted, comparison: Comparison::Deferred { reason: "comparison is private" }, record_id: Some("test".into()),
+        };
+        let request = entry.request();
+        assert_eq!(request, ready(text, 6, true).ask.unwrap());
+        assert!(!request.user.contains("comparison is private"));
+        assert_ne!(request, ready(text, 40, true).ask.unwrap());
+        let key = request_key(&request);
+        let dir = tempfile::tempdir().unwrap();
+        let id = entry.record_id.as_deref();
+        append_record(dir.path(), "test.json", &entry.card, "app", None, id).unwrap();
+        store::append_item_eval(dir.path(), &serde_json::json!({"other": true})).unwrap();
+        let verdict = serde_json::from_value(serde_json::json!({
+            "verdict":"fit", "good_mods":[], "weak_mods":[], "orb":"없음", "orb_reason":"", "summary":"좋아요"
+        })).unwrap();
+        entry.card.ai = AiPart::Answered { verdict, reused: false };
+        append_record(dir.path(), "test.json", &entry.card, "tester", Some(&key), id).unwrap();
+        let records = store::list_item_evals(dir.path(), 200);
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0]["verdict"]["summary"], "좋아요");
+        assert_eq!(records[1]["other"], true);
+        assert_eq!(saved_verdict(dir.path(), &key).unwrap().1, "tester");
+        let mut display = Display { open: true, followup: Some(Box::new(entry)), ..Default::default() };
+        assert_eq!(display.press(true, true), Press::Reveal);
+        assert_eq!(display.press(false, true), Press::Close);
+        display.followup.as_mut().unwrap().card.ai = AiPart::Off;
+        assert_eq!(display.press(false, true), Press::Followup);
+        assert_eq!(display.press(false, false), Press::Close);
+        let generation = display.generation;
+        display.reset();
+        assert!(!display.active(generation) && display.followup.is_none() && !display.open);
     }
 }

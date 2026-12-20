@@ -5,12 +5,12 @@ use crate::commands::{emit_progress, AppState};
 use crate::gamewin;
 use crate::store::{self, CardMode};
 use coach_core::gamedata::GameData;
-use coach_core::log::{parse_line, restore, LogEvent, LogTail, RESTORE_BYTES};
+use coach_core::log::{parse_line, LogEvent, LogTail, RESTORE_BYTES};
 use coach_core::plan::{load_plan, validate, Issue, ResolvedPlan};
 use crate::ai;
 use coach_core::judge::NO_SHORT_ORB;
 use coach_core::progress::{nearest_stage, ActKey, AiPart, Card, ItemCard};
-use coach_core::prompts::{death_advice_request, Fit, NO_ORB};
+use coach_core::prompts::{death_advice_request, Fit, SwapChoice, NO_ORB};
 use notify::{RecursiveMode, Watcher};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
@@ -159,7 +159,11 @@ pub fn run_builds(app: AppHandle) {
         }
         std::thread::sleep(SETTLE);
         while rx.try_recv().is_ok() {}
+        let before = state.selected_plan();
         let scan = state.builds.lock().unwrap().scan(&dir, data);
+        if before.is_some_and(|(_, p)| !state.selected_plan().is_some_and(|(_, next)| Arc::ptr_eq(&p, &next))) {
+            crate::gear::clear_comparison(&app);
+        }
         if scan.changed {
             let _ = app.emit("builds-changed", ());
             emit_progress(&app);
@@ -197,25 +201,45 @@ pub fn run_log(app: AppHandle) {
             std::thread::sleep(LOG_SEARCH_EVERY);
             continue;
         };
-        let restored = restore(&path, RESTORE_BYTES).unwrap_or_default();
-        let tail = LogTail::open_at_end(&path);
-        {
-            let character = state.settings.lock().unwrap().character.clone();
-            state.tracking.lock().unwrap().start(path.clone(), restored, character.as_deref());
-        }
-        emit_progress(&app);
-        let Ok(mut tail) = tail else {
+        let mut passives = crate::passives::Tracker::load(&state.data_dir, &path);
+        let Ok((mut tail, restored)) = LogTail::resume(&path, RESTORE_BYTES, |line, event| {
+            passives.observe(line, event);
+        }) else {
+            if state.tracking.lock().unwrap().log_path.take().is_some() { emit_progress(&app); }
             std::thread::sleep(LOG_SEARCH_EVERY);
             continue;
         };
+        passives.flush(&state.data_dir);
+        {
+            let character = state.settings.lock().unwrap().character.clone();
+            let mut tracking = state.tracking.lock().unwrap();
+            let previous = tracking.progress.character.clone();
+            tracking.start(path.clone(), restored, character.as_deref());
+            tracking.passives = passives;
+            if previous != tracking.progress.character {
+                drop(tracking);
+                crate::gear::reset_reminders(&app);
+            }
+        }
+        emit_progress(&app);
         loop {
             std::thread::sleep(LOG_POLL_EVERY);
             if state.settings.lock().unwrap().log_path != path {
                 break; // The player chose another log.
             }
             let Ok(lines) = tail.poll() else { break };
-            for event in lines.iter().filter_map(|l| parse_line(l)) {
-                handle_event(&app, &event);
+            if tail.truncated() { state.tracking.lock().unwrap().passives.reset_session(); }
+            let mut changed = tail.truncated();
+            for line in &lines {
+                let event = parse_line(line);
+                changed |= state.tracking.lock().unwrap().passives.observe(line, event.as_ref());
+                if let Some(event) = event.filter(|e| !matches!(e, LogEvent::Passive { .. })) {
+                    handle_event(&app, &event);
+                }
+            }
+            if changed {
+                state.tracking.lock().unwrap().passives.flush(&state.data_dir);
+                emit_progress(&app);
             }
         }
     }
@@ -239,7 +263,8 @@ fn handle_event(app: &AppHandle, event: &LogEvent) {
 }
 
 /// Puts a card on the overlay, or in a Windows notification in toast mode.
-fn show_card(app: &AppHandle, card: &Card) {
+pub fn show_card(app: &AppHandle, card: &Card) {
+    if matches!(card, Card::LevelUp { .. }) && crate::guide::level_up(app) { return; }
     let mode = app.state::<AppState>().settings.lock().unwrap().card_mode;
     match mode {
         CardMode::Overlay => {
@@ -340,6 +365,16 @@ pub fn card_text(card: &Card) -> (String, String) {
 /// An item card as a notification. A detailed card waiting for the AI is not sent as one.
 fn item_text(card: &ItemCard) -> (String, String) {
     let app = &card.app;
+    if let AiPart::Answered { verdict, .. } = &card.ai {
+        if let Some(advice) = &verdict.swap {
+            let title = match advice.choice {
+                SwapChoice::Equip => "교체 추천",
+                SwapChoice::Keep => "장착 유지",
+                SwapChoice::Check => "판단 보류",
+            };
+            return (format!("장비 비교 · {title}"), format!("{}\n{}", advice.reason, verdict.summary));
+        }
+    }
     let title = match (&app.strong, &card.ai) {
         (Some(_), _) => "★ 강력 추천".to_string(),
         (None, AiPart::Answered { verdict, .. }) => format!("아이템 평가: {}", fit_label(verdict.verdict)),

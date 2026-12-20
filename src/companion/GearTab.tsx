@@ -10,6 +10,7 @@ import { useEvent } from "../shared/useEvent";
 import { Priorities, ResistTable } from "./gear/ResistTable";
 import { SidePanel } from "./gear/SidePanel";
 import { SlotGrid } from "./gear/SlotGrid";
+import { GemSyncStatus } from "./GemSyncStatus";
 import { SyncBar } from "./gear/SyncBar";
 import "./gear/gear.css";
 
@@ -99,6 +100,7 @@ export function GearTab({ onOpenSettings }: { onOpenSettings: () => void }) {
         onButton={() => (bar.button.action === "showChanges" ? showChanges() : void sync())}
         onOpenSettings={onOpenSettings}
       />
+      <GemSyncStatus sync={state.gemSync} />
       {error && (
         <p className="message error" role="alert">
           {error}

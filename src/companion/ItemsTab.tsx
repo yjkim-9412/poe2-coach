@@ -1,10 +1,12 @@
 import { useState } from "react";
 import {
-  fitLabel, fitMark, fitOf, modeLabel, modItems, modRows, NO_USEFUL_ORB, ODDS_SOURCE, oddsLines, openSlotsText, orbCallLabel,
+  fitLabel, fitMark, fitOf, modeLabel, SWAP_LABEL, modItems, modRows, NO_USEFUL_ORB, ODDS_SOURCE, oddsLines, openSlotsText, orbCallLabel,
   pctText, rollText, STRONG_LABEL, timeText, verdictOrbText,
 } from "../shared/format";
 import type { AppEval, Fit, ItemEval, ItemVerdict, ModReason, ReadMod } from "../shared/types";
-import { useEvalModeNow, useItemEvals } from "./common";
+import { api } from "../shared/api";
+import { statusOf, StatusLine, useEvalModeNow, useItemEvals, type Status } from "./common";
+import { HotkeyPanel } from "./HotkeyPanel";
 import { SaveToGear } from "./gear/SaveToGear";
 
 type Filter = "all" | "strong" | Fit;
@@ -133,6 +135,12 @@ function Detail({ e }: { e: ItemEval }) {
   const strong = app?.strong;
   return (
     <div className="detail">
+      {v?.swap && (
+        <div>
+          <h4>평가 당시 장비와 비교 · {SWAP_LABEL[v.swap.choice]}</h4>
+          <p>{v.swap.reason}</p>
+        </div>
+      )}
       <p>{v?.summary || app?.lineKo}</p>
       {strong?.kind === "keyItem" && strong.rollPct !== null && <p className="small muted">{rollText(strong.rollPct)}</p>}
       {app && e.mods && (
@@ -207,6 +215,16 @@ export function ItemsTab() {
   const evals = useItemEvals();
   const [filter, setFilter] = useState<Filter>("all");
   const modeNow = useEvalModeNow();
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<Status | null>(null);
+  const evaluate = async () => {
+    setBusy(true);
+    setMessage(null);
+    const result = await statusOf(api.quickClipboardEval());
+    if (result.ok) setFilter("all");
+    setMessage(result);
+    setBusy(false);
+  };
 
   const shown = evals?.filter((e) => matches(e, filter));
   return (
@@ -214,6 +232,8 @@ export function ItemsTab() {
       <h2>아이템 평가</h2>
       <p className="muted small">
         게임에서 아이템에 마우스를 올리고 Ctrl+Alt+C를 누른 뒤 평가 키(기본 F2)를 누르면, 현재 빌드 단계의 기준으로 평가해요.
+        {" "}같은 부위의 ‘내 장비’와 자동 비교해요. 열린 카드에서 다른 장비를 복사하고 전환 키(기본 Ctrl+F2)를 누르면 이 카드에서만 비교해요. 다시 누르면 ‘내 장비’로 돌아와요.
+        {" "}빠른 평가 카드에서 상세 평가 키(기본 Shift+F2)를 누르면 같은 아이템을 AI로 이어서 평가해요.
       </p>
       {modeNow && (
         <p className="small">
@@ -221,6 +241,14 @@ export function ItemsTab() {
           바꿀 수 있어요.
         </p>
       )}
+      <div className="row">
+        <button type="button" disabled={busy} onClick={() => void evaluate()}>
+          {busy ? "평가 중…" : "클립보드 빠른 평가"}
+        </button>
+        <span className="small muted">버튼을 누르면 복사한 아이템을 한 번 읽고 AI 없이 내역에 저장해요.</span>
+      </div>
+      <StatusLine status={message} />
+      <HotkeyPanel />
       {evals?.length === 0 && <p className="muted">아직 평가한 아이템이 없어요.</p>}
       {evals && evals.length > 0 && (
         <div className="stages" role="group" aria-label="필터">
@@ -233,7 +261,7 @@ export function ItemsTab() {
       )}
       <div className="list">
         {shown?.map((e) => (
-          <Row key={e.at} e={e} />
+          <Row key={e.evalId ?? e.at} e={e} />
         ))}
       </div>
     </section>

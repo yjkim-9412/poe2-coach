@@ -1,9 +1,10 @@
 //! What the app's pages can ask for (Tauri commands) and the state behind it.
 
 use crate::hotkeys::EvalModeNow;
+use crate::passives::Tracker;
 use crate::store::{self, ItemEvalMode, Settings, State as Stored};
 use crate::watch::{BuildEntry, Catalog};
-use coach_core::buildfile::{build_planner_dir, to_build_file, write_build};
+use coach_core::buildfile::{build_planner_dir, export_guide, to_build_file, GuideExport};
 use coach_core::log::{LogEvent, Restored};
 use coach_core::plan::ResolvedPlan;
 use coach_core::gamedata::GameData;
@@ -25,6 +26,7 @@ pub struct Tracking {
     latest: Option<String>,
     levels: HashMap<String, u8>,
     pub progress: Progress,
+    pub passives: Tracker,
     /// Characters named in the log, most recent first. Shown on screen only, never sent anywhere.
     pub characters_seen: Vec<String>,
 }
@@ -45,6 +47,7 @@ impl Tracking {
     /// Only the selected character may advance progress or trigger gear reminders.
     pub fn observe(&mut self, event: &LogEvent) -> bool {
         let name = match event {
+            LogEvent::Passive { .. } => return false,
             LogEvent::AreaEntered { .. } => return true,
             LogEvent::LevelUp { character, level, .. } => {
                 self.latest = Some(character.clone());
@@ -74,6 +77,14 @@ impl Tracking {
     }
 }
 
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MarksView {
+    #[serde(flatten)]
+    pub(crate) progress: crate::passives::View,
+    pub gem_sync: crate::gem_sync::Status,
+}
+
 /// Each lock is held briefly and never while taking another.
 pub struct AppState {
     pub data_dir: PathBuf,
@@ -81,6 +92,7 @@ pub struct AppState {
     pub builds_dir: Option<PathBuf>,
     pub settings: Mutex<Settings>,
     pub stored: Mutex<Stored>,
+    pub gem_cache: Mutex<crate::gem_sync::Cache>,
     pub builds: Mutex<Catalog>,
     pub tracking: Mutex<Tracking>,
 }
@@ -90,6 +102,7 @@ impl AppState {
         AppState {
             settings: Mutex::new(store::load_settings(&data_dir)),
             stored: Mutex::new(store::load_state(&data_dir)),
+            gem_cache: Mutex::new(crate::gem_sync::Cache::load(&data_dir)),
             builds: Mutex::new(Catalog::default()),
             tracking: Mutex::new(Tracking::default()),
             data_dir,
@@ -105,8 +118,27 @@ impl AppState {
     }
 
     pub fn selected_marks(&self) -> Marks {
-        let Some(file) = self.settings.lock().unwrap().selected_build.clone() else { return Marks::default() };
-        self.stored.lock().unwrap().marks.get(&file).cloned().unwrap_or_default()
+        self.marks_view().progress.marks
+    }
+
+    pub(crate) fn marks_view(&self) -> MarksView {
+        let Some(file) = self.settings.lock().unwrap().selected_build.clone() else { return MarksView::default() };
+        let (marks, base) = {
+            let s = self.stored.lock().unwrap();
+            (s.marks.get(&file).cloned().unwrap_or_default(), s.passive_bases.get(&file).cloned())
+        };
+        let plan = self.builds.lock().unwrap().resolved(&file);
+        let class = plan.as_ref().and_then(|p| GameData::bundled().ascendancy(&p.ascendancy_id));
+        let t = self.tracking.lock().unwrap();
+        let mut view = t.passives.view(marks, base.as_ref(), t.progress.character.as_deref(), class.map_or("", |c| &c.class));
+        view.passive.watching &= t.log_path.is_some();
+        let key = t.log_path.as_ref().zip(t.progress.character.as_ref())
+            .map(|(path, name)| crate::gear::owner_key(path, name, &file));
+        drop(t);
+        let gem_sync = key.filter(|_| plan.is_some()).map(|key| {
+            self.gem_cache.lock().unwrap().apply(&key, &mut view.marks)
+        }).unwrap_or_default();
+        MarksView { progress: view, gem_sync }
     }
 
     pub fn progress_view(&self) -> ProgressView {
@@ -160,7 +192,9 @@ pub fn list_builds(state: State<'_, AppState>) -> Vec<BuildEntry> {
 
 #[tauri::command]
 pub fn select_build(app: AppHandle, state: State<'_, AppState>, file: String) -> Result<(), String> {
+    let changed = state.settings.lock().unwrap().selected_build.as_ref() != Some(&file);
     state.update_settings(|s| s.selected_build = Some(file))?;
+    if changed { crate::gear::clear_comparison(&app); }
     emit_progress(&app);
     Ok(())
 }
@@ -170,14 +204,13 @@ pub fn get_plan(state: State<'_, AppState>) -> Option<ResolvedPlan> {
     state.selected_plan().map(|(_, p)| ResolvedPlan::clone(&p))
 }
 
-/// Writes the selected build into the game's Build Planner folder and returns the file's path.
+/// Returns the actual Build Planner path and whether we used a separate copy.
 #[tauri::command]
-pub fn send_to_game(state: State<'_, AppState>) -> Result<String, String> {
+pub fn send_to_game(state: State<'_, AppState>) -> Result<GuideExport, String> {
     let (_, plan) = state.selected_plan().ok_or("오류 없는 빌드를 먼저 골라 주세요.")?;
     let dir = build_planner_dir()
         .ok_or("게임 폴더(문서\\My Games\\Path of Exile 2)를 찾지 못했어요. 게임을 한 번 켠 뒤 다시 해 보세요.")?;
-    let path = write_build(&dir, &to_build_file(&plan)).map_err(|e| e.to_string())?;
-    Ok(path.display().to_string())
+    export_guide(&dir, to_build_file(&plan)).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -208,11 +241,15 @@ pub fn set_level(app: AppHandle, state: State<'_, AppState>, level: u8) -> Resul
     Ok(())
 }
 
-fn mark(state: &AppState, edit: impl FnOnce(&mut Marks)) -> Result<(), String> {
+pub(crate) fn edit_marks(state: &AppState, expected: Option<&str>, edit: impl FnOnce(&mut Marks)) -> Result<(), String> {
     let file = state.settings.lock().unwrap().selected_build.clone().ok_or("빌드를 먼저 골라 주세요.")?;
+    if expected.is_some_and(|origin| origin != file) { return Err("빌드가 바뀌었어요.".into()); }
     let mut stored = state.stored.lock().unwrap();
-    edit(stored.marks.entry(file).or_default());
-    store::save_state(&state.data_dir, &stored).map_err(|e| format!("완료 표시를 저장하지 못했어요: {e}"))
+    let mut next = stored.clone();
+    edit(next.marks.entry(file).or_default());
+    store::save_state(&state.data_dir, &next).map_err(|e| format!("완료 표시를 저장하지 못했어요: {e}"))?;
+    *stored = next;
+    Ok(())
 }
 
 fn set_done(set: &mut std::collections::HashSet<String>, id: String, done: bool) {
@@ -225,22 +262,51 @@ fn set_done(set: &mut std::collections::HashSet<String>, id: String, done: bool)
 
 /// What the player marked as done for the selected build.
 #[tauri::command]
-pub fn get_marks(state: State<'_, AppState>) -> Marks {
-    state.selected_marks()
+pub fn get_marks(state: State<'_, AppState>) -> MarksView {
+    state.marks_view()
 }
 
 #[tauri::command]
 pub fn mark_target(state: State<'_, AppState>, node_id: String, done: bool) -> Result<(), String> {
-    mark(&state, |m| set_done(&mut m.targets_done, node_id, done))
+    edit_marks(&state, None, |m| set_done(&mut m.targets_done, node_id, done))
 }
 
 #[tauri::command]
 pub fn mark_gem(state: State<'_, AppState>, game_id: String, done: bool) -> Result<(), String> {
-    mark(&state, |m| set_done(&mut m.gems_done, game_id, done))
+    uncheck_synced(&state, &game_id, None, done)?;
+    edit_marks(&state, None, |m| set_done(&mut m.gems_done, game_id, done))
+}
+
+#[tauri::command]
+pub fn mark_support(state: State<'_, AppState>, game_id: String, support_id: String, done: bool) -> Result<(), String> {
+    uncheck_synced(&state, &game_id, Some(&support_id), done)?;
+    edit_marks(&state, None, |m| m.set_support(&game_id, &support_id, done))
+}
+
+fn uncheck_synced(state: &AppState, skill: &str, link: Option<&str>, done: bool) -> Result<(), String> {
+    if !done {
+        if let Some(key) = crate::gear::owner(state) {
+            state.gem_cache.lock().unwrap().uncheck(&state.data_dir, &key, skill, link)?;
+        }
+    }
+    Ok(())
 }
 
 /// Where "Solved Exile에서 열기" goes; its Import → Paste code or link takes the copied code.
 const SOLVED_EXILE_URL: &str = "https://app.solvedexile.com/poe2";
+
+/// An explicit, single clipboard read. Leave the saved gear and tree alone.
+#[tauri::command]
+pub fn sync_character_gems(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let key = crate::gear::owner(&state).ok_or("빌드와 게임 로그의 추적 캐릭터를 먼저 확인해 주세요.")?;
+    let code = app.clipboard().read_text().map_err(|_| "내 캐릭터의 PoB 코드를 복사해 주세요.")?;
+    let read = coach_core::gear::read_gear(&code).map_err(|_| "장비와 젬이 포함된 내 캐릭터의 PoB 코드를 복사해 주세요.")?;
+    crate::gem_sync::sync(&state, Some(&key), read.gems);
+    emit_progress(&app);
+    if crate::gear::owner(&state).as_ref() != Some(&key) { return Err("추적 캐릭터나 빌드가 바뀌었어요.".into()); }
+    if let Some(reason) = state.marks_view().gem_sync.warning { return Err(reason.into()); }
+    Ok(())
+}
 
 /// The plan's PoB2 code as one line, the way Solved Exile and PoB take it.
 fn code_to_export(plan: &ResolvedPlan) -> Result<String, String> {
@@ -265,15 +331,37 @@ pub fn open_in_solved_exile(app: AppHandle, state: State<'_, AppState>) -> Resul
 /// Keeps the tree of a pasted PoB code of the player's character with the selected build (spec 6.7.1).
 /// The code itself is not kept and never goes to the AI.
 #[tauri::command]
-pub fn import_character_tree(state: State<'_, AppState>, code: String) -> Result<(), String> {
-    let (_, plan) = state.selected_plan().ok_or("빌드를 먼저 골라 주세요.")?;
+pub fn import_character_tree(app: AppHandle, state: State<'_, AppState>, code: String) -> Result<(), String> {
+    let owner = crate::gear::owner(&state);
+    let (file, plan) = state.selected_plan().ok_or("빌드를 먼저 골라 주세요.")?;
     let tree = character_tree(&code, &plan, GameData::bundled())?;
-    mark(&state, |m| m.character = Some(tree))
+    replace_tree(&state, file, Some(tree))?;
+    // A plan-only export without equipped items cannot confirm learned gems.
+    if let Ok(read) = coach_core::gear::read_gear(&code) {
+        crate::gem_sync::sync(&state, owner.as_deref(), read.gems);
+        emit_progress(&app);
+    }
+    Ok(())
 }
 
 #[tauri::command]
 pub fn clear_character_tree(state: State<'_, AppState>) -> Result<(), String> {
-    mark(&state, |m| m.character = None)
+    let file = state.settings.lock().unwrap().selected_build.clone().ok_or("빌드를 먼저 골라 주세요.")?;
+    replace_tree(&state, file, None)
+}
+
+fn replace_tree(state: &AppState, file: String, tree: Option<coach_core::roadmap::CharacterTree>) -> Result<(), String> {
+    let base = {
+        let t = state.tracking.lock().unwrap();
+        t.passives.baseline(t.progress.character.as_deref())
+    };
+    let mut stored = state.stored.lock().unwrap();
+    let mut next = stored.clone();
+    next.passive_bases.insert(file.clone(), base);
+    next.marks.entry(file).or_default().character = tree;
+    store::save_state(&state.data_dir, &next).map_err(|e| format!("트리를 저장하지 못했어요: {e}"))?;
+    *stored = next;
+    Ok(())
 }
 
 /// How far the selected build has come, by the checks, the pasted tree and the level the log shows.
@@ -291,10 +379,20 @@ pub fn get_settings(state: State<'_, AppState>) -> Settings {
 
 #[tauri::command]
 pub fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Settings) -> Result<(), String> {
+    let old = state.settings.lock().unwrap().clone();
+    let close_guide = settings.hotkey_guide != old.hotkey_guide || settings.guide_pinned != old.guide_pinned
+        || settings.hotkey_gem_next != old.hotkey_gem_next || settings.hotkey_gem_done != old.hotkey_gem_done
+        || settings.gem_alerts != old.gem_alerts || settings.card_mode != old.card_mode;
+    let close_item = settings.card_mode != old.card_mode || settings.hotkey_eval != old.hotkey_eval
+        || settings.hotkey_eval_detailed != old.hotkey_eval_detailed || settings.hotkey_reference != old.hotkey_reference;
+    let reset = settings.selected_build != old.selected_build || settings.log_path != old.log_path;
     let bindings = crate::hotkeys::Bindings::parse(&settings)?;
     let corner = settings.corner;
     crate::hotkeys::save(&app, bindings, || state.update_settings(|s| *s = keep_chat_ai(settings, s)))?;
     crate::set_corner(&app, corner);
+    if close_guide { crate::guide::close(&app); }
+    if reset { crate::gear::clear_comparison(&app); }
+    else if close_item { crate::hotkeys::close_card(&app); }
     Ok(())
 }
 
@@ -415,7 +513,7 @@ mod tests {
     fn the_same_key_written_two_ways_is_the_same_key() {
         let clashes = |a: &str, b: &str| {
             crate::hotkeys::Bindings::parse(&Settings {
-                hotkey_toggle: a.into(), hotkey_eval: b.into(), ..Settings::default()
+                hotkey_toggle: a.into(), hotkey_eval: b.into(), hotkey_reference: String::new(), ..Settings::default()
             }).is_err()
         };
         assert!(clashes("Ctrl+F2", "control+f2"));

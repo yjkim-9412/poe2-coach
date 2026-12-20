@@ -74,6 +74,13 @@ pub struct Settings {
     /// Evaluates one item in the detailed mode, whatever `item_eval_mode` says.
     pub hotkey_eval_detailed: String,
     pub hotkey_toggle: String,
+    pub hotkey_reference: String,
+    pub hotkey_guide: String,
+    pub guide_pinned: bool,
+    pub guide_on_level: bool,
+    pub gem_alerts: bool,
+    pub hotkey_gem_next: String,
+    pub hotkey_gem_done: String,
     pub item_eval_mode: ItemEvalMode,
     /// The level the `Level` mode turns detailed at.
     pub eval_level: u8,
@@ -94,6 +101,13 @@ impl Default for Settings {
             hotkey_eval: "F2".into(),
             hotkey_eval_detailed: "Shift+F2".into(),
             hotkey_toggle: "F3".into(),
+            hotkey_reference: "Ctrl+F2".into(),
+            hotkey_guide: String::new(),
+            guide_pinned: false,
+            guide_on_level: true,
+            gem_alerts: true,
+            hotkey_gem_next: "Shift+F3".into(),
+            hotkey_gem_done: "Ctrl+Shift+F3".into(),
             item_eval_mode: ItemEvalMode::default(),
             eval_level: DEFAULT_EVAL_LEVEL,
             card_mode: CardMode::default(),
@@ -109,6 +123,8 @@ impl Default for Settings {
 pub struct State {
     /// What the player marked as done, per build file name.
     pub marks: HashMap<String, Marks>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub passive_bases: HashMap<String, crate::passives::Baseline>,
 }
 
 const SETTINGS_FILE: &str = "settings.json";
@@ -120,7 +136,7 @@ fn load_json<T: DeserializeOwned + Default>(path: &Path) -> T {
 }
 
 /// Writes a temporary file and renames it, so a crash never leaves half a file.
-fn save_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
+pub(crate) fn save_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -131,6 +147,22 @@ fn save_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
 
 pub fn load_settings(dir: &Path) -> Settings {
     let mut s: Settings = load_json(&dir.join(SETTINGS_FILE));
+    // An older configuration may already use the new default for another action.
+    if let Ok(reference) = s.hotkey_reference.trim().parse::<tauri_plugin_global_shortcut::Shortcut>() {
+        if [&s.hotkey_toggle, &s.hotkey_eval, &s.hotkey_eval_detailed, &s.hotkey_guide]
+            .iter().any(|k| k.trim().parse().ok() == Some(reference))
+        {
+            s.hotkey_reference.clear();
+        }
+    }
+    let mut taken: Vec<tauri_plugin_global_shortcut::Shortcut> =
+        [&s.hotkey_toggle, &s.hotkey_eval, &s.hotkey_eval_detailed, &s.hotkey_guide, &s.hotkey_reference]
+            .iter().filter_map(|k| k.trim().parse().ok()).collect();
+    for field in [&mut s.hotkey_gem_next, &mut s.hotkey_gem_done] {
+        if let Ok(key) = field.trim().parse() {
+            if taken.contains(&key) { field.clear(); } else { taken.push(key); }
+        }
+    }
     // Older versions could persist a level outside the playable range.
     if !(1..=100).contains(&s.eval_level) {
         s.eval_level = DEFAULT_EVAL_LEVEL;
@@ -201,7 +233,12 @@ pub fn append_item_eval(dir: &Path, eval: &serde_json::Value) -> io::Result<()> 
 /// The last `limit` item evaluations, newest first. Lines that do not parse are skipped.
 pub fn list_item_evals(dir: &Path, limit: usize) -> Vec<serde_json::Value> {
     let text = std::fs::read_to_string(items_file(dir)).unwrap_or_default();
-    text.lines().rev().filter_map(|l| serde_json::from_str(l).ok()).take(limit).collect()
+    // A quick card can be promoted to AI. Keep the file append-only and expose
+    // only the latest revision of that press. Legacy records have no evalId.
+    let mut seen = std::collections::HashSet::new();
+    text.lines().rev().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|r| r["evalId"].as_str().is_none_or(|id| seen.insert(id.to_owned())))
+        .take(limit).collect()
 }
 
 /// The newest item evaluation saved under `key`, the hash of the question Claude was asked.
@@ -228,10 +265,53 @@ mod tests {
         assert_eq!(s.hotkey_eval, "F2");
         assert_eq!(s.hotkey_toggle, "F3");
         assert_eq!(s.hotkey_eval_detailed, "Shift+F2");
+        assert_eq!(s.hotkey_reference, "Ctrl+F2");
+        assert!(s.gem_alerts);
+        assert_eq!(s.hotkey_gem_next, "Shift+F3");
+        assert_eq!(s.hotkey_gem_done, "Ctrl+Shift+F3");
+        assert!(s.hotkey_guide.is_empty() && !s.guide_pinned && s.guide_on_level);
         assert_eq!(s.item_eval_mode, ItemEvalMode::Auto);
         assert_eq!(s.eval_level, 65);
         assert_eq!(s.log_path, PathBuf::from(DEFAULT_LOG_PATH));
         assert_eq!(s.card_mode, CardMode::Overlay);
+    }
+
+    #[test]
+    fn existing_shortcuts_take_priority_over_the_new_reference_default() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("settings.json"), r#"{"hotkey_eval":"control+f2","hotkey_guide":"Ctrl+F3"}"#).unwrap();
+        let mut s = load_settings(dir.path());
+        assert_eq!(s.hotkey_eval, "control+f2");
+        assert!(s.hotkey_reference.is_empty());
+        assert!(crate::hotkeys::Bindings::parse(&s).is_ok());
+        for key in ["Ctrl+F2", "F3", "Shift+F2", "ctrl+f3", "BadKey"] {
+            s.hotkey_reference = key.into();
+            assert!(crate::hotkeys::Bindings::parse(&s).is_err());
+        }
+    }
+
+    #[test]
+    fn every_level_is_default_for_older_profiles_but_an_explicit_opt_out_survives() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        std::fs::write(&file, r#"{"hotkey_guide":"Ctrl+F3"}"#).unwrap();
+        assert!(load_settings(dir.path()).guide_on_level);
+        std::fs::write(&file, r#"{"guide_on_level":false,"gem_alerts":true}"#).unwrap();
+        let s = load_settings(dir.path());
+        assert!(!s.guide_on_level && s.gem_alerts);
+    }
+
+    #[test]
+    fn existing_keys_can_take_both_default_gem_shortcuts() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("settings.json"),
+            r#"{"hotkey_eval":"shift+F3","hotkey_guide":"control+shift+f3","gem_alerts":false}"#).unwrap();
+        let s = load_settings(dir.path());
+        assert!(s.hotkey_gem_next.is_empty() && s.hotkey_gem_done.is_empty());
+        assert!(!s.gem_alerts);
+        assert_eq!(s.hotkey_eval, "shift+F3");
+        assert_eq!(s.hotkey_guide, "control+shift+f3");
+        assert!(crate::hotkeys::Bindings::parse(&s).is_ok());
     }
 
     #[test]

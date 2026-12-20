@@ -49,9 +49,29 @@ function gems(lua) {
     const variantId = body.match(/\n\t\tvariantId = "((?:[^"\\]|\\.)*)"/)?.[1] ?? "";
     // Skills granted by unique items share names with real gems (Spark, Lightning Bolt) but cannot be socketed.
     if (!name || !gameId || variantId.startsWith("Unique")) continue;
-    out.push({ game_id: gameId, pob_key: m[1], name, support: /\n\t\t\tsupport = true,/.test(body) });
+    // Tier is the minimum uncut gem level, independent of the character's
+    // build schedule, the name's Roman numeral and naturalMaxLevel.
+    const tier = Number(body.match(/\n\t\tTier = (\d+),/)?.[1]);
+    const gem = { game_id: gameId, pob_key: m[1], name, support: /\n\t\t\tsupport = true,/.test(body) };
+    if (tier > 0) gem.uncut_level = tier;
+    out.push(gem);
   }
   return out;
+}
+
+// In the pinned PoB2 table the persistent spirit gem tiers are 4, 8 and 14.
+// Exclude supports, granted skills (tier 0) and persistent minion skill gems.
+function spiritGemIds(lua, gems) {
+  const keys = new Set(gems.filter(g => !g.support).map(g => g.game_id));
+  const ids = new Set();
+  for (const [, body] of lua.matchAll(/\n\t\["[^"]+"\] = \{([\s\S]*?)\n\t\},/g)) {
+    const id = body.match(/\n\t\tgameId = "([^"]+)"/)?.[1];
+    if (keys.has(id) && /\n\t\t\tpersistent = true,/.test(body) && /\n\t\tTier = (4|8|14),/.test(body)) {
+      ids.add(id);
+    }
+  }
+  if (!ids.size) throw new Error("Missing spirit gem metadata");
+  return [...ids].sort().join("\n") + "\n";
 }
 
 function assertUnique(list, key, what) {
@@ -71,9 +91,13 @@ if (p.length < 1000 || g.length < 300 || a.length < 10) throw new Error(`suspici
 assertUnique(p, "id", "passive");
 assertUnique(p, "hash", "passive");
 assertUnique(g, "game_id", "gem");
+if (!g.some(gem => gem.support && gem.uncut_level) || !g.some(gem => !gem.support && gem.uncut_level)) {
+  throw new Error("Missing gem cutting tiers");
+}
 fs.mkdirSync(OUT, { recursive: true });
 fs.writeFileSync(path.join(OUT, "passives.json"), JSON.stringify(p));
 fs.writeFileSync(path.join(OUT, "gems.json"), JSON.stringify(g));
+fs.writeFileSync(path.join(OUT, "spirit-gems.txt"), spiritGemIds(lua, g));
 fs.writeFileSync(path.join(OUT, "ascendancies.json"), JSON.stringify(a, null, 1));
 const lines = ["# 게임 데이터 출처", "", "`node tools/gen-data.mjs`로 만든다. 직접 고치지 않는다.", ""];
 for (const [s, c] of [[treeSrc, treeCommit], [gemSrc, gemCommit]]) {

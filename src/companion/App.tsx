@@ -51,7 +51,7 @@ export function App() {
           {tab === "진행 기록" && <ProgressTab />}
           {tab === "아이템 평가" && <ItemsTab />}
           <div hidden={tab !== "코치에게 묻기"}>
-            <ChatTab />
+            <ChatTab active={tab === "코치에게 묻기"} />
           </div>
           {tab === "설정" && <SettingsTab progress={progress} />}
         </main>

@@ -8,6 +8,10 @@ use crate::ai;
 use crate::commands::AppState;
 use crate::gamewin;
 use crate::store::{self, CardMode};
+use coach_core::comparison::{compare, compare_to, reference_slot, slot_for, Comparison};
+use coach_core::item::ParsedItem;
+use coach_core::odds::WantedRank;
+use coach_core::progress::ItemCard;
 use coach_core::gear::{read_gear, GearError, GearItem, GearSettings, GearSlot, GearStore, SyncOutcome, SyncResult, SyncSource, AfterSync};
 use coach_core::gear_sync::{LastSync, Nudge, Nudger};
 use coach_core::gear_view::{gear_view, place, review_request, GearAsk, GearView, Verdict};
@@ -35,12 +39,160 @@ pub const GEAR_CHANGED: &str = "gear-changed";
 pub struct Gear {
     store: Mutex<GearStore>,
     nudger: Mutex<Nudger>,
+    // Gear snapshots have no character ID. Compare only the slots bound to this exact snapshot.
+    confirmed: Mutex<Confirmed>,
+}
+
+// A plan's Arc changes on every restart. Bind only to the tracked log, character
+// and selected build file. Persist neither names nor paths in the comparison cache.
+type Owner = String;
+
+fn digest(data: impl AsRef<[u8]>) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(64);
+    for byte in Sha256::digest(data) {
+        write!(out, "{byte:02x}").unwrap();
+    }
+    out
+}
+
+pub(crate) fn owner_key(path: &Path, character: &str, build: &str) -> Owner {
+    digest(format!("{}\0{character}\0{build}", path.display()))
+}
+
+pub(crate) fn owner(state: &AppState) -> Option<Owner> {
+    let (build, _) = state.selected_plan()?;
+    let t = state.tracking.lock().unwrap();
+    Some(owner_key(t.log_path.as_ref()?, t.progress.character.as_deref()?, &build))
+}
+
+const COMPARISON_FILE: &str = "history/gear-comparison.json";
+
+#[derive(Default, Serialize, serde::Deserialize)]
+struct Confirmed {
+    owner: Option<Owner>,
+    slots: BTreeMap<GearSlot, i64>,
+    watched: Option<String>,
+    snapshot: String,
+}
+
+impl Confirmed {
+    fn fingerprint(store: &GearStore) -> String {
+        let bytes = serde_json::to_vec(&(&store.current, &store.last)).expect("serializable gear");
+        digest(bytes)
+    }
+
+    fn load(dir: &Path, store: &GearStore) -> Self {
+        std::fs::read(dir.join(COMPARISON_FILE)).ok()
+            .and_then(|data| serde_json::from_slice::<Self>(&data).ok())
+            .filter(|saved| saved.snapshot == Self::fingerprint(store))
+            .unwrap_or_default()
+    }
+
+    fn save(&mut self, dir: &Path, store: &GearStore) {
+        self.snapshot = Self::fingerprint(store);
+        if let Err(e) = store::save_json(&dir.join(COMPARISON_FILE), self) {
+            eprintln!("장비 비교 기준을 저장하지 못했어요. {e}");
+        }
+    }
+
+    fn single(&mut self, current: Option<Owner>, slot: GearSlot, at: i64) {
+        if current.is_none() || self.owner != current {
+            *self = Self::default();
+        }
+        if current.is_some() {
+            self.owner = current;
+            self.slots.insert(slot, at);
+        }
+    }
+
+    fn synced(&mut self, current: Option<Owner>, store: &GearStore, auto: bool) {
+        let watched = store.settings.watch_path.as_ref().map(digest);
+        let same_file = watched.is_some() && watched == self.watched && self.owner == current;
+        *self = Self::default();
+        // An unattended update to a previous character's file cannot confirm a new owner.
+        if auto && !same_file { return; }
+        if let (Some(current), Some(snapshot)) = (current, store.current.as_ref()) {
+            self.owner = Some(current);
+            self.slots = snapshot.items.keys().map(|s| (*s, snapshot.synced_at)).collect();
+            if snapshot.source == SyncSource::File { self.watched = watched; }
+        }
+    }
 }
 
 impl Gear {
     pub fn load(data_dir: &Path) -> Gear {
-        Gear { store: Mutex::new(GearStore::load(data_dir)), nudger: Mutex::new(Nudger::default()) }
+        let store = GearStore::load(data_dir);
+        let confirmed = Confirmed::load(data_dir, &store);
+        Gear { store: Mutex::new(store), nudger: Mutex::default(), confirmed: Mutex::new(confirmed) }
     }
+
+    fn baseline(&self, current: Option<Owner>, slot: GearSlot) -> Result<(GearItem, i64), &'static str> {
+        let current = current.ok_or("추적 캐릭터와 빌드 확인 필요")?;
+        let store = self.store.lock().unwrap();
+        let item = store.current.as_ref().and_then(|s| s.items.get(&slot)).ok_or("내 장비에 같은 부위를 저장해 주세요")?;
+        let confirmed = self.confirmed.lock().unwrap();
+        let at = confirmed.slots.get(&slot).filter(|_| confirmed.owner.as_ref() == Some(&current))
+            .ok_or("이 캐릭터로 내 장비를 동기화해 주세요")?;
+        Ok((item.clone(), *at))
+    }
+}
+
+/// Alternate comparison is owned exclusively by the current evaluation card.
+pub fn copied_comparison(card: &ItemCard, wanted: &[WantedRank], parsed: &ParsedItem) -> Result<Comparison, &'static str> {
+    if reference_slot(&card.item)? != reference_slot(parsed)? {
+        return Err("후보와 같은 부위의 장비를 복사해 주세요");
+    }
+    if parsed.has_headers && !parsed.advanced { return Err("비교할 장비의 옵션을 다시 복사해 주세요"); }
+    let saved = GearItem::from_evaluated(&serde_json::json!(parsed)).ok_or("비교할 장비를 읽지 못했어요")?;
+    compare_to(&card.item, &card.mods, &saved, now(), wanted, true)
+}
+
+pub fn comparison(app: &AppHandle, card: &ItemCard, wanted: &[WantedRank]) -> Comparison {
+    let gear = app.state::<Gear>();
+    let current = owner(&app.state::<AppState>());
+    let result = if reference_slot(&card.item) == Ok("반지") {
+        let rings = [GearSlot::RingLeft, GearSlot::RingRight].into_iter()
+            .filter_map(|slot| gear.baseline(current.clone(), slot).ok().map(|(item, at)| (slot, item, at)))
+            .collect::<Vec<_>>();
+        ring_for(&card.item, &rings).and_then(|(slot, saved, at)| {
+            let mut result = compare(&card.item, &card.mods, saved, *at, wanted)?;
+            if let Comparison::Ready { slot: label, .. } = &mut result { *label = slot.label_ko(); }
+            Ok(result)
+        })
+    } else {
+        slot_for(&card.item).and_then(|slot| {
+            let (saved, at) = gear.baseline(current, slot)?;
+            compare(&card.item, &card.mods, &saved, at, wanted)
+        })
+    };
+    result.unwrap_or_else(|reason| Comparison::Deferred { reason })
+}
+
+// Never guess a side when both rings fit. Prefer a unique base, then exact implicit rolls.
+fn ring_for<'a>(candidate: &ParsedItem, rings: &'a [(GearSlot, GearItem, i64)]) -> Result<&'a (GearSlot, GearItem, i64), &'static str> {
+    match rings {
+        [] => Err("내 장비에 반지를 동기화해 주세요"),
+        [one] => Ok(one),
+        _ => {
+            let data = coach_core::mods::ModData::bundled();
+            let base = data.base_of(candidate).ok_or("반지 종류 확인 필요")?;
+            let same_base = |item: &GearItem| data.base_of(&item.to_parsed()).is_some_and(|b| b.ko == base.ko);
+            let mut bases = rings.iter().filter(|(_, item, _)| same_base(item));
+            if let (Some(one), None) = (bases.next(), bases.next()) { return Ok(one); }
+            let mut same = rings.iter().filter(|(_, item, _)| same_base(item) && item.implicits == candidate.implicits);
+            match (same.next(), same.next()) {
+                (Some(one), None) => Ok(one),
+                _ => Err("비교할 반지를 직접 복사해 주세요"),
+            }
+        }
+    }
+}
+
+pub fn clear_comparison(app: &AppHandle) {
+    // Closing invalidates in-flight work and drops the per-card copy. The next
+    // candidate always checks the current owner against the last saved sync.
+    crate::hotkeys::close_card(app);
 }
 
 /// One AI answer about an item.
@@ -78,6 +230,7 @@ pub enum Review {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GearPayload {
+    gem_sync: crate::gem_sync::Status,
     view: Option<GearView>,
     last: Option<SyncResult>,
     settings: GearSettings,
@@ -165,18 +318,13 @@ fn payload(app: &AppHandle) -> GearPayload {
     };
     let nudger = app.state::<Gear>().nudger.lock().unwrap().clone();
     GearPayload {
+        gem_sync: state.marks_view().gem_sync,
         view,
         last: store.last.clone(),
         next_nudge_level: if store.settings.nudge_level { nudger.next_level(last_sync(&store)) } else { None },
         nudge: nudger.pending().cloned(),
         settings: store.settings,
         reviews,
-    }
-}
-
-fn save(app: &AppHandle, store: &GearStore) {
-    if let Err(e) = store.save(&app.state::<AppState>().data_dir) {
-        eprintln!("장비 목록을 저장하지 못했어요: {e}");
     }
 }
 
@@ -217,26 +365,54 @@ fn synced_toast(view: &GearView, slots: &[GearSlot]) -> GearToast {
 }
 
 /// Takes what a sync read, saves it, and tells the screens. A failure keeps the gear and is said on the bar.
-fn sync(app: &AppHandle, source: SyncSource, text: Result<String, GearError>) -> GearPayload {
+fn sync(app: &AppHandle, source: SyncSource, text: Result<String, GearError>, auto: bool) -> GearPayload {
+    let current = owner(&app.state::<AppState>());
     let level = {
         let l = app.state::<AppState>().tracking.lock().unwrap().progress.level;
         (l > 0).then_some(l)
     };
     let gear = app.state::<Gear>();
-    let (outcome, after) = {
+    let mut gems = None;
+    let (outcome, after, owner) = {
         let mut store = gear.store.lock().unwrap();
-        let outcome = match text.and_then(|t| read_gear(&t)) {
-            Ok(read) => Some(store.apply(read, source, now(), level)),
+        let mut next = store.clone();
+        let mut outcome = match text.and_then(|t| read_gear(&t)) {
+            Ok(mut read) => {
+                gems = read.gems.take();
+                Some(next.apply(read, source, now(), level))
+            }
             Err(e) => {
-                store.fail(&e, source, now());
+                next.fail(&e, source, now());
                 None
             }
         };
-        save(app, &store);
-        (outcome, store.settings.after)
+        let saved = next.save(&app.state::<AppState>().data_dir);
+        let mut confirmed = gear.confirmed.lock().unwrap();
+        if let Err(e) = saved {
+            store.last = Some(SyncResult {
+                source, at: now(),
+                outcome: SyncOutcome::Failed {
+                    reason_ko: "내 장비를 저장하지 못했어요".into(), hint_ko: e.to_string(),
+                },
+            });
+            outcome = None;
+            confirmed.slots.clear();
+        } else {
+            *store = next;
+            if outcome.is_some() {
+                confirmed.synced(current, &store, auto);
+            } else {
+                confirmed.slots.clear();
+            }
+        }
+        confirmed.save(&app.state::<AppState>().data_dir, &store);
+        (outcome, store.settings.after, confirmed.owner.clone())
     };
+    crate::hotkeys::close_card(app);
     if outcome.is_some() {
         gear.nudger.lock().unwrap().synced();
+        crate::gem_sync::sync(&app.state::<AppState>(), owner.as_deref(), gems);
+        crate::commands::emit_progress(app);
     }
     let p = emit_changed(app);
     if let (Some(SyncOutcome::Changed { slots }), Some(view)) = (&outcome, &p.view) {
@@ -304,10 +480,10 @@ pub fn get_gear(app: AppHandle) -> GearPayload {
 pub fn gear_sync_now(app: AppHandle) -> GearPayload {
     let settings = app.state::<Gear>().store.lock().unwrap().settings.clone();
     match settings.method {
-        SyncSource::File => sync(&app, SyncSource::File, read_file(settings.watch_path.as_deref())),
+        SyncSource::File => sync(&app, SyncSource::File, read_file(settings.watch_path.as_deref()), false),
         SyncSource::Code | SyncSource::Item => {
             let text = app.clipboard().read_text().unwrap_or_default();
-            sync(&app, SyncSource::Code, Ok(text))
+            sync(&app, SyncSource::Code, Ok(text), false)
         }
     }
 }
@@ -349,20 +525,32 @@ pub fn gear_save_evaluated(app: AppHandle, at: String) -> Result<String, String>
         .find(|r| r["at"].as_str() == Some(at.as_str()))
         .ok_or("저장할 평가를 찾지 못했어요.")?;
     let item = GearItem::from_evaluated(&record["item"]).ok_or("이 아이템은 장비로 저장할 수 없어요.")?;
+    let current = owner(&state);
     let plan = state.selected_plan().map(|(_, p)| p);
     let slot = {
         let gear = app.state::<Gear>();
         let mut store = gear.store.lock().unwrap();
         let slot = place(&store, plan.as_deref(), &item).ok_or("어느 부위에 끼는 아이템인지 알 수 없어요.")?;
-        store.put_item(slot, item, now());
-        save(&app, &store);
+        let at = now();
+        let mut next = store.clone();
+        next.put_item(slot, item, at);
+        next.save(&state.data_dir).map_err(|e| format!("장비를 저장하지 못했어요. {e}"))?;
+        *store = next;
+        let mut confirmed = gear.confirmed.lock().unwrap();
+        // Updating one slot doesn't change the timestamps of other synced slots.
+        gear.nudger.lock().unwrap().synced();
+        confirmed.single(current, slot, at);
+        confirmed.save(&state.data_dir, &store);
         slot
     };
+    crate::hotkeys::close_card(&app);
     emit_changed(&app);
     Ok(slot.label_ko().to_string())
 }
 
 pub fn reset_reminders(app: &AppHandle) {
+    clear_comparison(app);
+    crate::guide::close(app);
     *app.state::<Gear>().nudger.lock().unwrap() = Nudger::default();
     emit_changed(app);
 }
@@ -385,6 +573,7 @@ pub fn on_log_event(app: &AppHandle, event: &LogEvent) {
     let game_running = gamewin::find_game_window().is_some();
     let nudge = gear.nudger.lock().unwrap().on_event(event, now(), game_running, &settings, last);
     if let Some(nudge) = nudge {
+        // Reminders do not change the last synced snapshot or a visible comparison.
         show_toast(app, &GearToast::Nudge { nudge });
         emit_changed(app);
     }
@@ -412,10 +601,113 @@ pub fn run_watch(app: AppHandle) {
             Some((p, t)) if *p == path && *t != time && time.is_some() => {
                 seen = Some((path.clone(), time));
                 let text = read_file(Some(&path.display().to_string()));
-                sync(&app, SyncSource::File, text);
+                sync(&app, SyncSource::File, text, true);
             }
             Some((p, _)) if *p == path => {}
             _ => seen = Some((path, time)),
         }
+    }
+}
+
+#[cfg(test)]
+mod comparison_tests {
+    use super::*;
+    use coach_core::{gear::GearRead, item::parse_item};
+
+    fn owner() -> Owner {
+        owner_key(Path::new("Client.txt"), "one", "build.json")
+    }
+
+    fn bow() -> GearItem {
+        let text = include_str!("../../crates/coach-core/tests/fixtures/items/ko-magic-bow-advanced.txt");
+        GearItem::from_evaluated(&serde_json::json!(parse_item(text).unwrap())).unwrap()
+    }
+
+    #[test]
+    fn a_saved_slot_survives_restart_only_for_its_owner_and_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let active = owner();
+        let slot = GearSlot::Weapon;
+        let mut store = GearStore::default();
+        store.put_item(slot, bow(), 100);
+        store.save(dir).unwrap();
+        let lookup = |key| Gear::load(dir).baseline(key, slot);
+        assert!(lookup(Some(active.clone())).is_err(), "unbound legacy gear");
+        let mut confirmed = Confirmed::default();
+        confirmed.single(Some(active.clone()), GearSlot::Body, 101);
+        confirmed.save(dir, &store);
+        assert!(lookup(Some(active.clone())).is_err(), "one saved slot cannot confirm the others");
+        confirmed.single(Some(active.clone()), slot, 102);
+        confirmed.save(dir, &store);
+        assert_eq!(lookup(Some(owner())).unwrap().1, 102);
+        assert!(lookup(None).is_err());
+        for (log, name, build) in [
+            ("other.txt", "one", "build.json"), ("Client.txt", "two", "build.json"), ("Client.txt", "one", "other.json"),
+        ] {
+            assert!(lookup(Some(owner_key(Path::new(log), name, build))).is_err());
+        }
+        store.current.as_mut().unwrap().items.get_mut(&slot).unwrap().quality = Some(17);
+        store.save(dir).unwrap();
+        assert!(lookup(Some(owner())).is_err(), "unrelated edit, even at the same second");
+        std::fs::write(dir.join(COMPARISON_FILE), b"broken").unwrap();
+        assert!(lookup(Some(owner())).is_err());
+    }
+
+    #[test]
+    fn a_reminder_leaves_the_last_sync_intact_but_a_failed_sync_does_not_confirm_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut read = GearRead::default();
+        read.items.insert(GearSlot::Weapon, bow());
+        let mut store = GearStore::default();
+        store.apply(read, SyncSource::Code, 100, Some(6));
+        store.save(dir).unwrap();
+        let mut confirmed = Confirmed::default();
+        confirmed.synced(Some(owner()), &store, false);
+        confirmed.save(dir, &store);
+        let gear = Gear::load(dir);
+        let settings = GearSettings { nudge_town: true, ..Default::default() };
+        let event = LogEvent::AreaEntered { level: 12, area_id: "G1_town".into() };
+        let nudge = gear.nudger.lock().unwrap().on_event(&event, 1000, true, &settings, last_sync(&store));
+        assert!(nudge.is_some());
+        assert_eq!(gear.baseline(Some(owner()), GearSlot::Weapon).unwrap().1, 100);
+        store.fail(&GearError::NoItems, SyncSource::Code, 110);
+        store.save(dir).unwrap();
+        assert!(Gear::load(dir).baseline(Some(owner()), GearSlot::Weapon).is_err());
+    }
+
+    #[test]
+    fn ring_side_requires_a_unique_match() {
+        let ring = |base| {
+            let text = format!("아이템 종류: 반지\n아이템 희귀도: 일반\n{base}\n--------\n아이템 레벨: 7\n");
+            GearItem::from_evaluated(&serde_json::json!(parse_item(&text).unwrap())).unwrap()
+        };
+        let mut rings = [(GearSlot::RingLeft, ring("루비 반지"), 7), (GearSlot::RingRight, ring("청금석 반지"), 7)];
+        let candidate = rings[1].1.to_parsed();
+        assert_eq!(ring_for(&candidate, &rings).unwrap().0, GearSlot::RingRight);
+        rings[0].1 = rings[1].1.clone();
+        assert!(ring_for(&candidate, &rings).is_err());
+        assert!(ring_for(&candidate, &[]).is_err());
+    }
+
+    #[test]
+    fn auto_sync_must_follow_an_explicit_sync_of_that_file_for_this_character() {
+        let active = owner();
+        let mut scope = Confirmed::default();
+        let mut store = GearStore::default();
+        store.settings.watch_path = Some("sample.xml".into());
+        let mut read = GearRead::default();
+        read.items.insert(GearSlot::Weapon, bow());
+        store.apply(read.clone(), SyncSource::File, 100, None);
+        scope.synced(Some(active.clone()), &store, true);
+        assert!(scope.slots.is_empty());
+        scope.synced(Some(active.clone()), &store, false);
+        assert_eq!(scope.slots[&GearSlot::Weapon], 100);
+        store.apply(read, SyncSource::File, 110, None);
+        scope.synced(Some(active.clone()), &store, true);
+        assert_eq!(scope.slots[&GearSlot::Weapon], 110);
+        scope.synced(Some("two".into()), &store, true);
+        assert!(scope.slots.is_empty());
     }
 }

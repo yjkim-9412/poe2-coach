@@ -538,7 +538,7 @@ async fn ask_chain<R: Runner, T>(
 }
 
 /// A web page the answer cites.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Source {
     pub title: String,
     pub url: String,

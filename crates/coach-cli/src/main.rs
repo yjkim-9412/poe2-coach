@@ -1,7 +1,7 @@
 //! poe2-coach-cli: checks build plan files for research agents and writes game guides (spec 6.2).
 
 use coach_core::agents::{agent_dir, write_agent_files};
-use coach_core::buildfile::{build_planner_dir, to_build_file, write_build};
+use coach_core::buildfile::{build_planner_dir, export_guide, to_build_file};
 use coach_core::gamedata::{GameData, FIND_LIMIT};
 use coach_core::mods::ModData;
 use coach_core::plan::{check, ResolvedPlan};
@@ -95,8 +95,11 @@ fn cmd_export(file: &Path, dir: Option<PathBuf>) -> Result<(), String> {
     let dir = dir.or_else(build_planner_dir).ok_or(
         "게임 폴더(문서\\My Games\\Path of Exile 2)를 찾지 못했어요. 게임을 한 번 켜거나 --dir로 폴더를 지정해 주세요.",
     )?;
-    let path = write_build(&dir, &to_build_file(&resolved)).map_err(|e| e.to_string())?;
-    println!("게임 가이드를 생성했어요: {}", path.display());
+    let guide = export_guide(&dir, to_build_file(&resolved)).map_err(|e| e.to_string())?;
+    if guide.copy {
+        println!("같은 이름의 기존 파일을 보존하고 사본을 사용해요.");
+    }
+    println!("게임 가이드를 생성했어요: {}", guide.path.display());
     Ok(())
 }
 

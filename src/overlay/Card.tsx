@@ -1,8 +1,10 @@
+import { useEffect, useState } from "react";
 import {
   answerOf, bestOrb, cardTitle, itemMeta, itemTone, modeLabel, modRows, nameOf, NO_SHORT_ORB, oddsLines, openSlotsText, orbCallLabel,
   orbCalls, rollText, sideLabel, tierText, verdictOrbText, withoutRanges,
 } from "../shared/format";
 import type { AppEval, Card as CardData, ItemCard } from "../shared/types";
+import { GearComparison, QuickComparison, ReferenceAction } from "./GearComparison";
 import { CompassIcon } from "../shared/CompassIcon";
 
 const KIND_LABEL: Record<CardData["kind"], string> = {
@@ -14,10 +16,7 @@ const KIND_LABEL: Record<CardData["kind"], string> = {
   error: "알림",
 };
 
-const CLOSE_NOTE = "평가 키를 다시 누르면 닫혀요";
 const REUSED_NOTE = "같은 아이템의 이전 평가 결과예요. AI를 다시 호출하지 않았어요.";
-const QUICK_NOTE = "AI 호출 없이 바로 평가했어요.";
-
 /** One orb: its name, the call on it ("wait" while the AI decides; none when there is no call), and its odds. */
 function OrbRow({ name, apply, lines }: { name: string; apply?: boolean | "wait"; lines: string[] }) {
   return (
@@ -109,7 +108,7 @@ function ModTable({ card }: { card: ItemCard }) {
   );
 }
 
-function ItemBody({ card }: { card: ItemCard }) {
+function Candidate({ card }: { card: ItemCard }) {
   const { item, app, ai } = card;
   const verdict = answerOf(card);
   const strong = app.strong;
@@ -120,20 +119,32 @@ function ItemBody({ card }: { card: ItemCard }) {
         <span>{itemMeta(item, card.stageTitle)}</span>
       </p>
       <p className="card-body">{verdict?.summary || app.lineKo}</p>
+      {card.comparison && <QuickComparison value={card.comparison} />}
       {strong?.kind === "keyItem" && strong.rollPct !== null && <p className="card-note">{rollText(strong.rollPct)}</p>}
       <p className="card-note">{openSlotsText(card.openSlots, item.rarity)}</p>
       {ai.state === "off" ? <KeyNumbers app={app} /> : <ModTable card={card} />}
       <Orbs card={card} />
-      {app.notesKo.map((n) => (
-        <p key={n} className="card-note">
-          {n}
-        </p>
-      ))}
-      {ai.state === "failed" && <p className="card-note">{ai.messageKo} 앱이 계산한 결과만 표시했어요.</p>}
       {ai.state === "answered" && ai.reused && <p className="card-note">{REUSED_NOTE}</p>}
-      <p className="card-note">
-        {ai.state === "off" && `${QUICK_NOTE} · `}
-        {CLOSE_NOTE}
+    </>
+  );
+}
+
+function ItemBody({ card }: { card: ItemCard }) {
+  const { ai, app, comparison } = card;
+  return (
+    <>
+      {comparison?.state === "ready" && ai.state !== "off"
+        ? <GearComparison card={card} value={comparison} />
+        : <Candidate card={card} />}
+      {app.notesKo.map((n) => <p key={n} className="card-note">{n}</p>)}
+      {ai.state === "failed" && <p className="card-note">{ai.messageKo} 앱이 계산한 결과만 표시했어요.</p>}
+      <ReferenceAction card={card} />
+      <p className="card-note card-actions">
+        {(ai.state === "off" || ai.state === "failed") && (
+          <span className="ai-action"><kbd>{card.detailedKey || "Shift+F2"}</kbd> {ai.state === "failed" ? "AI 재시도" : comparison?.state === "ready" ? "AI 교체 비교" : "AI 상세 평가"}</span>
+        )}
+        {ai.state === "waiting" && <span>AI 답변 대기 중</span>}
+        <span><kbd>{card.evalKey || "F2"}</kbd> 닫기</span>
       </p>
     </>
   );
@@ -142,9 +153,12 @@ function ItemBody({ card }: { card: ItemCard }) {
 function Body({ card }: { card: CardData }) {
   switch (card.kind) {
     case "levelUp": {
-      const gems = card.gems.map((g) =>
-        g.supports.length ? `${nameOf(g)} (보조: ${g.supports.map((s) => s.nameEn).join(", ")})` : nameOf(g),
-      );
+      const label = (name: string, n?: number | null) => n ? `${name} 젬 Lv.${n}+` : name;
+      const gems = card.gems.map((g) => {
+        const skill = label(nameOf(g), g.uncutLevel);
+        const links = g.supports.map((s) => label(s.nameEn, s.uncutLevel));
+        return links.length ? `${skill} (보조 ${links.join(", ")})` : skill;
+      });
       return (
         <>
           {card.nextTarget && (
@@ -188,25 +202,50 @@ function Body({ card }: { card: CardData }) {
   }
 }
 
-/** The title's colour: a strong pick, the verdict, or waiting for the AI. */
+/** Mounted only for a pending request. Elapsed time is independent of animation cycles
+ * and catches up after WebView2 throttles timers while the overlay is hidden. */
+function AnalysisIndicator({ strongLabel }: { strongLabel?: string }) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const start = performance.now();
+    const timer = window.setInterval(() => setSeconds(Math.floor((performance.now() - start) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  return (
+    <div className="card-title analysis-indicator" role="status">
+      <span className="analysis-mark" aria-hidden="true" />
+      AI 분석 중
+      {strongLabel && <span className="analysis-strong">{strongLabel}</span>}
+      <span className="analysis-track" aria-hidden="true" />
+      <span className="analysis-time" role="timer" aria-live="off">{seconds}초</span>
+    </div>
+  );
+}
+
+/** The title's colour for a local verdict or a finished AI response. */
 function titleClass(card: CardData): string {
   if (card.kind !== "itemResult") return "card-title";
-  const tone = itemTone(card.app, answerOf(card), card.ai.state === "waiting");
-  return tone === "strong" || tone === "waiting" ? `card-title ${tone}` : `card-title fit-${tone}`;
+  const tone = itemTone(card.app, answerOf(card));
+  return tone === "strong" ? "card-title strong" : `card-title fit-${tone}`;
 }
 
 export function Card({ card }: { card: CardData }) {
   const title = card.kind === "levelUp" ? `${cardTitle(card)} — 패시브 포인트 +1` : cardTitle(card);
-  const kind = card.kind === "itemResult" ? `${KIND_LABEL.itemResult} · ${modeLabel(card.ai.state !== "off")}` : KIND_LABEL[card.kind];
+  const comparing = card.kind === "itemResult" && card.comparison?.state === "ready" && card.ai.state !== "off";
+  const kind = comparing ? "장비 비교" : card.kind === "itemResult" ? `${KIND_LABEL.itemResult} · ${modeLabel(card.ai.state !== "off")}` : KIND_LABEL[card.kind];
+  const analyzing = card.kind === "itemResult" && card.ai.state === "waiting";
   return (
     <section className="card" aria-label={`코치 알림: ${kind}`}>
       <div className="card-head">
         <CompassIcon size={16} color="var(--accent)" />
         <span className="who">AI 코치</span>
         <span>· {kind}</span>
-        <span className="when">방금</span>
+        {!analyzing && <span className="when">{comparing ? card.stageTitle : "방금"}</span>}
       </div>
-      <p className={titleClass(card)}>{title}</p>
+      {analyzing
+        ? <AnalysisIndicator strongLabel={card.app.strong ? title : undefined} />
+        : !comparing && <p className={titleClass(card)}>{title}</p>}
       <Body card={card} />
     </section>
   );

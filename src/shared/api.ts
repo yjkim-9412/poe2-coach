@@ -1,21 +1,39 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
-  AccountView, BuildEntry, ChatAi, ChatReply, EvalModeNow, HistoryLine, ItemEval, ItemEvalMode, Marks, Provider, ProgressView,
+  AccountView, BuildEntry, ChatAi, ChatReply, ChatView, EvalModeNow, HistoryLine, ItemEval, ItemEvalMode, Marks, Provider, ProgressView,
   ResolvedPlan, Roadmap, Settings,
 } from "./types";
+
+export interface HotkeyStatus {
+  inFront: boolean;
+  gameElevated: boolean | null;
+  coachElevated: boolean | null;
+  registered: string[];
+  failures: string[];
+  lastPress: string | null;
+  lastEval: string | null;
+  hidden: boolean;
+}
+
+export interface GuideExport {
+  path: string;
+  copy: boolean;
+}
 
 /** The app's commands (src-tauri/src/commands.rs). Failures reject with a Korean message. */
 export const api = {
   listBuilds: () => invoke<BuildEntry[]>("list_builds"),
   selectBuild: (file: string) => invoke<void>("select_build", { file }),
   getPlan: () => invoke<ResolvedPlan | null>("get_plan"),
-  sendToGame: () => invoke<string>("send_to_game"),
+  sendToGame: () => invoke<GuideExport>("send_to_game"),
   getProgress: () => invoke<ProgressView>("get_progress"),
   setCharacter: (name: string | null) => invoke<void>("set_character", { name }),
   setLevel: (level: number) => invoke<void>("set_level", { level }),
   getMarks: () => invoke<Marks>("get_marks"),
+  syncCharacterGems: () => invoke<void>("sync_character_gems"),
   markTarget: (nodeId: string, done: boolean) => invoke<void>("mark_target", { nodeId, done }),
+  markSupport: (gameId: string, supportId: string, done: boolean) => invoke<void>("mark_support", { gameId, supportId, done }),
   markGem: (gameId: string, done: boolean) => invoke<void>("mark_gem", { gameId, done }),
   /** A PoB code of the player's character; refused with the reason when it does not fit the build. */
   importCharacterTree: (code: string) => invoke<void>("import_character_tree", { code }),
@@ -27,6 +45,8 @@ export const api = {
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
   listEvents: (day: string) => invoke<HistoryLine[]>("list_events", { day }),
   /** Newest first. */
+  hotkeyStatus: () => invoke<HotkeyStatus>("hotkey_status"),
+  quickClipboardEval: () => invoke<string>("quick_clipboard_eval"),
   listItemEvals: () => invoke<ItemEval[]>("list_item_evals"),
   /** With the settings tab's unsaved choice, or the saved one when left out. */
   evalModeNow: (mode?: ItemEvalMode, evalLevel?: number) => invoke<EvalModeNow>("eval_mode_now", { mode, evalLevel }),
@@ -44,7 +64,9 @@ export const api = {
    */
   chatSend: (question: string, retryWith: Provider | null = null) =>
     invoke<ChatReply>("chat_send", { question, retryWith }),
-  chatClear: () => invoke<void>("chat_clear"),
+  chatHistory: () => invoke<ChatView>("chat_history"),
+  chatSelect: (id: number | null) => invoke<ChatView>("chat_select", { id }),
+  chatDelete: (id: number) => invoke<ChatView>("chat_delete", { id }),
   /** Opens a cited page in the browser (POE2 sites only). */
   openLink: (url: string) => invoke<void>("open_link", { url }),
 };

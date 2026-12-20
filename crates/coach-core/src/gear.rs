@@ -80,7 +80,7 @@ impl GearSlot {
         }
     }
 
-    fn from_kind(kind: SlotKind) -> GearSlot {
+    pub(crate) fn from_kind(kind: SlotKind) -> GearSlot {
         GearSlot::ALL.into_iter().find(|s| s.kind() == kind).expect("every plan slot is a gear slot")
     }
 
@@ -622,6 +622,8 @@ impl GearError {
 /// What one code or file says the character wears.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct GearRead {
+    /// Read from the same active export. GearSnapshot deliberately stores no gem data.
+    pub gems: Option<crate::gem_sync::CharacterGems>,
     /// The level PoB was set to.
     pub level: Option<u8>,
     pub items: BTreeMap<GearSlot, GearItem>,
@@ -686,7 +688,8 @@ pub fn read_gear(code: &str) -> Result<GearRead, GearError> {
     if items.is_empty() {
         return Err(GearError::NoItems);
     }
-    Ok(GearRead { level, items, flasks, charms, pob: pob_resists(&doc) })
+    let gems = crate::gem_sync::read(&doc, crate::gamedata::GameData::bundled());
+    Ok(GearRead { level, items, flasks, charms, pob: pob_resists(&doc), gems })
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

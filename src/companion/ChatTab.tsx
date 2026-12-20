@@ -5,7 +5,8 @@ import { CompassIcon } from "../shared/CompassIcon";
 import { accountLine, accountState, reasonText, shortName, skipNote } from "../shared/format";
 import { StatusIcon } from "../shared/StatusIcon";
 import { useEvent } from "../shared/useEvent";
-import type { AccountView, ChatAi, Provider, Skip, Source } from "../shared/types";
+import type { AccountView, ChatAi, ChatExchange, ChatIndex, ChatView, Provider, Skip, Source } from "../shared/types";
+import { ChatSessions } from "./ChatSessions";
 
 type Turn =
   | { role: "user"; text: string }
@@ -15,6 +16,13 @@ type Turn =
   | { role: "note"; text: string };
 
 const EXAMPLES = ["2막 보스 패턴 알려 주세요", "카오스 오브 써도 될까요?", "현재 레벨에서 뭘 준비해야 할까요?"];
+
+function restoredTurns(exchanges: ChatExchange[]): Turn[] {
+  return exchanges.flatMap<Turn>(({ question, ...answer }) => [
+    { role: "user", text: question },
+    { role: "coach", ...answer, note: null },
+  ]);
+}
 
 function Sources({ sources }: { sources: Source[] }) {
   const [problem, setProblem] = useState<string | null>(null);
@@ -49,16 +57,25 @@ function ChosenLine({ ai, accounts }: { ai: ChatAi | null; accounts: AccountView
 }
 
 /** "코치에게 묻기" (spec 6.7). Stays mounted while other tabs show, so an answer keeps streaming. */
-export function ChatTab() {
+export function ChatTab({ active }: { active: boolean }) {
   const [turns, setTurns] = useState<Turn[]>([]);
+  const [index, setIndex] = useState<ChatIndex | null>(null);
+  const [changing, setChanging] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [reload, setReload] = useState(0);
   /** The answer as it streams; null when none is on its way. */
   const [live, setLive] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
+  // Unsent text belongs to the current chat and stays only in this window.
+  const drafts = useRef(new Map<number | null, string>());
   /** `null` until the settings load. */
   const [ai, setAi] = useState<ChatAi | null>(null);
   const [accounts, setAccounts] = useState<AccountView[]>([]);
   const log = useRef<HTMLDivElement>(null);
   const pending = live !== null;
+  const busy = pending || changing || index === null;
+  const locked = busy || confirming;
 
   useEvent<string>("chat-delta", (t) => setLive((l) => (l === null ? null : l + t)));
   useEvent("chat-restart", () => setLive((l) => (l === null ? null : "")));
@@ -67,6 +84,36 @@ export function ChatTab() {
     void api.getSettings().then((s) => setAi(s.chat_ai));
     void api.aiAccounts().then(setAccounts);
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    setProblem(null);
+    api.chatHistory().then((view) => {
+      if (cancelled) return;
+      setIndex(view.index);
+      setTurns(restoredTurns(view.exchanges));
+    }, (e) => { if (!cancelled) setProblem(errorText(e)); });
+    return () => { cancelled = true; };
+  }, [reload]);
+
+  const changeSession = async (request: () => Promise<ChatView>, deleting = false) => {
+    if (!index || busy) return;
+    setChanging(true);
+    setProblem(null);
+    try {
+      const view = await request();
+      if (draft && !deleting) drafts.current.set(index.active, draft);
+      setDraft(drafts.current.get(view.index.active) ?? "");
+      drafts.current.delete(view.index.active);
+      setIndex(view.index);
+      setTurns(restoredTurns(view.exchanges));
+    } catch (e) {
+      setProblem(errorText(e));
+    } finally {
+      setChanging(false);
+      setConfirming(false);
+    }
+  };
 
   const choose = (next: ChatAi) => {
     setAi(next);
@@ -78,13 +125,14 @@ export function ChatTab() {
   };
 
   useEffect(() => {
-    log.current?.scrollTo({ top: log.current.scrollHeight });
-  }, [turns, live]);
+    if (active) log.current?.scrollTo({ top: log.current.scrollHeight });
+  }, [active, turns, live]);
 
   /** `retryWith` asks that AI once, for a question already on screen. */
   const send = (question: string, retryWith: Provider | null = null) => {
     const q = question.trim();
-    if (!q || pending) return;
+    if (!q || locked) return;
+    setProblem(null);
     if (retryWith === null) {
       setTurns((t) => [...t, { role: "user", text: q }]);
       setDraft("");
@@ -92,6 +140,7 @@ export function ChatTab() {
     setLive("");
     api.chatSend(q, retryWith).then(
       (r) => {
+        if (r.kind === "answer") setIndex(r.index);
         const turn: Turn =
           r.kind === "answer"
             ? { role: "coach", text: r.text, sources: r.sources, model: r.model, provider: r.provider, note: skipNote(r.skips, r.provider) }
@@ -118,11 +167,6 @@ export function ChatTab() {
     }
   };
 
-  const clear = () => {
-    void api.chatClear();
-    setTurns([]);
-  };
-
   return (
     <section className="section chat">
       <div className="chat-head">
@@ -130,7 +174,7 @@ export function ChatTab() {
         <div className="row">
           <div className="ai-picker" role="radiogroup" aria-label="답할 AI">
             <label className="ai-chip" title="쓸 수 있는 AI를 Claude → Codex → agy 순서로 물어요">
-              <input type="radio" name="chat-ai" checked={ai === "auto"} disabled={ai === null || pending}
+              <input type="radio" name="chat-ai" checked={ai === "auto"} disabled={ai === null || locked}
                 onChange={() => choose("auto")} />
               <CompassIcon size={15} color="var(--accent)" />
               자동
@@ -139,7 +183,7 @@ export function ChatTab() {
               const state = accountState(a);
               return (
                 <label key={a.provider} className="ai-chip" title={`${a.label}: ${accountLine(a)}`}>
-                  <input type="radio" name="chat-ai" checked={ai === a.provider} disabled={ai === null || pending}
+                  <input type="radio" name="chat-ai" checked={ai === a.provider} disabled={ai === null || locked}
                     onChange={() => choose(a.provider)} />
                   <AiLogo provider={a.provider} size={15} muted={state !== "ok" && state !== "checking"} />
                   {shortName(a.provider)}
@@ -148,21 +192,30 @@ export function ChatTab() {
               );
             })}
           </div>
-          <button type="button" onClick={clear} disabled={pending || turns.length === 0}>
-            새 대화
-          </button>
         </div>
       </div>
       <ChosenLine ai={ai} accounts={accounts} />
+      {index && (
+        <ChatSessions index={index} busy={busy} hasTurns={turns.length > 0} confirming={confirming}
+          onConfirm={setConfirming} onSelect={(id) => changeSession(() => api.chatSelect(id))}
+          onDelete={(id) => changeSession(() => api.chatDelete(id), true)} />
+      )}
+      {problem && (
+        <div role="alert" className="message error">
+          {problem}
+          {!index && <button type="button" onClick={() => setReload((n) => n + 1)}>다시 불러오기</button>}
+        </div>
+      )}
       <p className="muted small">
-        선택한 빌드와 현재 레벨·지역, 오늘의 진행 기록, 최근 아이템 평가를 참고해 답변해요. 최신 정보는 POE2 자료 사이트(poe2db, poe2wiki, 공식
-        사이트, maxroll, poe.ninja)에서만 찾아요. 대화는 앱을 끄면 지워져요.
+        {index && !index.warning && "답변이 완료되면 이 PC에 자동 저장해요. "}
+        현재 대화와 선택한 빌드, 레벨·지역, 오늘의 진행 기록, 최근 아이템 평가를 참고해요. AI에 POE2 자료 사이트에서만 검색하도록 요청해요.
       </p>
-      <div className="chat-log" ref={log} aria-live="polite">
-        {turns.length === 0 && !pending && (
+      <div key={index?.active ?? "new"} className="chat-log" ref={log} aria-live="polite">
+        {!index && !problem && <p className="muted">대화 기록을 불러오는 중…</p>}
+        {index && turns.length === 0 && !pending && (
           <div className="examples">
             {EXAMPLES.map((e) => (
-              <button key={e} type="button" onClick={() => send(e)}>
+              <button key={e} type="button" disabled={locked} onClick={() => send(e)}>
                 {e}
               </button>
             ))}
@@ -190,7 +243,7 @@ export function ChatTab() {
                     <p className="small">{t.skips.map((s) => `${shortName(s.provider)} ${reasonText(s.reason)}`).join(" · ")}</p>
                   )}
                   {t.retryWith && (
-                    <button type="button" className="retry" disabled={pending} onClick={() => send(t.question, t.retryWith)}>
+                    <button type="button" className="retry" disabled={locked} onClick={() => send(t.question, t.retryWith)}>
                       <AiLogo provider={t.retryWith} size={14} />
                       {shortName(t.retryWith)}로 다시 묻기
                     </button>
@@ -221,9 +274,9 @@ export function ChatTab() {
         <label htmlFor="question" className="visually-hidden">
           질문
         </label>
-        <textarea id="question" rows={2} value={draft} placeholder="무엇이든 물어보세요. Enter로 보내고 Shift+Enter로 줄을 바꿔요."
+        <textarea id="question" rows={2} disabled={changing || confirming || !index} value={draft} placeholder="무엇이든 물어보세요. Enter로 보내고 Shift+Enter로 줄을 바꿔요."
           onChange={(e) => setDraft(e.target.value)} onKeyDown={onKey} />
-        <button type="submit" className="primary" disabled={pending || !draft.trim()}>
+        <button type="submit" className="primary" disabled={locked || !draft.trim()}>
           보내기
         </button>
       </form>
