@@ -432,6 +432,21 @@ mod tests {
         assert_eq!(accounts.unavailable(Provider::Agy, 100), Some(crate::accounts::Reason::SignedOut));
     }
 
+    /// Checks each installed AI for real with its own commands. Sends no question, so it uses no
+    /// quota: `cargo test -p poe2-coach real_checks -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn real_checks_read_each_ai() {
+        for p in crate::ai::CHAIN {
+            let started = Instant::now();
+            let s = block_on(check(p));
+            eprintln!("{}: {:?} plan {:?} windows {:?} ({:?})", p.label(), s.sign_in, s.plan, s.windows, started.elapsed());
+            if s.sign_in == SignIn::Yes {
+                assert!(!s.windows.is_empty(), "{}: signed in but no usage read", p.label());
+            }
+        }
+    }
+
     #[test]
     fn old_or_missing_records_are_stale() {
         let accounts = Accounts::default();

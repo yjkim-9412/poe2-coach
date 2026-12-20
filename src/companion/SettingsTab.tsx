@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, errorText } from "../shared/api";
-import type { CardMode, Corner, ProgressView, Settings, ToolStatus } from "../shared/types";
+import type { CardMode, Corner, ProgressView, Settings } from "../shared/types";
+import { AccountsPanel } from "./AccountsPanel";
 
 const CORNERS: [Corner, string][] = [
   ["top_right", "오른쪽 위"],
@@ -18,17 +19,7 @@ export function SettingsTab({ progress }: { progress: ProgressView | null }) {
   const [level, setLevel] = useState("");
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const [tools, setTools] = useState<ToolStatus[] | "checking">("checking");
-  const checkTools = () => {
-    setTools("checking");
-    api.aiStatus().then(
-      (t) => setTools(t),
-      () => setTools([]),
-    );
-  };
-
   useEffect(() => void api.getSettings().then(setSettings), []);
-  useEffect(checkTools, []);
 
   if (!settings) return null;
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => setSettings({ ...settings, [key]: value });
@@ -98,27 +89,8 @@ export function SettingsTab({ progress }: { progress: ProgressView | null }) {
           ))}
         </select>
 
-        <span style={{ alignSelf: "start", paddingTop: 2 }}>AI 도구</span>
-        <div>
-          {tools === "checking" ? (
-            <p className="message" role="status" style={{ margin: 0 }}>확인하는 중…</p>
-          ) : (
-            <ol className="tools" role="status">
-              {tools.map((t) => (
-                <li key={t.name} className={t.found ? "ok" : "muted"}>
-                  {t.name} — {t.found ? "설치됨" : "없음"}
-                </li>
-              ))}
-            </ol>
-          )}
-          <p className="small muted" style={{ margin: "4px 0 8px" }}>
-            이 순서로 물어보고, 앞 도구가 없거나 답하지 못하면 다음 도구가 답해요. 각 도구에 로그인되어 있어야 해요.
-            앱은 키를 저장하지 않아요.
-          </p>
-          <button type="button" onClick={checkTools} disabled={tools === "checking"}>
-            다시 확인
-          </button>
-        </div>
+        <span style={{ alignSelf: "start", paddingTop: 6 }}>AI 계정</span>
+        <AccountsPanel />
 
         <label htmlFor="level">레벨 직접 바꾸기</label>
         <div className="row">

@@ -557,13 +557,65 @@ button.link {
   outline-offset: 2px;
 }
 
-.tools {
-  margin: 0;
-  padding-left: 20px;
+/* "AI 계정" (SettingsTab). */
+.accounts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
 }
 
-.tools .ok {
+.account-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  font-size: 14px;
+}
+
+.account-head .ok {
   color: var(--info-text);
+}
+
+.account-head button {
+  margin-left: auto;
+}
+
+.usage {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.usage .bar {
+  flex: none;
+  width: 120px;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--line-soft);
+  overflow: hidden;
+}
+
+.usage .bar span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+.chat-head .row {
+  gap: 8px;
+}
+
+.chat-note {
+  align-self: center;
+  margin: 0;
+}
+
+.bubble .retry {
+  margin-top: 8px;
 }
 
 .bubble .model {
