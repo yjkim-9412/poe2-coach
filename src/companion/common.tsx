@@ -1,20 +1,34 @@
 // Pieces several companion tabs share: the selected build's data, the line an action leaves under its button, and
 // pasting the player's own PoB code.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, errorText, type GuideExport } from "../shared/api";
+import { newestOnly } from "../shared/characters";
 import { BUILD_NEEDS_RESTART } from "../shared/format";
 import type { BuildEntry, EvalModeNow, ItemEval, ItemEvalMode, Marks, ResolvedPlan, Roadmap } from "../shared/types";
 import { useEvent } from "../shared/useEvent";
 
 const NO_MARKS: Marks = { targets_done: [], gems_done: [], character: null };
 
+/** One read of what the build tabs show, with the character it is: its writes carry that id. */
+interface BuildRead {
+  id: string;
+  builds: BuildEntry[];
+  selected: string | null;
+  plan: ResolvedPlan | null;
+  marks: Marks;
+  roadmap: Roadmap | null;
+}
+
 /**
- * The selected build as the build tabs read it: the build list, the plan, the marks and the app's roadmap figures.
- * All of it reloads when the builds change, the marks and the roadmap after a mark, and the roadmap when the level
- * changes, since the stage and the next target follow the level (the first load already has them).
+ * The selected build as the build tabs read it: the build list, the plan, the marks and the app's roadmap figures, with
+ * `id`, the character they are. All of it reloads when the builds change (a switch sends that too), the marks and the
+ * roadmap after a mark, and the roadmap when the level changes, since the stage and the next target follow the level
+ * (the first load already has them). Only the newest read is shown. A write carries `id`; one refused because another
+ * character is current by then reloads everything.
  */
 export function useSelectedBuild(level: number) {
+  const [id, setId] = useState<string | null>(null);
   const [builds, setBuilds] = useState<BuildEntry[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [plan, setPlan] = useState<ResolvedPlan | null>(null);
@@ -22,17 +36,32 @@ export function useSelectedBuild(level: number) {
   const [roadmap, setRoadmap] = useState<Roadmap | null>(null);
   const [loaded, setLoaded] = useState(false);
 
-  const refresh = useCallback(async () => {
-    const [b, s, p, m, r] = await Promise.all([
-      api.listBuilds(), api.getSelectedBuild(), api.getPlan(), api.getMarks(), api.getRoadmap(),
-    ]);
-    setBuilds(b);
-    setSelected(s);
-    setPlan(p);
-    setMarks(m);
-    setRoadmap(r);
-    setLoaded(true);
-  }, []);
+  const show = useMemo(
+    () =>
+      newestOnly<BuildRead>((r) => {
+        setId(r.id);
+        setBuilds(r.builds);
+        setSelected(r.selected);
+        setPlan(r.plan);
+        setMarks(r.marks);
+        setRoadmap(r.roadmap);
+        setLoaded(true);
+      }),
+    [],
+  );
+  const refresh = useCallback(
+    () =>
+      show(
+        // The id first: marks read after it are at least as new, and a write with an older id is refused, not misplaced.
+        api.currentCharacter().then(async (id) => {
+          const [builds, selected, plan, marks, roadmap] = await Promise.all([
+            api.listBuilds(), api.getSelectedBuild(), api.getPlan(), api.getMarks(), api.getRoadmap(),
+          ]);
+          return { id, builds, selected, plan, marks, roadmap };
+        }),
+      ),
+    [show],
+  );
   const refreshMarks = useCallback(async () => {
     const [m, r] = await Promise.all([api.getMarks(), api.getRoadmap()]);
     setMarks(m);
@@ -50,8 +79,12 @@ export function useSelectedBuild(level: number) {
     void api.getRoadmap().then(setRoadmap);
   }, [level]);
 
-  const marked = (action: Promise<void>) => void action.then(refreshMarks);
+  /** A write for the character shown; refused (a switch came in between) or not, what is shown is read again. */
+  const marked = (write: (id: string) => Promise<void>) => {
+    if (id !== null) void write(id).then(refreshMarks, refresh);
+  };
   return {
+    id,
     builds,
     selected,
     plan,
@@ -60,9 +93,9 @@ export function useSelectedBuild(level: number) {
     loaded,
     refresh,
     refreshMarks,
-    markTarget: (id: string, done: boolean) => marked(api.markTarget(id, done)),
-    markSupport: (id: string, support: string, done: boolean) => marked(api.markSupport(id, support, done)),
-    markGem: (id: string, done: boolean) => marked(api.markGem(id, done)),
+    markTarget: (nodeId: string, done: boolean) => marked((id) => api.markTarget(id, nodeId, done)),
+    markSupport: (gameId: string, support: string, done: boolean) => marked((id) => api.markSupport(id, gameId, support, done)),
+    markGem: (gameId: string, done: boolean) => marked((id) => api.markGem(id, gameId, done)),
   };
 }
 
@@ -115,12 +148,16 @@ export function sentText({ path, copy }: GuideExport): string {
   return `${result} ${path}${BUILD_NEEDS_RESTART ? " · 게임을 다시 시작하면 반영돼요" : ""}`;
 }
 
-/** Pasting a PoB code of the player's own character (spec 6.7.1); the code box empties once it worked. */
-export function useCharacterImport(onChanged: () => void) {
+/**
+ * Pasting a PoB code of the player's own character (spec 6.7.1) on character `id`'s page; the code box empties once it
+ * worked. Refused once another character is current.
+ */
+export function useCharacterImport(id: string | null, onChanged: () => void) {
   const [code, setCode] = useState("");
   const [result, setResult] = useState<Status | null>(null);
-  const run = async (action: Promise<void>, ok: string) => {
-    const status = await statusOf(action.then(() => ok));
+  const run = async (write: (id: string) => Promise<void>, ok: string) => {
+    if (id === null) return;
+    const status = await statusOf(write(id).then(() => ok));
     if (status.ok) setCode("");
     setResult(status);
     onChanged();
@@ -129,8 +166,8 @@ export function useCharacterImport(onChanged: () => void) {
     code,
     setCode,
     result,
-    importCode: () => run(api.importCharacterTree(code), "캐릭터 트리를 불러왔어요."),
-    clearTree: () => run(api.clearCharacterTree(), "비교 트리를 초기화했어요. 이후 로그부터 반영해요."),
+    importCode: () => run((id) => api.importCharacterTree(id, code), "캐릭터 트리를 불러왔어요."),
+    clearTree: () => run((id) => api.clearCharacterTree(id), "비교 트리를 초기화했어요. 이후 로그부터 반영해요."),
   };
 }
 

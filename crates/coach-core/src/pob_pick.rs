@@ -3,9 +3,7 @@
 
 use crate::classes::class_matches;
 use crate::gamedata::GameData;
-use crate::pob::read_xml;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PobFile {
@@ -18,10 +16,16 @@ pub struct PobFile {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Pick {
-    pub best: Option<PathBuf>,
+pub struct Pick<'f> {
+    pub best: Option<&'f PobFile>,
     /// Other files with a matching class that were not picked.
     pub similar: usize,
+}
+
+/// Two names of one file: Windows paths ignore case, and either slash separates.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    let key = |p: &Path| p.to_string_lossy().replace('/', "\\").to_lowercase();
+    key(a) == key(b)
 }
 
 /// Every `.xml` below `dir` that is a PoB build. Unreadable or non-PoB files are skipped.
@@ -35,7 +39,9 @@ fn walk(dir: &Path, out: &mut Vec<PobFile>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        // The listing knows the kind already; only a link is followed to see whether it leads to a folder.
+        let is_dir = entry.file_type().map_or_else(|_| path.is_dir(), |t| t.is_dir() || (t.is_symlink() && path.is_dir()));
+        if is_dir {
             walk(&path, out);
         } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("xml")) {
             if let Some(file) = read_file(&path) {
@@ -47,12 +53,9 @@ fn walk(dir: &Path, out: &mut Vec<PobFile>) {
 
 fn read_file(path: &Path) -> Option<PobFile> {
     let text = std::fs::read_to_string(path).ok()?;
-    let build = read_xml(crate::strip_bom(&text)).ok()?;
-    let saved_at = std::fs::metadata(path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs() as i64);
+    let build = crate::pob::decode(&text).ok()?;
+    // Seconds; a file without a time, or from before 1970, counts as the oldest.
+    let saved_at = crate::modified_ms(path).filter(|ms| *ms >= 0).map_or(0, |ms| ms / 1000);
     Some(PobFile {
         path: path.to_path_buf(),
         class_name: build.class_name,
@@ -62,20 +65,22 @@ fn read_file(path: &Path) -> Option<PobFile> {
     })
 }
 
-/// The best file for a character: class matches, not already `taken`, closest level, newest save.
-pub fn pick(files: &[PobFile], class: &str, level: u8, taken: &[PathBuf], data: &GameData) -> Pick {
+/// The best file for a character: class matches, not already `taken` (by another name of the same file too), closest
+/// level, newest save, and of equals the first path, so the same files always give the same pick.
+pub fn pick<'f>(files: &'f [PobFile], class: &str, level: u8, taken: &[PathBuf], data: &GameData) -> Pick<'f> {
     let mut candidates: Vec<&PobFile> = files
         .iter()
         .filter(|f| class_matches(class, &f.class_name, f.ascendancy_name.as_deref(), data))
-        .filter(|f| !taken.contains(&f.path))
+        .filter(|f| !taken.iter().any(|t| same_file(t, &f.path)))
         .collect();
     // A file without a level is the worst fit.
-    candidates.sort_by_key(|f| {
+    let key = |f: &PobFile| {
         let gap = f.level.map_or(u8::MAX as i32 + 1, |l| (l as i32 - level as i32).abs());
-        (gap, std::cmp::Reverse(f.saved_at))
-    });
+        (gap, std::cmp::Reverse(f.saved_at), f.path.clone())
+    };
+    candidates.sort_by_cached_key(|f| key(f));
     Pick {
-        best: candidates.first().map(|f| f.path.clone()),
+        best: candidates.first().copied(),
         similar: candidates.len().saturating_sub(1),
     }
 }

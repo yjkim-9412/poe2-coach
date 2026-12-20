@@ -67,7 +67,7 @@ pub struct View {
 }
 
 fn cache_path(dir: &Path) -> PathBuf {
-    dir.join("history/passive-nodes.json")
+    dir.join(crate::characters::SHARED).join("passive-nodes.json")
 }
 
 // Keep the player name out of the cache. Different log files are independent.
@@ -261,7 +261,7 @@ mod tests {
             targets_done: ["manual".into()].into(),
             gems_done: ["gem".into()].into(),
             supports_done: Default::default(),
-            character: Some(CharacterTree { level: Some(5), nodes: ["attack_damage1".into()].into(), unknown: 0 }),
+            character: Some(CharacterTree { level: Some(5), nodes: ["attack_damage1".into()].into(), unknown: 0, at: None }),
         }
     }
 

@@ -1,4 +1,5 @@
-// Regenerates public/tree/ — the passive tree the 패시브 로드맵 screen draws.
+// Regenerates public/tree/ — the passive tree the 패시브 로드맵 screen draws, and the class pictures of the
+// character screens.
 // Source: GGG's official passive tree export, at the commit crates/coach-core/data/SOURCES.md names, so node ids
 // match passives.json. Nothing comes from the game client or its files.
 // Run: node tools/gen-tree.mjs
@@ -159,6 +160,35 @@ const images = { skills: "skills.webp", skillsDisabled: "skills-disabled.webp", 
 for (const [key, file] of Object.entries(images)) {
   fs.writeFileSync(path.join(OUT, file), await get(`${SHEETS[key]}.webp`));
 }
+
+// Class pictures for the character screens: one sheet per base class, its round pictures in the export's order
+// (the base class first, then the ascendancies). class-art.json names each class's file and where each picture
+// is, so the screens never guess a file name. Classes the export draws no picture for are left out.
+const classArt = {};
+for (const { name } of tree.classes) {
+  const base = `assets/background-${name.toLowerCase()}`;
+  let meta;
+  try {
+    meta = await json(`${base}.json`);
+  } catch (e) {
+    if (String(e.message).startsWith("404 ")) continue;
+    throw e;
+  }
+  const frames = Object.entries(meta.frames)
+    .map(([key, { frame: f }]) => [Number(key.match(/Class(\d+)$/)?.[1]), [f.x, f.y, f.w, f.h]])
+    .sort((a, b) => a[0] - b[0]);
+  if (frames.some(([n], i) => n !== i)) throw new Error(`${base}.json: the pictures are not Class0..ClassN`);
+  const file = `background-${name.toLowerCase()}.webp`;
+  fs.writeFileSync(path.join(OUT, file), await get(`${base}.webp`));
+  classArt[name] = { file, size: [meta.meta.size.w, meta.meta.size.h], frames: frames.map(([, r]) => r) };
+}
+if (!classArt.Monk) throw new Error("the export has no class pictures");
+// { commit, classes: { Monk: { file, size: [w, h], frames: [[x, y, w, h], …] } } }, one class a line.
+const artLines = Object.entries(classArt).map(([name, art]) => `  ${JSON.stringify(name)}: ${JSON.stringify(art)}`);
+fs.writeFileSync(
+  path.join(OUT, "class-art.json"),
+  `{\n "commit": ${JSON.stringify(commit)},\n "classes": {\n${artLines.join(",\n")}\n }\n}\n`,
+);
 fs.writeFileSync(
   path.join(OUT, "SOURCES.md"),
   [
@@ -168,6 +198,8 @@ fs.writeFileSync(
     "",
     `- ${raw("data.json")}`,
     `- ${raw("assets/skills.webp")}, skills-disabled.webp, frame.webp (같은 커밋)`,
+    `- 직업 그림 ${Object.keys(classArt).length}개(같은 커밋의 assets/): ${Object.values(classArt).map((a) => a.file).join(", ")}`,
+    "  - 직업 → 파일 이름과 그림 자리는 class-art.json에 있다. 한 파일의 둥근 그림은 기본 직업, 전직 순서다.",
     "",
     `생성: ${new Date().toISOString()} · 노드 ${nodes.length}개, 연결 ${edges.length}개`,
     "",

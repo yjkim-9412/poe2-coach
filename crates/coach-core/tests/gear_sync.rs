@@ -108,3 +108,29 @@ fn the_hint_follows_the_sync_method() {
     assert_eq!(hint(GearSettings { watch_auto: false, ..file }), "Path of Building에서 저장하고 보조창에서 '지금 동기화'를 눌러요");
     assert_eq!(hint(GearSettings { method: SyncSource::Item, ..GearSettings::default() }), "F2로 평가한 아이템을 아이템 평가 탭에서 '내 장비로 저장'해요");
 }
+
+/// The app looks for the game window only when a reminder is due: due exactly when one would come with the game
+/// running, and asking keeps nothing.
+#[test]
+fn a_reminder_is_due_exactly_when_one_would_come_with_the_game_running() {
+    let s = GearSettings::default();
+    let mut n = Nudger::default();
+    let cases = [
+        (level_up(46), synced(NOW - 60, 45)),
+        (area("G2_4", 46), synced(0, 45)),
+        (level_up(50), None),
+        (area("G1_town", 50), synced(NOW - 60, 45)),
+        (area("G1_town", 50), synced(0, 45)),
+        (level_up(50), synced(NOW - 60, 45)),
+    ];
+    for (event, last) in &cases {
+        let due = n.is_due(event, NOW, &s, *last);
+        assert_eq!(due, n.clone().on_event(event, NOW, true, &s, *last).is_some(), "{event:?}");
+    }
+    let due = synced(NOW - 60, 45);
+    assert!(n.is_due(&level_up(50), NOW, &s, due));
+    assert!(n.on_event(&level_up(50), NOW, false, &s, due).is_none(), "due, but the game is off");
+    assert!(n.is_due(&level_up(50), NOW, &s, due), "nothing was kept while the game was off");
+    assert!(n.on_event(&level_up(50), NOW, true, &s, due).is_some());
+    assert!(!n.is_due(&level_up(51), NOW + 10, &s, due), "the next comes five levels on");
+}

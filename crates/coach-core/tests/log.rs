@@ -154,6 +154,16 @@ fn restore_name_seen_only_in_a_death_has_no_class_or_level() {
 }
 
 #[test]
+fn an_event_names_its_character_class_and_level() {
+    let up = LogEvent::LevelUp { character: "A".into(), class: "Monk".into(), level: 12 };
+    assert_eq!((up.character(), up.class(), up.level()), (Some("A"), Some("Monk"), Some(12)));
+    let death = LogEvent::Death { character: "B".into() };
+    assert_eq!((death.character(), death.class(), death.level()), (Some("B"), None, None));
+    let area = LogEvent::AreaEntered { level: 40, area_id: "G1_1".into() };
+    assert_eq!((area.character(), area.class(), area.level()), (None, None, None), "an area's level is not a character's");
+}
+
+#[test]
 fn kakao_passive_uses_id_and_rejects_chat_and_effect_nodes() {
     let line = "2026/12/20 15:31:55 414954625 f4ab5b1d [INFO Client 1] Successfully allocated passive skill id: attack_speed37, name: 몰입 상태";
     assert_eq!(parse_line(line), Some(LogEvent::Passive {

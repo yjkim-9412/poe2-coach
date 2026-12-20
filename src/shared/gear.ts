@@ -2,7 +2,7 @@
 // gear_sync.rs) and the words the tab shows for them.
 
 import { NO_ORB, verdictOrbText } from "./format";
-import type { Fit, GemSync, ItemVerdict, Rarity } from "./types";
+import type { Fit, GemSync, ItemVerdict, PobLine, Rarity } from "./types";
 
 export type GearSlot =
   | "weapon"
@@ -153,6 +153,8 @@ export type GearReview =
 
 /** `get_gear`: everything the tab shows. */
 export interface GearState {
+  /** The character this gear is; settings are saved with it, and refused once another character's is in place. */
+  id: string;
   gemSync?: GemSync;
   view: GearView | null;
   last: SyncResult | null;
@@ -162,6 +164,8 @@ export interface GearState {
   reviews: Partial<Record<GearSlot, GearReview>>;
   /** The level the next level reminder comes at; null when it is off or before a first sync. */
   nextNudgeLevel: number | null;
+  /** The character's PoB file on the sync line (spec 6.6). */
+  pob: PobLine;
 }
 
 /** The in-game toast after a sync with changes (overlay event `gear-toast`). */

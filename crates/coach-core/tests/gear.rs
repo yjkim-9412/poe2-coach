@@ -252,3 +252,19 @@ fn every_base_class_names_a_slot() {
         .collect();
     assert!(missing.is_empty(), "{missing:?}");
 }
+
+/// The settings alone read as the whole store has them.
+#[test]
+fn the_settings_alone_are_the_stores() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(GearStore::load_settings(dir.path()), GearStore::load(dir.path()).settings, "no file");
+    let mut store = GearStore::load(dir.path());
+    store.apply(read_gear(XML).unwrap(), SyncSource::Code, 1000, Some(45));
+    store.settings.method = SyncSource::File;
+    store.settings.watch_path = Some(r"C:\PoB\a.xml".into());
+    store.settings.nudge_town = false;
+    store.save(dir.path()).unwrap();
+    assert_eq!(GearStore::load_settings(dir.path()), store.settings);
+    std::fs::write(dir.path().join("gear.json"), "not json").unwrap();
+    assert_eq!(GearStore::load_settings(dir.path()), GearStore::load(dir.path()).settings, "a broken file");
+}

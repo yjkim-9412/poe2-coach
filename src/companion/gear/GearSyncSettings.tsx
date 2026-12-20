@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { errorText } from "../../shared/api";
 import { METHODS, settingsSteps, type GearSettings, type GearState, type SyncSource } from "../../shared/gear";
-import { gearApi } from "../../shared/gearApi";
+import { GEAR_CHANGED, gearApi } from "../../shared/gearApi";
+import { useEvent } from "../../shared/useEvent";
 import "./gear.css";
 
 /** 설정 › 장비 동기화 (SyncSettings canvas). Every change is saved at once. */
@@ -9,9 +10,11 @@ export function GearSyncSettings() {
   const [state, setState] = useState<GearState | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    gearApi.getGear().then(setState, (e) => setError(errorText(e)));
-  }, []);
+  const load = () => void gearApi.getGear().then(setState, (e) => setError(errorText(e)));
+  useEffect(load, []);
+  // A switch, or a file confirmed on a character card, changes what is saved: the form shows it before the next change
+  // (both send gear-changed with the gear in place).
+  useEvent<GearState>(GEAR_CHANGED, setState);
 
   if (!state) return error ? <p className="message error">{error}</p> : null;
   const s = state.settings;
@@ -19,10 +22,12 @@ export function GearSyncSettings() {
   const save = async (next: GearSettings) => {
     setState({ ...state, settings: next });
     try {
-      setState(await gearApi.saveSettings(next));
+      setState(await gearApi.saveSettings(state.id, next));
       setError(null);
     } catch (e) {
       setError(errorText(e));
+      // Refused for a character no longer in place, or not saved: show what is saved.
+      load();
     }
   };
   const pick = async () => {

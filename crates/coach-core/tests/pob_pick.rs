@@ -1,6 +1,6 @@
 use coach_core::classes::{class_art, class_matches, ClassArt};
 use coach_core::gamedata::GameData;
-use coach_core::pob_pick::{pick, scan, PobFile};
+use coach_core::pob_pick::{pick, same_file, scan, PobFile};
 use std::path::{Path, PathBuf};
 
 fn file(name: &str, class: &str, level: u8, saved_at: i64) -> PobFile {
@@ -42,7 +42,7 @@ fn pick_prefers_closest_level_then_newest() {
         file("war45.xml", "Warrior", 45, 900),
     ];
     let got = pick(&files, "몽크", 45, &[], data);
-    assert_eq!(got.best, Some(PathBuf::from("new46.xml")));
+    assert_eq!(got.best.map(|f| f.path.clone()), Some(PathBuf::from("new46.xml")));
     assert_eq!(got.similar, 2);
 }
 
@@ -51,7 +51,7 @@ fn pick_skips_files_taken_by_other_characters() {
     let data = GameData::bundled();
     let files = vec![file("a.xml", "Monk", 45, 100), file("b.xml", "Monk", 50, 100)];
     let got = pick(&files, "Monk", 45, &[PathBuf::from("a.xml")], data);
-    assert_eq!(got.best, Some(PathBuf::from("b.xml")));
+    assert_eq!(got.best.map(|f| f.path.clone()), Some(PathBuf::from("b.xml")));
     assert_eq!(got.similar, 0);
 }
 
@@ -80,7 +80,7 @@ fn scan_reads_subfolders_and_skips_broken_files() {
 }
 
 #[test]
-fn class_art_uses_the_ascendancy_id_number() {
+fn class_art_uses_the_ascendancy_of_the_log_or_the_file() {
     let data = GameData::bundled();
     let name = data.ascendancy("Monk2").unwrap().name.clone();
     assert_eq!(
@@ -94,9 +94,37 @@ fn class_art_uses_the_ascendancy_id_number() {
     );
 }
 
+/// The class sheet's pictures follow the tree export's ascendancy list: the base class, then each ascendancy in
+/// that order, unreleased ones included (public/tree/class-art.json).
+#[test]
+fn class_art_follows_the_tree_order_of_ascendancies() {
+    let data = GameData::bundled();
+    // Witch1, Witch2, Witch3, Witch3b: Abyssal Lich is the fifth picture, after Lich.
+    assert_eq!(class_art("Lich", None, data), Some(ClassArt { class: "Witch".into(), index: 3 }));
+    assert_eq!(class_art("Abyssal Lich", None, data), Some(ClassArt { class: "Witch".into(), index: 4 }));
+    assert_eq!(class_art("위치", Some("Abyssal Lich"), data), Some(ClassArt { class: "Witch".into(), index: 4 }));
+    // Ranger1, (unreleased Ranger2), Ranger3: Pathfinder keeps the fourth picture.
+    assert_eq!(class_art("Pathfinder", None, data), Some(ClassArt { class: "Ranger".into(), index: 3 }));
+    assert_eq!(class_art("Deadeye", None, data), Some(ClassArt { class: "Ranger".into(), index: 1 }));
+}
+
 #[test]
 fn class_art_without_ascendancy_is_the_base_picture() {
     let data = GameData::bundled();
     assert_eq!(class_art("몽크", None, data), Some(ClassArt { class: "Monk".into(), index: 0 }));
     assert_eq!(class_art("Nonsense", None, data), None);
+}
+
+#[test]
+fn one_file_by_two_names_is_the_same_file() {
+    assert!(same_file(Path::new(r"C:\PoB\Builds\Monk.xml"), Path::new("c:/pob/builds/monk.XML")));
+    assert!(!same_file(Path::new(r"C:\PoB\Builds\Monk.xml"), Path::new(r"C:\PoB\Builds\Monk2.xml")));
+}
+
+#[test]
+fn pick_skips_a_taken_file_named_another_way() {
+    let data = GameData::bundled();
+    let files = vec![file(r"Builds\A.xml", "Monk", 45, 100), file(r"Builds\b.xml", "Monk", 50, 100)];
+    let got = pick(&files, "Monk", 45, &[PathBuf::from("builds/a.XML")], data);
+    assert_eq!(got.best.map(|f| f.path.clone()), Some(PathBuf::from(r"Builds\b.xml")));
 }

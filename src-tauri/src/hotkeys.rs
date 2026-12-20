@@ -19,7 +19,7 @@ use coach_core::reading::read_item;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{atomic::Ordering, Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -54,7 +54,9 @@ struct Display {
 
 /// An explicit detailed press uses the visible item, even if the clipboard or level has changed.
 struct Followup {
-    origin: Origin,
+    /// The folder of the character the item was evaluated for: its record goes there even after a switch.
+    dir: PathBuf,
+    build: String,
     plan: Arc<ResolvedPlan>,
     stage: usize,
     card: ItemCard,
@@ -429,11 +431,18 @@ pub fn detailed_now(mode: ItemEvalMode, eval_level: u8, progress: &Progress) -> 
 
 /// How the evaluation key judges now, by the saved settings unless `mode` or `eval_level` is given.
 pub fn mode_now(state: &AppState, mode: Option<ItemEvalMode>, eval_level: Option<u8>) -> EvalModeNow {
+    let progress = state.tracking.lock().unwrap().progress.clone();
+    mode_for(state, mode, eval_level, &progress)
+}
+
+/// How the evaluation key judges an item for a character at `seen`, by the saved settings unless `mode` or
+/// `eval_level` is given.
+fn mode_for(state: &AppState, mode: Option<ItemEvalMode>, eval_level: Option<u8>, seen: &Progress) -> EvalModeNow {
     let (mode, eval_level) = {
         let s = state.settings.lock().unwrap();
         (mode.unwrap_or(s.item_eval_mode), eval_level.unwrap_or(s.eval_level))
     };
-    detailed_now(mode, eval_level, &state.tracking.lock().unwrap().progress)
+    detailed_now(mode, eval_level, seen)
 }
 
 /// F2 closes. The detailed key can promote a quick result or retry a failed one.
@@ -464,7 +473,7 @@ pub fn on_eval_pressed(app: &AppHandle, overlay_was_hidden: bool, detailed: bool
     if let Some(mut item) = followup {
         tauri::async_runtime::spawn_blocking(move || {
             if !item.using_copy() {
-                item.comparison = crate::gear::comparison(&app, &item.origin, &item.card, &item.wanted);
+                item.comparison = crate::gear::comparison(&app, &item.card, &item.wanted);
             }
             let request = item.request();
             ask_ai(&app, generation, item, request);
@@ -500,7 +509,7 @@ pub fn on_reference_pressed(app: &AppHandle, hidden: bool) {
     tauri::async_runtime::spawn_blocking(move || {
         let restore = item.using_copy();
         let result = if restore {
-            Ok(crate::gear::comparison(&app, &item.origin, &item.card, &item.wanted))
+            Ok(crate::gear::comparison(&app, &item.card, &item.wanted))
         } else {
             clipboard_text(&app)
                 .and_then(|text| parse_item(&text).ok_or("비교할 장비를 먼저 복사해 주세요"))
@@ -544,20 +553,19 @@ fn clipboard_text(app: &AppHandle) -> Result<String, &'static str> {
 
 /// Read exactly once per explicit action. A clipboard access failure is distinct from
 /// successfully reading text that is not a PoE item.
-fn read_clipboard(app: &AppHandle, detailed: bool) -> Result<(Origin, Arc<ResolvedPlan>, Eval), Box<Card>> {
+/// `origin`: the character the key was pressed for, with its build and level, read once per press.
+fn read_clipboard(app: &AppHandle, origin: &Origin, detailed: bool) -> Result<(String, Arc<ResolvedPlan>, Eval), Box<Card>> {
     let text = clipboard_text(app).map_err(error_card)?;
     let state = app.state::<AppState>();
-    let _gate = state.switch_gate.lock().unwrap();
-    let origin = state.origin();
-    let selected = origin.build.clone().and_then(|b| state.plan_of(b));
-    let level = state.tracking.lock().unwrap().progress.level;
+    let selected = origin.plan(&state);
+    let level = origin.progress(&state).level;
     match prepare(&text, selected.as_ref().map(|(_, p)| &**p), level, detailed) {
         Prepared::NoItem => Err(Box::new(Card::NoItem)),
         Prepared::NoBuild => Err(Box::new(error_card("빌드를 먼저 골라 주세요. 코치 창의 빌드 가이드에서 고를 수 있어요."))),
         Prepared::NoCriteria => Err(Box::new(error_card("이 장비 부위의 기준이 빌드에 없어요."))),
         Prepared::Ready(eval) => {
-            let (_, plan) = selected.expect("prepared evaluation needs a build");
-            Ok((origin, plan, *eval))
+            let (file, plan) = selected.expect("prepared evaluation needs a build");
+            Ok((file, plan, *eval))
         }
     }
 }
@@ -566,15 +574,18 @@ fn read_clipboard(app: &AppHandle, detailed: bool) -> Result<(Origin, Arc<Resolv
 /// a shortcut. No hidden overlay, AI call or automatic clipboard reads.
 #[tauri::command]
 pub async fn quick_clipboard_eval(app: AppHandle) -> Result<String, String> {
-    let (origin, _, eval) = read_clipboard(&app, false).map_err(|card| crate::watch::card_text(&card).1)?;
-    record(&app, &origin, &eval.card, "app", None, None)?;
+    let origin = app.state::<AppState>().origin();
+    let (build, _, eval) = read_clipboard(&app, &origin, false).map_err(|card| crate::watch::card_text(&card).1)?;
+    record(&app, &origin.dir, &build, &eval.card, "app", None, None)?;
     Ok(format!("{} · 빠른 평가를 내역에 추가했어요.", eval.card.item.base))
 }
 
 fn evaluate(app: &AppHandle, generation: u64, detailed: bool) {
     let state = app.state::<AppState>();
-    let detailed = detailed || mode_now(&state, None, None).detailed;
-    let (origin, plan, eval) = match read_clipboard(app, detailed) {
+    // Where the evaluation is kept, read when the key is pressed: a switch while the AI answers does not move it.
+    let origin = state.origin();
+    let detailed = detailed || mode_for(&state, None, None, &origin.progress(&state)).detailed;
+    let (build, plan, eval) = match read_clipboard(app, &origin, detailed) {
         Ok(prepared) => prepared,
         Err(card) => {
             let text = crate::watch::card_text(&card).1;
@@ -584,9 +595,9 @@ fn evaluate(app: &AppHandle, generation: u64, detailed: bool) {
             return;
         }
     };
-    let comparison = crate::gear::comparison(app, &origin, &eval.card, &eval.wanted);
+    let comparison = crate::gear::comparison(app, &eval.card, &eval.wanted);
     let mut item = Box::new(Followup {
-        origin, plan, stage: eval.stage, card: eval.card, comparison, wanted: eval.wanted, record_id: None,
+        dir: origin.dir, build, plan, stage: eval.stage, card: eval.card, comparison, wanted: eval.wanted, record_id: None,
     });
     if let Some(request) = eval.ask {
         let request = if matches!(item.comparison, Comparison::Ready { .. }) { item.request() } else { request };
@@ -594,7 +605,7 @@ fn evaluate(app: &AppHandle, generation: u64, detailed: bool) {
     }
     if !app.state::<EvalState>().display.lock().unwrap().active(generation) { return; }
     let id = format!("{}-{}-{generation}", chrono::Utc::now().to_rfc3339(), std::process::id());
-    match record(app, &item.origin, &item.card, "app", None, Some(&id)) {
+    match record(app, &item.dir, &item.build, &item.card, "app", None, Some(&id)) {
         Ok(()) => {
             item.record_id = Some(id);
             eval_status(app, "빠른 평가 저장 완료");
@@ -610,10 +621,6 @@ fn evaluate(app: &AppHandle, generation: u64, detailed: bool) {
 fn ask_ai(app: &AppHandle, generation: u64, mut item: Box<Followup>, request: ItemEvalRequest) {
     let state = app.state::<EvalState>();
     if !state.display.lock().unwrap().active(generation) { return; }
-    if app.state::<AppState>().origin() != item.origin {
-        close_if_current(app, Some(generation));
-        return;
-    }
     let key = request_key(&request);
     // Only evaluation workers take this lock. The shortcut handler remains available for F2/F3.
     let mut pending = state.pending.lock().unwrap();
@@ -664,7 +671,7 @@ fn finish_ai(
             item.card.ai = AiPart::Answered { verdict, reused };
             let mut status = if reused { "이전 상세 평가 재사용" } else { "상세 평가 저장 완료" }.to_string();
             if !reused || item.record_id.is_some() {
-                if let Err(message) = record(app, &item.origin, &item.card, model, Some(key), item.record_id.as_deref()) {
+                if let Err(message) = record(app, &item.dir, &item.build, &item.card, model, Some(key), item.record_id.as_deref()) {
                     item.card.app.notes_ko.push(message.clone());
                     status = message;
                 }
@@ -685,18 +692,15 @@ fn finish_ai(
     }
 }
 
-fn record(app: &AppHandle, origin: &Origin, card: &ItemCard, model: &str, key: Option<&str>, id: Option<&str>) -> Result<(), String> {
-    keep_eval(origin, card, model, key, id)
+/// Keeps an evaluation in `dir`, the folder of the character it was asked for.
+fn record(app: &AppHandle, dir: &Path, build: &str, card: &ItemCard, model: &str, key: Option<&str>, id: Option<&str>) -> Result<(), String> {
+    append_record(dir, build, card, model, key, id)
         .map_err(|e| format!("평가 내역을 저장하지 못했어요. {e}"))?;
     let _ = app.emit("items-changed", ());
     Ok(())
 }
 
-pub(crate) fn keep_eval(origin: &Origin, card: &ItemCard, model: &str, key: Option<&str>, id: Option<&str>) -> std::io::Result<()> {
-    append_record(&origin.dir, origin.build.as_deref().unwrap_or_default(), card, model, key, id)
-}
-
-fn append_record(dir: &Path, build: &str, card: &ItemCard, model: &str, key: Option<&str>, id: Option<&str>) -> std::io::Result<()> {
+pub(crate) fn append_record(dir: &Path, build: &str, card: &ItemCard, model: &str, key: Option<&str>, id: Option<&str>) -> std::io::Result<()> {
     let verdict = match &card.ai {
         AiPart::Answered { verdict, .. } => Some(verdict),
         _ => None,
@@ -742,10 +746,16 @@ fn request_key(request: &ItemEvalRequest) -> String {
     hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The AI's answer saved for `key`, when there is one.
+/// The AI's answer and who gave it, in a saved evaluation record, when it has one.
 fn verdict_of(mut saved: serde_json::Value) -> Option<(ItemVerdict, String)> {
     let model = saved["model"].as_str().unwrap_or("AI").to_owned();
     Some((serde_json::from_value(saved["verdict"].take()).ok()?, model))
+}
+
+/// The AI's answer saved for `key` in `dir`, when there is one.
+#[cfg(test)]
+fn saved_verdict(dir: &Path, key: &str) -> Option<(ItemVerdict, String)> {
+    verdict_of(store::find_item_eval(dir, key)?)
 }
 
 /// Decides from the clipboard text, the selected plan, the level (0 when unknown) and the mode.
@@ -1064,10 +1074,6 @@ Healthy Ruby Ring
         assert_ne!(key_of(STAFF, 10), key_of(STAFF, 40), "the next stage asks with other rules");
     }
 
-    fn saved_verdict(dir: &std::path::Path, key: &str) -> Option<(ItemVerdict, String)> {
-        store::find_item_eval(dir, key).and_then(verdict_of)
-    }
-
     #[test]
     fn a_saved_answer_for_the_key_comes_back() {
         let dir = tempfile::tempdir().unwrap();
@@ -1116,7 +1122,8 @@ Healthy Ruby Ring
         let text = include_str!("../../crates/coach-core/tests/fixtures/items/ko-magic-bow-advanced.txt");
         let eval = ready(text, 6, false);
         let mut entry = Followup {
-            origin: Origin { id: "c1".into(), dir: Default::default(), build: Some("test.json".into()) }, plan: Arc::new(example()), stage: eval.stage, card: eval.card,
+            dir: PathBuf::new(),
+            build: "test.json".into(), plan: Arc::new(example()), stage: eval.stage, card: eval.card,
             wanted: eval.wanted, comparison: Comparison::Deferred { reason: "missing" }, record_id: None,
         };
         let candidate = entry.card.item.clone();
@@ -1139,7 +1146,8 @@ Healthy Ruby Ring
         let text = include_str!("../../crates/coach-core/tests/fixtures/items/ko-magic-bow-advanced.txt");
         let eval = ready(text, 6, false);
         let mut entry = Followup {
-            origin: Origin { id: "c1".into(), dir: Default::default(), build: Some("test.json".into()) }, plan: Arc::new(example()), stage: eval.stage, card: eval.card,
+            dir: PathBuf::new(),
+            build: "test.json".into(), plan: Arc::new(example()), stage: eval.stage, card: eval.card,
             wanted: eval.wanted, comparison: Comparison::Deferred { reason: "missing" }, record_id: None,
         };
         let without = entry.request();
@@ -1168,7 +1176,8 @@ Healthy Ruby Ring
         let text = include_str!("../../crates/coach-core/tests/fixtures/items/ko-magic-bow-advanced.txt");
         let eval = ready(text, 6, false);
         let mut entry = Followup {
-            origin: Origin { id: "c1".into(), dir: Default::default(), build: Some("test.json".into()) }, plan: Arc::new(example()), stage: eval.stage, card: eval.card,
+            dir: PathBuf::new(),
+            build: "test.json".into(), plan: Arc::new(example()), stage: eval.stage, card: eval.card,
             wanted: eval.wanted, comparison: Comparison::Deferred { reason: "comparison is private" }, record_id: Some("test".into()),
         };
         let request = entry.request();

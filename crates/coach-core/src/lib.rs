@@ -28,3 +28,12 @@ pub mod text;
 pub(crate) fn strip_bom(text: &str) -> &str {
     text.strip_prefix('\u{feff}').unwrap_or(text)
 }
+
+/// A file's modified time, Unix milliseconds (negative before 1970); `None` when it is gone or the system keeps none.
+pub fn modified_ms(path: &std::path::Path) -> Option<i64> {
+    let time = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    Some(match time.duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => d.as_millis() as i64,
+        Err(e) => -(e.duration().as_millis() as i64),
+    })
+}

@@ -165,3 +165,42 @@ fn a_solved_exile_build_code_is_read_like_any_pob_code() {
     assert_eq!(tree.nodes.len(), 1, "only the class start");
     assert_eq!(tree.unknown, 0);
 }
+
+/// The gem view's "젬 N/M" (spec 6.7 "스킬 젬"): every gem row of every stage, equipped when checked or from a level
+/// already passed.
+#[test]
+fn the_gem_count_is_every_stages_gems_equipped_by_check_or_level() {
+    let plan = example();
+    let rows: Vec<(String, u8)> = plan.stages.iter().flat_map(|s| &s.skills).map(|k| (k.game_id.clone(), k.from_level)).collect();
+    assert_eq!(rows.len(), 3, "Falling Thunder (1), Tempest Flurry (8) and Tempest Flurry again in stage 2");
+    let tempest = rows[1].0.clone();
+    assert_eq!(rows[2].0, tempest);
+    assert_eq!(roadmap(&plan, &Marks::default(), 0).gems, [0, 3], "level unknown: nothing passed");
+    assert_eq!(roadmap(&plan, &Marks::default(), 1).gems, [0, 3], "level 1 is not past level 1");
+    assert_eq!(roadmap(&plan, &Marks::default(), 5).gems, [1, 3]);
+    let mut marks = Marks::default();
+    marks.gems_done.insert(tempest);
+    assert_eq!(roadmap(&plan, &marks, 5).gems, [3, 3], "a checked gem counts in every stage that lists it");
+    assert_eq!(roadmap(&plan, &Marks::default(), 20).gems, [3, 3]);
+}
+
+/// The roadmap tab's "목표 노드 N / M": every target of the plan, taken by a check or in the pasted tree.
+#[test]
+fn targets_taken_counts_every_target_taken() {
+    let plan = example();
+    let mut marks = marks_with(&character_code("Monk", "", 20, &[hash("Mystic Stance")]), &plan);
+    marks.targets_done.insert(id("Lightning Rod"));
+    let r = roadmap(&plan, &marks, 20);
+    assert_eq!(r.targets_taken(), [r.targets.iter().filter(|t| t.taken).count(), r.targets.len()]);
+    assert_eq!(r.targets_taken(), [2, 5]);
+}
+
+/// Marks saved while a tree read from a PoB file was flagged `from_file` still load, the flag dropped.
+#[test]
+fn marks_saved_with_the_old_file_flag_still_load() {
+    let saved = r#"{"targets_done":[],"gems_done":[],"character":{"nodes":["1","2"],"level":45,"unknown":0,"at":5,"from_file":true}}"#;
+    let marks: Marks = serde_json::from_str(saved).unwrap();
+    let tree = marks.character.expect("the tree");
+    assert_eq!((tree.nodes.len(), tree.level, tree.at), (2, Some(45), Some(5)));
+    assert!(!serde_json::to_string(&tree).unwrap().contains("from_file"));
+}

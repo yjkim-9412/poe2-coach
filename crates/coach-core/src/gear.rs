@@ -571,6 +571,9 @@ pub enum GearError {
     NoItems,
     /// The watched file could not be read.
     File(String),
+    /// The watched file is gone: deleted, moved or renamed (spec 6.6: the sync line says it, and no other file is
+    /// taken in its place).
+    Missing,
     /// "지금 동기화" with the file method but no file chosen.
     NoFile,
 }
@@ -598,6 +601,7 @@ impl GearError {
             GearError::NoItems if file => "XML 파일에 장비가 없어요".into(),
             GearError::NoItems => "빌드 코드에 장비가 없어요".into(),
             GearError::File(_) => "XML 파일을 읽지 못했어요".into(),
+            GearError::Missing => "파일을 못 찾았어요".into(),
             GearError::NoFile => "지켜볼 XML 파일을 아직 고르지 않았어요".into(),
         }
     }
@@ -613,6 +617,7 @@ impl GearError {
             GearError::NoItems if file => "Path of Building에서 캐릭터를 불러온 뒤 저장해 주세요".to_string(),
             GearError::NoItems => "pob.co.kr에서 내 캐릭터를 불러온 뒤 코드를 복사해 주세요".to_string(),
             GearError::File(e) => e.clone(),
+            GearError::Missing => "PoB에서 이름을 바꾸거나 옮겼다면 다른 파일을 골라 주세요".to_string(),
             GearError::NoFile => return "설정 › 장비 동기화에서 파일을 골라 주세요".into(),
         };
         format!("{what} · {KEPT}")
@@ -804,6 +809,17 @@ impl GearStore {
     /// A missing or unreadable file gives an empty store.
     pub fn load(dir: &Path) -> GearStore {
         std::fs::read_to_string(dir.join(STORE_FILE)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    /// The sync settings in `dir`'s file, its gear not read into memory; the default ones without a readable file.
+    pub fn load_settings(dir: &Path) -> GearSettings {
+        #[derive(Deserialize)]
+        struct SettingsOnly {
+            #[serde(default)]
+            settings: GearSettings,
+        }
+        let text = std::fs::read_to_string(dir.join(STORE_FILE)).ok();
+        text.and_then(|t| serde_json::from_str::<SettingsOnly>(&t).ok()).map(|s| s.settings).unwrap_or_default()
     }
 
     /// Writes a temporary file and renames it, so a crash never leaves half a file.

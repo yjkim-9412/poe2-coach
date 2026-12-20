@@ -7,7 +7,7 @@
 - https://raw.githubusercontent.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/c66aecf411e11534928c9c01173d7fd8c8769c86/src/Data/Gems.lua
   - 커밋 날짜 2026-12-18T21:26:35Z
 
-생성: 2026-12-19T06:31:29.871Z · 패시브 5421개, 젬 1243개, 전직 27개
+생성: 2026-12-20T12:37:32.075Z · 패시브 5421개, 젬 1243개, 전직 27개
 
 ## 오브 규칙표 `orbs.json` (손으로 씀)
 

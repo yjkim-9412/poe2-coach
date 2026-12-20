@@ -2,14 +2,14 @@
 
 use crate::account_check;
 use crate::commands::{emit_progress, AppState};
-use crate::gamewin;
+use crate::paths;
 use crate::store::{self, CardMode};
 use coach_core::gamedata::GameData;
 use coach_core::log::{parse_line, LogEvent, LogTail, RESTORE_BYTES};
 use coach_core::plan::{load_plan, validate, Issue, ResolvedPlan};
 use crate::ai;
 use coach_core::judge::NO_SHORT_ORB;
-use crate::switch::{self, SwitchWhy};
+use crate::switch::{self, Startup, SwitchWhy};
 use coach_core::progress::{nearest_stage, ActKey, AiPart, Card, ItemCard};
 use coach_core::prompts::{death_advice_request, Fit, SwapChoice, NO_ORB};
 use notify::{RecursiveMode, Watcher};
@@ -29,8 +29,6 @@ const RESCAN_EVERY: Duration = Duration::from_secs(30);
 const LOG_POLL_EVERY: Duration = Duration::from_millis(250);
 /// How often to look again for a log file that is not there yet.
 const LOG_SEARCH_EVERY: Duration = Duration::from_secs(2);
-/// The game's log names, Kakao client first.
-const LOG_NAMES: &[&str] = &["KakaoClient.txt", "Client.txt"];
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct BuildEntry {
@@ -73,6 +71,11 @@ impl Catalog {
 
     pub fn resolved(&self, file: &str) -> Option<Arc<ResolvedPlan>> {
         self.files.get(file)?.resolved.clone()
+    }
+
+    /// The build's name as the build list shows it, errors or not.
+    pub fn name(&self, file: &str) -> Option<String> {
+        Some(self.files.get(file)?.entry.as_ref()?.name.clone())
     }
 
     /// Reads the plan files that changed since the last scan and forgets deleted ones.
@@ -173,22 +176,22 @@ pub fn run_builds(app: AppHandle) {
     }
 }
 
-/// The log to follow: the configured one, or the one next to the running game (spec 6.4), which is then saved.
+/// The log to follow (spec 6.6): the stored one while it exists, else the one next to the running game, which is
+/// then saved (the stored path was gone, so nothing the player kept is overwritten), else the newest log in the
+/// install folders, which is followed but not saved: the player may only have a drive unplugged.
 fn find_log(app: &AppHandle) -> Option<PathBuf> {
     let state = app.state::<AppState>();
-    let configured = state.settings.lock().unwrap().log_path.clone();
-    if configured.is_file() {
-        return Some(configured);
-    }
-    let game = gamewin::find_game_window()?;
-    let logs = game.exe_path.parent()?.join("logs");
-    let found = LOG_NAMES.iter().map(|n| logs.join(n)).find(|p| p.is_file())?;
-    let mut settings = state.settings.lock().unwrap();
-    settings.log_path = found.clone();
-    if let Err(e) = store::save_settings(&state.data_dir, &settings) {
-        eprintln!("설정을 저장하지 못했어요: {e}");
-    }
-    Some(found)
+    let stored = state.settings.lock().unwrap().log_path.clone();
+    let from_window = || {
+        let found = paths::log_by_game_window()?;
+        let mut settings = state.settings.lock().unwrap();
+        settings.log_path = found.clone();
+        if let Err(e) = store::save_settings(&state.data_dir, &settings) {
+            eprintln!("설정을 저장하지 못했어요: {e}");
+        }
+        Some(found)
+    };
+    paths::pick_log(&stored, from_window, paths::log_in_installs)
 }
 
 /// Follows the game log: restores where the player is, then turns new lines into cards. The first restore is the
@@ -204,11 +207,7 @@ pub fn run_log(app: AppHandle) {
             std::thread::sleep(LOG_SEARCH_EVERY);
             continue;
         };
-        // One per-log cache, already keyed by log path and character. The initial
-        // migration moves this file together with the first character's history.
-        let cache_dir = if state.old_layout() { state.data_dir.clone() }
-            else { crate::characters::char_dir(&state.data_dir, "c1") };
-        let mut passives = crate::passives::Tracker::load(&cache_dir, &path);
+        let mut passives = crate::passives::Tracker::load(&state.data_dir, &path);
         let Ok((mut tail, restored)) = LogTail::resume(&path, RESTORE_BYTES, |line, event| {
             passives.observe(line, event);
         }) else {
@@ -216,32 +215,43 @@ pub fn run_log(app: AppHandle) {
             std::thread::sleep(LOG_SEARCH_EVERY);
             continue;
         };
-        passives.flush(&cache_dir);
+        passives.flush(&state.data_dir);
+        let start = switch::on_restore(&state, &restored, store::now());
         {
             let mut tracking = state.tracking.lock().unwrap();
             tracking.log_path = Some(path.clone());
             tracking.passives = passives;
         }
-        let start = switch::on_restore(&state, &restored, switch::now());
         let _ = app.emit("characters-changed", ());
         emit_progress(&app);
         if !std::mem::replace(&mut started, true) {
+            // Kept before each event is sent: the companion window may not listen yet, and reads it when it opens.
             match (start.switch_to, start.notice) {
-                (Some(id), _) => {
-                    if let Err(e) = switch::switch_to(&app, &id, SwitchWhy::Startup) {
-                        eprintln!("지난번에 한 캐릭터로 바꾸지 못했어요: {e}");
+                (Some(id), _) => match switch::switch(&switch::Parts::of(&app), &id, SwitchWhy::Startup, store::now()) {
+                    Ok(Some(switched)) => {
+                        switch::keep_startup(&state, Startup { notice: None, switched: Some(switched.clone()) });
+                        switch::announce(&app, &switched);
                     }
+                    Ok(None) => {}
+                    Err(e) => eprintln!("지난번에 한 캐릭터로 바꾸지 못했어요: {e}"),
+                },
+                (None, Some(notice)) => {
+                    switch::keep_startup(&state, Startup { notice: Some(notice.clone()), switched: None });
+                    let _ = app.emit("startup-notice", notice);
                 }
-                (None, Some(notice)) => { let _ = app.emit("startup-notice", notice); }
                 (None, None) => {}
             }
         }
         loop {
             std::thread::sleep(LOG_POLL_EVERY);
-            if switch::flush_due(&state, switch::now()) {
+            if switch::flush_due(&state, store::now()) {
                 let _ = app.emit("characters-changed", ());
             }
-            if state.settings.lock().unwrap().log_path != path {
+            let other = {
+                let settings = state.settings.lock().unwrap();
+                (settings.log_path != path).then(|| settings.log_path.clone())
+            };
+            if other.is_some_and(|stored| stored.is_file()) {
                 break; // The player chose another log.
             }
             let Ok(lines) = tail.poll() else { break };
@@ -255,7 +265,7 @@ pub fn run_log(app: AppHandle) {
                 }
             }
             if changed {
-                state.tracking.lock().unwrap().passives.flush(&cache_dir);
+                state.tracking.lock().unwrap().passives.flush(&state.data_dir);
                 emit_progress(&app);
             }
         }
@@ -263,7 +273,7 @@ pub fn run_log(app: AppHandle) {
 }
 
 fn handle_event(app: &AppHandle, event: &LogEvent) {
-    let line = switch::on_line(&switch::Parts::of(app), event, switch::now(), &crate::gear::game_running);
+    let line = switch::on_line(&switch::Parts::of(app), event, store::now(), &crate::gear::game_running);
     if let Some(switched) = &line.switched {
         switch::announce(app, switched);
     }
@@ -320,8 +330,10 @@ fn deliver(app: &AppHandle, dir: &Path, card: &Card) {
 /// Without a build or an answer the card stays as it was.
 fn add_death_advice(app: &AppHandle, area_id: String, count: u32) {
     let state = app.state::<AppState>();
-    let Some((_, plan)) = state.selected_plan() else { return };
-    let level = state.tracking.lock().unwrap().progress.level;
+    // The build and level of one character, read for its id.
+    let origin = state.origin();
+    let Some((_, plan)) = origin.plan(&state) else { return };
+    let level = origin.progress(&state).level;
     let Some(stage) = nearest_stage(&plan, level) else { return };
     let request = death_advice_request(&plan, stage, &area_id, count);
     let app = app.clone();

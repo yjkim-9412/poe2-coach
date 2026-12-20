@@ -13,6 +13,7 @@ mod guide;
 mod hotkeys;
 mod overlay;
 mod passives;
+mod paths;
 mod store;
 mod switch;
 mod watch;
@@ -92,6 +93,10 @@ fn main() {
             commands::get_plan,
             commands::send_to_game,
             commands::get_progress,
+            commands::found_paths,
+            commands::refind_log,
+            commands::choose_log_file,
+            commands::current_character,
             commands::set_level,
             commands::get_marks,
             commands::mark_target,
@@ -124,6 +129,21 @@ fn main() {
             gear::gear_save_settings,
             gear::gear_pick_file,
             gear::gear_save_evaluated,
+            characters::pob_proposal,
+            characters::confirm_pob_file,
+            characters::choose_pob_file,
+            characters::list_characters,
+            characters::switch_character,
+            characters::register_character,
+            characters::register_manual,
+            characters::hide_name,
+            characters::show_hidden_names,
+            characters::archive_character,
+            characters::unarchive_character,
+            characters::delete_character,
+            characters::set_auto_switch,
+            characters::set_toast_on_switch,
+            characters::take_startup_notice,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -140,8 +160,8 @@ fn main() {
             let records = characters::prepare(&data_dir);
             let state = AppState::new(data_dir, agent_dir.map(|d| d.join("builds")), records);
             let settings = state.settings.lock().unwrap().clone();
-            app.manage(gear::Gear::load(&state.current_id(), state.char_dir()));
-            app.manage(chat::ChatState::load(&state.data_dir, state.old_layout()));
+            app.manage(gear::Gear::load(&state.data_dir, &state.slot.lock().unwrap().gear.clone()));
+            app.manage(chat::ChatState::default());
             app.manage(state);
             app.manage(OverlayState {
                 user_hidden: AtomicBool::new(false),
@@ -164,7 +184,7 @@ fn main() {
             // Clicks go through to the game; cards are handled with shortcuts only.
             overlay.set_ignore_cursor_events(true)?;
             build_tray(&handle)?;
-            for run in [follow_game, watch::run_builds, watch::run_log, gear::run_watch] {
+            for run in [follow_game, watch::run_builds, watch::run_log, gear::run_watch, characters::at_start] {
                 let handle = handle.clone();
                 std::thread::spawn(move || run(handle));
             }

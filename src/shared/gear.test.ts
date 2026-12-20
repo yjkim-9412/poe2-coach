@@ -29,7 +29,8 @@ function view(over: Partial<GearView> = {}): GearView {
 }
 
 function state(over: Partial<GearState> = {}): GearState {
-  return { view: view(), last: { at: SEC - 10, source: "code", outcome: { kind: "changed", slots: ["ringRight", "gloves"] } }, settings, nudge: null, reviews: {}, nextNudgeLevel: 50, ...over };
+  return { id: "c1", view: view(), last: { at: SEC - 10, source: "code", outcome: { kind: "changed", slots: ["ringRight", "gloves"] } }, settings, nudge: null, reviews: {}, nextNudgeLevel: 50,
+    pob: { state: "none", fileName: null, textKo: "PoB 파일 없음 · 빌드 코드로 동기화", treeKo: null }, ...over };
 }
 
 describe("agoText", () => {

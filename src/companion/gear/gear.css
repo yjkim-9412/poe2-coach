@@ -654,3 +654,11 @@
     grid-area: auto !important;
   }
 }
+
+/* The character's PoB file under the sync bar (spec 6.6). */
+.gr-bar-pob {
+  flex: 1 1 100%;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-soft);
+  font-size: 13px;
+}

@@ -1,4 +1,5 @@
-//! Where the card column sits over the game window.
+//! Where the card column sits over the game window, and the short notice shown over the game when the app follows
+//! another character.
 
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +11,25 @@ const COLUMN_H: f64 = 520.0;
 const MAX_COLUMN_H: f64 = 960.0;
 /// Gap between the column and the game window's edge, in logical pixels.
 const MARGIN: f64 = 16.0;
+
+/// `overlay-notice` (spec 6.3): four seconds over the game, nothing to press. Not a card: it goes into no history
+/// and no AI request. The character name is shown on this computer only (spec 6.9).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverlayNotice {
+    pub title_ko: String,
+    pub body_ko: String,
+}
+
+/// The notice for a switch from the log to `name`, whose selected build is titled `build`; `key` is the evaluation
+/// key as the settings have it.
+pub fn switch_notice(name: &str, build: Option<&str>, key: &str) -> OverlayNotice {
+    let body_ko = match build {
+        Some(build) => format!("{key} 평가는 이 캐릭터의 빌드({build})로 해요"),
+        None => format!("{key} 평가는 이 캐릭터의 빌드로 해요 · 아직 고른 빌드가 없어요"),
+    };
+    OverlayNotice { title_ko: format!("캐릭터: {name}"), body_ko }
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -78,5 +98,15 @@ mod tests {
     #[test]
     fn corner_names_in_settings() {
         assert_eq!(serde_json::to_string(&Corner::MiddleRight).unwrap(), "\"middle_right\"");
+    }
+
+    #[test]
+    fn the_switch_notice_names_the_character_and_its_build() {
+        let n = switch_notice("얼음워리어", Some("얼음 창 워리어"), "F2");
+        assert_eq!(n.title_ko, "캐릭터: 얼음워리어");
+        assert_eq!(n.body_ko, "F2 평가는 이 캐릭터의 빌드(얼음 창 워리어)로 해요");
+        let none = switch_notice("TestChar", None, "Ctrl+F2");
+        assert_eq!(none.body_ko, "Ctrl+F2 평가는 이 캐릭터의 빌드로 해요 · 아직 고른 빌드가 없어요");
+        assert_eq!(serde_json::to_value(&n).unwrap(), serde_json::json!({ "titleKo": "캐릭터: 얼음워리어", "bodyKo": n.body_ko }));
     }
 }

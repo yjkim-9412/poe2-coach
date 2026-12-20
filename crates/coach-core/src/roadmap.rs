@@ -9,7 +9,7 @@ use crate::progress::{current_stage, next_target, Marks};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 
-/// The tree the player pasted, kept with the build's marks.
+/// The player's tree, pasted or read from the character's PoB file, kept with the build's marks.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CharacterTree {
     /// Passive node ids.
@@ -18,10 +18,15 @@ pub struct CharacterTree {
     /// Nodes of the code the bundled game data does not know (changed by a patch).
     #[serde(default)]
     pub unknown: usize,
+    /// How recent the tree is, Unix milliseconds: when it was pasted, or when its PoB file was saved. Of a pasted
+    /// tree and the file's, the more recent is kept (spec 6.6). `None`: kept before this was known, the oldest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<i64>,
 }
 
-/// Reads the tree in use from a PoB code of the player's character. Refused, with the reason in Korean,
-/// when the code is not a PoB code or is for another class or ascendancy than the plan.
+/// Reads the tree in use from a PoB code of the player's character, or from the XML of its PoB file (a code packs
+/// that XML: both read the same). Refused, with the reason in Korean, when it is not a PoB code or XML or is for
+/// another class or ascendancy than the plan.
 pub fn character_tree(code: &str, plan: &ResolvedPlan, data: &GameData) -> Result<CharacterTree, String> {
     let build = decode(code).map_err(|e| e.to_string())?;
     if let Some(asc) = data.ascendancy(&plan.ascendancy_id) {
@@ -37,7 +42,12 @@ pub fn character_tree(code: &str, plan: &ResolvedPlan, data: &GameData) -> Resul
     let tree = build.trees.get(build.active_tree).ok_or("이 코드에는 패시브 트리가 없어요.")?;
     let known: Vec<String> =
         tree.node_hashes.iter().filter_map(|h| data.passive_by_hash(*h)).map(|n| n.id.clone()).collect();
-    Ok(CharacterTree { unknown: tree.node_hashes.len() - known.len(), nodes: known.into_iter().collect(), level: build.level })
+    Ok(CharacterTree {
+        unknown: tree.node_hashes.len() - known.len(),
+        nodes: known.into_iter().collect(),
+        level: build.level,
+        ..CharacterTree::default()
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -77,6 +87,16 @@ pub struct Roadmap {
     pub next_target: Option<String>,
     /// The target the card will name at the next level-up; none while the level is unknown.
     pub next_at_level_up: Option<String>,
+    /// [equipped, all] of the plan's gems, stage by stage (a gem in two stages counts twice, as the gem view lists
+    /// it): equipped is checked, or from a level the character has passed.
+    pub gems: [usize; 2],
+}
+
+impl Roadmap {
+    /// [taken, all] of the plan's targets: the roadmap tab's "목표 노드".
+    pub fn targets_taken(&self) -> [usize; 2] {
+        [self.targets.iter().filter(|t| t.taken).count(), self.targets.len()]
+    }
 }
 
 pub fn roadmap(plan: &ResolvedPlan, marks: &Marks, level: u8) -> Roadmap {
@@ -112,6 +132,8 @@ pub fn roadmap(plan: &ResolvedPlan, marks: &Marks, level: u8) -> Roadmap {
         })
         .collect();
     let next_at = |level: u8| next_target(plan, level, marks).map(|t| t.node_id.clone());
+    let gems: Vec<bool> =
+        plan.stages.iter().flat_map(|s| &s.skills).map(|k| marks.gems_done.contains(&k.game_id) || k.from_level < level).collect();
     Roadmap {
         stages,
         targets,
@@ -120,5 +142,6 @@ pub fn roadmap(plan: &ResolvedPlan, marks: &Marks, level: u8) -> Roadmap {
         current_stage: current_stage(plan, level),
         next_target: next_at(level),
         next_at_level_up: (level > 0).then(|| next_at(level.saturating_add(1))).flatten(),
+        gems: [gems.iter().filter(|done| **done).count(), gems.len()],
     }
 }

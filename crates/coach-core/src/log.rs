@@ -19,6 +19,32 @@ pub enum LogEvent {
     Passive { node_id: String, name: String, allocated: bool },
 }
 
+impl LogEvent {
+    /// The character a level-up or death line names; an area or passive line names none.
+    pub fn character(&self) -> Option<&str> {
+        match self {
+            LogEvent::LevelUp { character, .. } | LogEvent::Death { character } => Some(character),
+            LogEvent::AreaEntered { .. } | LogEvent::Passive { .. } => None,
+        }
+    }
+
+    /// The class a level-up line shows.
+    pub fn class(&self) -> Option<&str> {
+        match self {
+            LogEvent::LevelUp { class, .. } => Some(class),
+            _ => None,
+        }
+    }
+
+    /// The character level a level-up line reached (not an area's level).
+    pub fn level(&self) -> Option<u8> {
+        match self {
+            LogEvent::LevelUp { level, .. } => Some(*level),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Kind {
     Area,
@@ -28,7 +54,8 @@ enum Kind {
 }
 
 /// Every recognised line: (language, kind, pattern). System messages follow "] : "; chat lines never do.
-/// KakaoClient.txt uses "이름(직업) 님이 N레벨이 되었습니다." Keep the older client string as well.
+/// The Korean level-up line `이름(직업) 님이 N레벨이 되었습니다.` was confirmed in KakaoClient.txt on 2026-12-20; the
+/// older client string is kept as well.
 /// The Korean death line is not known yet: it is added from the game check (Task G, spec 4.3 #2).
 const PATTERNS: &[(&str, Kind, &str)] = &[
     ("any", Kind::Passive, r"^\[INFO Client [0-9]+\] Successfully (?<action>allocated|unallocated|deallocated|refunded) passive skill id: (?<id>[-A-Za-z0-9_+]{1,128}), name: (?<name>[^[:cntrl:]]{1,160})$"),
@@ -190,12 +217,14 @@ fn replay(start: u64, bytes: &[u8], mut observe: impl FnMut(&str, Option<&LogEve
             LogEvent::Passive { .. } => continue,
         };
         r.last_named = Some(who.clone());
-        let mut seen = SeenName { name: who, class, level };
-        if let Some(i) = r.names.iter().position(|n| n.name == seen.name) {
-            let prev = r.names.remove(i);
-            if level.is_none() {
-                seen = prev;
-            }
+        // Oldest first, so a name moves to the front on each line and a level-up line leaves its latest class and level.
+        let mut seen = match r.names.iter().position(|n| n.name == who) {
+            Some(i) => r.names.remove(i),
+            None => SeenName { name: who, class: None, level: None },
+        };
+        if level.is_some() {
+            seen.class = class;
+            seen.level = level;
         }
         r.names.insert(0, seen);
     }

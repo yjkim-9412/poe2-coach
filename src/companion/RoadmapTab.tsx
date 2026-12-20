@@ -24,7 +24,7 @@ type View = (typeof VIEWS)[number][0];
 
 export function RoadmapTab({ progress, onOpenBuilds }: { progress: ProgressView | null; onOpenBuilds: () => void }) {
   const level = progress?.level ?? 0;
-  const { builds, selected, plan, marks, roadmap, loaded, refreshMarks, markTarget, markGem } = useSelectedBuild(level);
+  const { id, builds, selected, plan, marks, roadmap, loaded, refreshMarks, markTarget, markGem } = useSelectedBuild(level);
   const [tree, setTree] = useState<TreeData | null>(null);
   const [treeError, setTreeError] = useState<string | null>(null);
   const [view, setView] = useState<View>("tree");
@@ -136,7 +136,7 @@ export function RoadmapTab({ progress, onOpenBuilds }: { progress: ProgressView 
           onOpenPipeline={() => setView("pipe")}
         />
       )}
-      {view === "gems" && <GemsView plan={plan} marks={marks} level={level} onMark={markGem} />}
+      {view === "gems" && <GemsView plan={plan} marks={marks} level={level} count={roadmap?.gems ?? null} onMark={markGem} />}
       {view === "pipe" && (
         <Pipeline
           key={buildKey}
@@ -151,6 +151,7 @@ export function RoadmapTab({ progress, onOpenBuilds }: { progress: ProgressView 
           onMark={markTarget}
           onChanged={() => void refreshMarks()}
           onOpenBuilds={onOpenBuilds}
+          characterId={id}
         />
       )}
     </div>

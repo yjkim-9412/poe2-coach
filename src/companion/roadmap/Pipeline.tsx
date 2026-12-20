@@ -36,6 +36,7 @@ export function Pipeline({
   onMark,
   onChanged,
   onOpenBuilds,
+  characterId,
 }: {
   tree: TreeData;
   plan: ResolvedPlan;
@@ -48,10 +49,12 @@ export function Pipeline({
   onMark: (id: string, done: boolean) => void;
   onChanged: () => void;
   onOpenBuilds: () => void;
+  /** The character the tab was read for: a paste is kept for it only. */
+  characterId: string | null;
 }) {
   const [step, setStep] = useState(3);
   const [mode, setMode] = useState<"pob" | "check">(marks.character || marks.targets_done.length === 0 ? "pob" : "check");
-  const paste = useCharacterImport(onChanged);
+  const paste = useCharacterImport(characterId, onChanged);
 
   const hand = model.handChecked.length;
   const next = model.next;

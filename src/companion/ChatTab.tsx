@@ -80,6 +80,13 @@ export function ChatTab({ active }: { active: boolean }) {
   useEvent<string>("chat-delta", (t) => setLive((l) => (l === null ? null : l + t)));
   useEvent("chat-restart", () => setLive((l) => (l === null ? null : "")));
   useEvent<AccountView[]>("ai-accounts", setAccounts);
+  // The conversations are kept per character (spec 6.2): after a switch the new character's are read, with a note.
+  const switched = useRef(false);
+  useEvent("character-switched", () => {
+    switched.current = true;
+    drafts.current.clear();
+    setReload((n) => n + 1);
+  });
   useEffect(() => {
     void api.getSettings().then((s) => setAi(s.chat_ai));
     void api.aiAccounts().then(setAccounts);
@@ -91,7 +98,12 @@ export function ChatTab({ active }: { active: boolean }) {
     api.chatHistory().then((view) => {
       if (cancelled) return;
       setIndex(view.index);
-      setTurns(restoredTurns(view.exchanges));
+      const restored = restoredTurns(view.exchanges);
+      if (switched.current) {
+        switched.current = false;
+        restored.push({ role: "note", text: "캐릭터가 바뀌어서 이 캐릭터와의 대화로 넘어왔어요." });
+      }
+      setTurns(restored);
     }, (e) => { if (!cancelled) setProblem(errorText(e)); });
     return () => { cancelled = true; };
   }, [reload]);

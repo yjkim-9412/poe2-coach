@@ -259,11 +259,11 @@ pub fn tick(app: &AppHandle, in_front: bool) {
         // one nearby milestone on first focus, never on each Alt+Tab or timeout.
         if in_front && !app.state::<crate::OverlayState>().user_hidden.load(Ordering::Relaxed) {
             let app_state = app.state::<AppState>();
-            let file = app_state.origin().build;
             let enabled = {
                 let s = app_state.settings.lock().unwrap();
                 s.gem_alerts && s.card_mode == CardMode::Overlay
             };
+            let file = app_state.slot.lock().unwrap().character.selected_build.clone();
             if !enabled || file.is_none() { return; }
             let (character, level) = {
                 let t = app_state.tracking.lock().unwrap();
@@ -303,7 +303,6 @@ pub fn interact(app: &AppHandle, confirm: bool) {
     let state = app.state::<GuideState>();
     let mut session = state.0.lock().unwrap();
     let app_state = app.state::<AppState>();
-    let _gate = app_state.switch_gate.lock().unwrap();
     let now = Instant::now();
     let character = app_state.tracking.lock().unwrap().progress.character.clone();
     if session.expired(now, true, &character) || !session.same_build(&app_state.selected_plan()) {
@@ -381,7 +380,7 @@ mod tests {
         assert_eq!(guide.next.as_deref(), Some("전령 · Lv.10"));
         assert_eq!(guide.target, roadmap(&p, &marks, 6).next_target);
         marks.targets_done.insert("공격 피해".into());
-        marks.character = Some(CharacterTree { nodes: ["생명력".into()].into(), unknown: 0, level: None });
+        marks.character = Some(CharacterTree { nodes: ["생명력".into()].into(), unknown: 0, level: None, at: None });
         marks.gems_done.extend(["포화".into(), "전령".into()]);
         let guide = summary(Some(&p), &marks, 6, None);
         assert_eq!(guide.now, "보조 · Lv.6 외 1개");
@@ -396,7 +395,7 @@ mod tests {
         let p = plan();
         let mut marks = Marks::default();
         assert_eq!(summary(Some(&p), &marks, 21, None).target_order, Some(3));
-        marks.character = Some(CharacterTree { nodes: ["공격 피해".into()].into(), unknown: 0, level: Some(5) });
+        marks.character = Some(CharacterTree { nodes: ["공격 피해".into()].into(), unknown: 0, level: Some(5), at: None });
         assert_eq!(summary(Some(&p), &marks, 21, None).target_order, Some(2));
         assert_eq!(roadmap(&p, &marks, 21).next_target.as_deref(), Some("생명력"));
         marks.partial_tree = true;

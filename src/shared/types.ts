@@ -1,6 +1,8 @@
 // The shapes the Rust side sends (coach-core and src-tauri). Plan-file and settings-file parts keep
 // their files' snake_case names; everything else is camelCase.
 
+import type { SyncSource } from "./gear";
+
 export type ActKey = { act: number } | { interlude: number } | "endgame";
 
 export interface ResolvedTarget {
@@ -322,6 +324,8 @@ export interface ItemEval {
 }
 
 export interface ProgressView {
+  /** The character the progress belongs to: what a page that changes it (the level) passes back. */
+  id: string;
   logPath: string | null;
   character: string | null;
   /** 0 while unknown. */
@@ -345,6 +349,18 @@ export interface CharacterSwitched {
 export interface StartupNotice {
   current: string;
   count: number;
+}
+
+/** What the app started with, for a window that opened after its event (`takeStartupNotice`). */
+export interface Startup {
+  notice: StartupNotice | null;
+  switched: CharacterSwitched | null;
+}
+
+/** `overlay-notice` (spec 6.3): four seconds over the game after a switch from the log, nothing to press. */
+export interface OverlayNotice {
+  titleKo: string;
+  bodyKo: string;
 }
 
 export type Corner = "top_right" | "middle_right" | "top_left";
@@ -407,6 +423,32 @@ export interface CharacterTree {
   level: number | null;
   /** Nodes of the code the game data does not know. */
   unknown: number;
+  /** When it was pasted, or when PoB saved the file it came from (Unix ms); absent for trees kept before. */
+  at?: number;
+}
+
+/** "이 파일이 맞나요?": a PoB file found for a character (spec 6.6). Paths and names stay in the app. */
+export interface PobProposal {
+  path: string;
+  fileName: string;
+  /** PoB's class (English). */
+  className: string;
+  level: number | null;
+  /** When PoB saved it, Unix seconds. */
+  savedAt: number;
+  /** How many other files fit too ("비슷한 파일 N개 · 바꾸기"). */
+  similar: number;
+}
+
+/** The PoB file on the 내 장비 sync line. `notFound`: the confirmed file is gone ("파일을 못 찾았어요"). */
+export type PobLineState = "none" | "asking" | "linked" | "notFound";
+
+export interface PobLine {
+  state: PobLineState;
+  fileName: string | null;
+  textKo: string;
+  /** Why the confirmed file's passive tree was not kept (it does not fit the selected build, or could not be saved). */
+  treeKo: string | null;
 }
 
 /** `pathTaken`/`pathTotal` are 0 for a stage without a PoB path. */
@@ -439,6 +481,68 @@ export interface Roadmap {
   nextTarget: string | null;
   /** What the card will name at the next level-up; null while the level is unknown. */
   nextAtLevelUp: string | null;
+  /** [equipped, all] gems of every stage, as the gem view counts them: checked, or from a level already passed. */
+  gems: [number, number];
+}
+
+/** A character's class picture: the English base class and which ascendancy picture (0 = none). */
+export interface ClassArt {
+  class: string;
+  index: number;
+}
+
+/** A name in '로그에서 본 이름': seen in the log, neither registered nor hidden. */
+export interface SeenRecord {
+  name: string;
+  class: string | null;
+  level: number;
+  /** Unix seconds. */
+  at: number;
+}
+
+/**
+ * One character's card and comparison column (spec 6.7). The numbers are the ones its tabs show, worked out by the
+ * same functions; null where the tab would show nothing (no build, no sync, no stage for the level).
+ */
+export interface CharacterCard {
+  id: string;
+  /** null until a name is registered. */
+  name: string | null;
+  /** As the log wrote it. */
+  class: string | null;
+  art: ClassArt | null;
+  /** 0 while unknown. */
+  level: number;
+  act: ActKey | null;
+  buildTitle: string | null;
+  /** The target the level-up card names at this level. */
+  nextTarget: string | null;
+  /** Unix seconds. */
+  lastPlayed: number | null;
+  archived: boolean;
+  /** The selected build's file. */
+  buildFile: string | null;
+  /** The PoB file part of settings › 캐릭터, as the 내 장비 sync line has it. */
+  pob: PobLine;
+  /** [taken, all] targets: the roadmap tab's "목표 노드". */
+  roadmap: [number, number] | null;
+  /** [equipped, all] gems: the gem view's "젬". */
+  gems: [number, number] | null;
+  /** [fit, slots]: 내 장비 slots judged "△ 쓸 만해요" or better by the last sync and the build. */
+  gearFit: [number, number] | null;
+  /** Deaths at the levels of the build's stage for the level. */
+  deathsThisStage: number | null;
+  gearMethod: SyncSource;
+}
+
+/** The character selection screen and settings › 캐릭터. `characters` holds archived ones too. */
+export interface RosterView {
+  current: string | null;
+  autoSwitch: boolean;
+  toastOnSwitch: boolean;
+  characters: CharacterCard[];
+  seen: SeenRecord[];
+  hiddenCount: number;
 }
 
 /** One line of the day's history file. */
@@ -529,4 +633,13 @@ export type ChatReply =
 export interface EvalModeNow {
   detailed: boolean;
   whyKo: string;
+}
+
+/** What was found on this PC (spec 6.6); null is not found. */
+export interface FoundPaths {
+  log: string | null;
+  pobBuilds: string | null;
+  buildPlanner: string | null;
+  /** The app's own agent build folder. */
+  builds: string | null;
 }

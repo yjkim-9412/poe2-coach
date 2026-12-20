@@ -9,8 +9,9 @@ use crate::commands::AppState;
 use crate::store;
 use crate::watch::{act_label, fit_label};
 use coach_core::progress::{nearest_stage, ActKey};
-use coach_core::prompts::{chat_request, ChatContext, ChatTurn, Fit};
+use coach_core::prompts::{chat_request, ChatContext, Fit};
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use serde::Serialize;
@@ -39,33 +40,34 @@ pub enum ChatReply {
     },
 }
 
-/// Keep session selection and unsaved replies independent across character switches.
+/// Each character's saved conversations, by id, read from its folder when first used (spec 6.2: one per character),
+/// and whether an answer is on its way.
+#[derive(Default)]
 pub struct ChatState {
-    root: std::path::PathBuf,
-    old_layout: bool,
-    history: Mutex<HashMap<String, History>>,
+    histories: Mutex<HashMap<String, History>>,
     busy: AtomicBool,
 }
 
 impl ChatState {
-    pub fn load(dir: &std::path::Path, old_layout: bool) -> Self {
-        Self { root: dir.to_owned(), old_layout, history: Mutex::default(), busy: AtomicBool::new(false) }
+    /// Runs `f` on the conversations of character `id`, whose folder is `dir`.
+    fn with<T>(&self, id: &str, dir: &Path, f: impl FnOnce(&mut History) -> T) -> T {
+        let mut histories = self.histories.lock().unwrap();
+        f(histories.entry(id.to_string()).or_insert_with(|| History::load(dir)))
     }
 
-    fn with<T>(&self, id: &str, f: impl FnOnce(&mut History) -> T) -> T {
-        let mut all = self.history.lock().unwrap();
-        f(all.entry(id.to_owned()).or_insert_with(|| {
-            let dir = if self.old_layout { self.root.clone() } else { crate::characters::char_dir(&self.root, id) };
-            History::load(&dir)
-        }))
+    #[cfg(test)]
+    pub(crate) fn turns(&self, id: &str, dir: &Path) -> Vec<coach_core::prompts::ChatTurn> {
+        self.with(id, dir, |h| h.prompt_turns())
     }
 
-    pub(crate) fn turns(&self, id: &str) -> Vec<ChatTurn> {
-        self.with(id, |h| h.prompt_turns())
+    #[cfg(test)]
+    pub(crate) fn remember(&self, id: &str, dir: &Path, question: &str, answer: &ChatAnswer) {
+        self.with(id, dir, |h| h.remember(question.to_string(), answer));
     }
 
-    pub(crate) fn remember(&self, id: &str, question: &str, answer: &ChatAnswer) -> ChatIndex {
-        self.with(id, |h| h.remember(question.to_owned(), answer))
+    /// Drops what is held of character `id`'s conversations (a deleted character; its folder holds the file).
+    pub(crate) fn forget(&self, id: &str) {
+        self.histories.lock().unwrap().remove(id);
     }
 
     // Keep the destination fixed throughout streaming, without holding a Mutex across await.
@@ -113,20 +115,18 @@ fn eval_line(eval: &serde_json::Value) -> Option<String> {
 /// The situation the next question is asked in, and the id of the character it is asked for: the id, build and
 /// records are read together, so the answer joins that character's conversation even after a switch. The character
 /// name stays out.
-pub(crate) fn context(state: &AppState) -> (String, Option<std::sync::Arc<coach_core::plan::ResolvedPlan>>, ChatContext) {
-    let _gate = state.switch_gate.lock().unwrap();
+pub(crate) fn context(state: &AppState) -> (crate::commands::Origin, Option<std::sync::Arc<coach_core::plan::ResolvedPlan>>, ChatContext) {
     let origin = state.origin();
-    let plan = origin.build.and_then(|b| state.plan_of(b)).map(|(_, p)| p);
-    let (level, area_id) = {
-        let t = state.tracking.lock().unwrap();
-        (t.progress.level, t.progress.area_id.clone())
-    };
+    let plan = origin.plan(state).map(|(_, p)| p);
+    // That character's level and place: the log's while the progress is its, else its record's.
+    let seen = origin.progress(state);
+    let (level, area_id) = (seen.level, seen.area_id);
     let events = store::list_events(&origin.dir, &store::today());
     let mut recent_events: Vec<String> = events.iter().rev().filter_map(event_line).take(RECENT_EVENTS).collect();
     recent_events.reverse();
     let recent_evals = store::list_item_evals(&origin.dir, RECENT_EVALS).iter().filter_map(eval_line).collect();
     let stage = plan.as_ref().and_then(|p| nearest_stage(p, level));
-    (origin.id, plan, ChatContext { stage, level, area_id, recent_events, recent_evals })
+    (origin, plan, ChatContext { stage, level, area_id, recent_events, recent_evals })
 }
 
 /// Asks the coach: the AI picked in the chat tab, or `retry_with` once, or on auto the usable ones in
@@ -152,8 +152,9 @@ pub async fn chat_send(app: AppHandle, question: String, retry_with: Option<Prov
         return Ok(failed(format!("{}에게 지금 물을 수 없어요.", p.label()), left_out));
     }
     // The answer joins the conversation of the character it was asked for, even after a switch.
-    let (id, plan, ctx) = context(&app.state::<AppState>());
-    let request = chat_request(plan.as_deref(), &ctx, &chat.turns(&id), &question);
+    let (origin, plan, ctx) = context(&app.state::<AppState>());
+    let history = chat.with(&origin.id, &origin.dir, |h| h.prompt_turns());
+    let request = chat_request(plan.as_deref(), &ctx, &history, &question);
     let reply = ai::chat(request, &order, |d| {
         let _ = match d {
             ChatDelta::Text(t) => app.emit_to("companion", "chat-delta", t),
@@ -165,7 +166,7 @@ pub async fn chat_send(app: AppHandle, question: String, retry_with: Option<Prov
         Ok(mut answer) => {
             account_check::refresh(&app, &ai::failed(&answer.skips));
             answer.skips = ai::passed_over(left_out, answer.skips, answer.provider);
-            let index = chat.remember(&id, &question, &answer);
+            let index = chat.with(&origin.id, &origin.dir, |h| h.remember(question, &answer));
             Ok(ChatReply::Answer { answer, index })
         }
         Err(e) => {
@@ -175,22 +176,26 @@ pub async fn chat_send(app: AppHandle, question: String, retry_with: Option<Prov
     }
 }
 
+/// The current character's conversations.
 #[tauri::command]
-pub fn chat_history(state: tauri::State<'_, ChatState>, app: tauri::State<'_, AppState>) -> ChatView {
-    state.with(&app.current_id(), |h| h.view())
+pub fn chat_history(chat: tauri::State<'_, ChatState>, state: tauri::State<'_, AppState>) -> ChatView {
+    let origin = state.origin();
+    chat.with(&origin.id, &origin.dir, |h| h.view())
 }
 
 /// A null selection starts a blank chat and leaves the previous one available.
 #[tauri::command]
-pub async fn chat_select(state: tauri::State<'_, ChatState>, app: tauri::State<'_, AppState>, id: Option<u32>) -> Result<ChatView, String> {
-    let _busy = state.begin()?;
-    state.with(&app.current_id(), |h| h.select(id))
+pub async fn chat_select(chat: tauri::State<'_, ChatState>, state: tauri::State<'_, AppState>, id: Option<u32>) -> Result<ChatView, String> {
+    let _busy = chat.begin()?;
+    let origin = state.origin();
+    chat.with(&origin.id, &origin.dir, |h| h.select(id))
 }
 
 #[tauri::command]
-pub async fn chat_delete(state: tauri::State<'_, ChatState>, app: tauri::State<'_, AppState>, id: u32) -> Result<ChatView, String> {
-    let _busy = state.begin()?;
-    state.with(&app.current_id(), |h| h.delete(id))
+pub async fn chat_delete(chat: tauri::State<'_, ChatState>, state: tauri::State<'_, AppState>, id: u32) -> Result<ChatView, String> {
+    let _busy = chat.begin()?;
+    let origin = state.origin();
+    chat.with(&origin.id, &origin.dir, |h| h.delete(id))
 }
 
 /// Opens a cited page in the default browser. Only the sites the chat may search open.
@@ -227,8 +232,7 @@ mod tests {
 
     #[test]
     fn session_cannot_change_during_a_reply() {
-        let dir = tempfile::tempdir().unwrap();
-        let state = ChatState::load(dir.path(), true);
+        let state = ChatState::default();
         let answer = state.begin().unwrap();
         assert!(state.begin().is_err());
         drop(answer);

@@ -141,12 +141,39 @@ pub struct DeathMark {
     pub at: i64,
 }
 
-/// The Path of Building file a character is linked to.
+/// The Path of Building file a character is linked to (spec 6.6). Found files are linked unconfirmed and never read
+/// into the gear or tree before the player confirms them ([맞아요]); a file the player chose is confirmed at once.
+/// `path` is compared as Windows names files (`pob_pick::same_file`), so a file linked to one character is not offered
+/// to another by another name.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PobLink {
     pub path: String,
     pub confirmed: bool,
     pub chosen_by_user: bool,
+    /// The file's modified time (Unix milliseconds) when it was last read into the gear and tree: a file whose time
+    /// differs is read again (when it changes, when the character becomes current, at start-up).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported: Option<i64>,
+    /// While the confirmed file is missing: another file found for the character, asked about ("이 파일이 맞나요?")
+    /// and read only once confirmed. The missing one stays linked until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed: Option<String>,
+    /// Why the tree in the file was not kept at the last read (it does not fit the selected build, or it could not be
+    /// saved), shown on the sync line until the file is read again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree_error: Option<String>,
+}
+
+impl PobLink {
+    /// A file found for the character, waiting for [맞아요].
+    pub fn found(path: String) -> PobLink {
+        PobLink { path, confirmed: false, chosen_by_user: false, imported: None, proposed: None, tree_error: None }
+    }
+
+    /// A file the player chose: confirmed, and never replaced by what is found.
+    pub fn chosen(path: String) -> PobLink {
+        PobLink { confirmed: true, chosen_by_user: true, ..PobLink::found(path) }
+    }
 }
 
 /// What belongs to one character beyond `state.json` and `gear.json` (spec 6.2): `character.json`.
@@ -158,6 +185,9 @@ pub struct CharacterFile {
     /// The latest `DEATH_MARKS_KEPT` deaths, oldest first.
     pub deaths: Vec<DeathMark>,
     pub pob: Option<PobLink>,
+    /// The player chose "빌드 코드로 동기화" for this character: no PoB file is looked for (spec 6.6 #5). Cleared when
+    /// they confirm or choose a file.
+    pub code_chosen: bool,
 }
 
 impl CharacterFile {
@@ -171,7 +201,6 @@ impl CharacterFile {
     }
 
     /// Deaths at levels `from..=to`.
-    #[allow(dead_code)] // The character cards count this stage's deaths with it (Task 9).
     pub fn deaths_in(&self, from: u8, to: u8) -> usize {
         self.deaths.iter().filter(|d| (from..=to).contains(&d.level)).count()
     }
@@ -238,6 +267,11 @@ pub fn save_state(dir: &Path, s: &State) -> io::Result<()> {
 /// How history files name a day.
 const DAY: &str = "%Y-%m-%d";
 
+/// Now, Unix seconds.
+pub fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
 /// Today's date in local time (`YYYY-MM-DD`).
 pub fn today() -> String {
     chrono::Local::now().format(DAY).to_string()
@@ -289,6 +323,16 @@ pub fn list_item_evals(dir: &Path, limit: usize) -> Vec<serde_json::Value> {
     text.lines().rev().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
         .filter(|r| r["evalId"].as_str().is_none_or(|id| seen.insert(id.to_owned())))
         .take(limit).collect()
+}
+
+/// Past item evaluations, newest first and at most `limit`, given to `each` until it says to stop (`false`).
+pub fn scan_item_evals(dir: &Path, limit: usize, mut each: impl FnMut(serde_json::Value) -> bool) {
+    let Ok(text) = std::fs::read_to_string(items_file(dir)) else { return };
+    for eval in text.lines().rev().filter_map(|l| serde_json::from_str(l).ok()).take(limit) {
+        if !each(eval) {
+            return;
+        }
+    }
 }
 
 /// The newest item evaluation saved under `key`, the hash of the question Claude was asked.
@@ -382,24 +426,6 @@ mod tests {
     }
 
     #[test]
-    fn evaluation_levels_are_checked_on_save_and_repaired_on_load() {
-        let dir = tempfile::tempdir().unwrap();
-        for eval_level in [1, 100] {
-            let s = Settings { eval_level, ..Settings::default() };
-            save_settings(dir.path(), &s).unwrap();
-            assert_eq!(load_settings(dir.path()), s);
-        }
-        for eval_level in [0, 101, u8::MAX] {
-            let s = Settings { eval_level, hotkey_eval: "F4".into(), ..Settings::default() };
-            assert!(save_settings(dir.path(), &s).is_err());
-            save_json(&dir.path().join(SETTINGS_FILE), &s).unwrap();
-            let loaded = load_settings(dir.path());
-            assert_eq!(loaded.eval_level, DEFAULT_EVAL_LEVEL);
-            assert_eq!(loaded.hotkey_eval, "F4");
-        }
-    }
-
-    #[test]
     fn settings_write_the_old_character_and_build_only_while_they_are_set() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = Settings { character: Some("A".into()), selected_build: Some("b.json".into()), ..Settings::default() };
@@ -425,6 +451,24 @@ mod tests {
         assert_eq!(file.deaths.len(), DEATH_MARKS_KEPT);
         assert_eq!(file.deaths[0].at, 50);
         assert_eq!(file.deaths_in(1, 1), file.deaths.iter().filter(|d| d.level == 1).count());
+    }
+
+    #[test]
+    fn evaluation_levels_are_checked_on_save_and_repaired_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        for eval_level in [1, 100] {
+            let s = Settings { eval_level, ..Settings::default() };
+            save_settings(dir.path(), &s).unwrap();
+            assert_eq!(load_settings(dir.path()), s);
+        }
+        for eval_level in [0, 101, u8::MAX] {
+            let s = Settings { eval_level, hotkey_eval: "F4".into(), ..Settings::default() };
+            assert!(save_settings(dir.path(), &s).is_err());
+            save_json(&dir.path().join(SETTINGS_FILE), &s).unwrap();
+            let loaded = load_settings(dir.path());
+            assert_eq!(loaded.eval_level, DEFAULT_EVAL_LEVEL);
+            assert_eq!(loaded.hotkey_eval, "F4");
+        }
     }
 
     #[test]
