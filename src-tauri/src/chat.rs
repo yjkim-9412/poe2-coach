@@ -1,6 +1,7 @@
 //! "코치에게 묻기" (spec 6.7): the conversation lives in memory and ends with the app.
 
-use crate::ai::{self, allowed_link, ChatAnswer, ChatDelta};
+use crate::account_check::{self, Accounts};
+use crate::ai::{self, allowed_link, ChatAnswer, ChatDelta, Provider, Skip, CHAIN};
 use crate::commands::AppState;
 use crate::store;
 use crate::watch::{act_label, fit_label};
@@ -8,12 +9,29 @@ use coach_core::progress::{nearest_stage, ActKey};
 use coach_core::prompts::{chat_request, ChatContext, ChatTurn, Fit};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_opener::OpenerExt;
 
 /// Today's cards and the item evaluations put into the chat's situation.
 const RECENT_EVENTS: usize = 5;
 const RECENT_EVALS: usize = 3;
+/// Turns kept in memory; the AIs get as many of them as fit (spec 2026-12-20 5.5).
+const CHAT_MEMORY_TURNS: usize = 200;
+
+/// What a question led to. A failure is an answer too, so the screen can offer to ask another AI.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum ChatReply {
+    Answer(ChatAnswer),
+    Failed {
+        message: String,
+        /// The AIs left out, and why.
+        skips: Vec<Skip>,
+        /// Offered when the player picked the AI that failed.
+        retry_with: Option<Provider>,
+    },
+}
 
 /// The conversation so far, and whether an answer is on its way.
 #[derive(Default)]
@@ -65,10 +83,11 @@ fn context(state: &AppState) -> (Option<std::sync::Arc<coach_core::plan::Resolve
     (plan, ChatContext { stage, level, area_id, recent_events, recent_evals })
 }
 
-/// Asks the coach. The answer streams to the companion as `chat-delta` (text) and `chat-restart`
-/// (drop the text so far), then comes back whole. Errors are Korean.
+/// Asks the coach: the AI picked in the chat tab, or `retry_with` once, or on auto the usable ones in
+/// order (spec 2026-12-20 5.6). The answer streams to the companion as `chat-delta` (text) and
+/// `chat-restart` (drop the text so far), then comes back whole. Errors are Korean.
 #[tauri::command]
-pub async fn chat_send(app: AppHandle, question: String) -> Result<ChatAnswer, String> {
+pub async fn chat_send(app: AppHandle, question: String, retry_with: Option<Provider>) -> Result<ChatReply, String> {
     let question = question.trim().to_string();
     if question.is_empty() {
         return Err("질문을 적어 주세요.".into());
@@ -78,21 +97,55 @@ pub async fn chat_send(app: AppHandle, question: String) -> Result<ChatAnswer, S
         return Err("앞 질문에 답하는 중이에요. 답이 끝나면 다시 물어 주세요.".into());
     }
     let _busy = Busy(&chat.busy);
+    let choice = retry_with.or_else(|| app.state::<AppState>().settings.lock().unwrap().chat_ai.provider());
+    let accounts = app.state::<Accounts>();
+    let now = chrono::Utc::now().timestamp();
+    let unavailable = |p| accounts.unavailable(p, now);
+    let (order, left_out) = ai::order(choice, unavailable);
+    if let (Some(p), true) = (choice, order.is_empty()) {
+        return Ok(ChatReply::Failed {
+            message: format!("{}에게 지금 물을 수 없어요.", p.label()),
+            skips: left_out,
+            retry_with: ai::retry_after(p, unavailable),
+        });
+    }
     let request = {
         let (plan, ctx) = context(&app.state::<AppState>());
         let history = chat.history.lock().unwrap();
         chat_request(plan.as_deref(), &ctx, &history, &question)
     };
-    let answer = ai::chat(request, &ai::CHAIN, |d| {
+    let reply = ai::chat(request, &order, |d| {
         let _ = match d {
             ChatDelta::Text(t) => app.emit_to("companion", "chat-delta", t),
             ChatDelta::Restart => app.emit_to("companion", "chat-restart", ()),
         };
     })
-    .await
-    .map_err(|e| e.message_ko())?;
-    remember(&mut chat.history.lock().unwrap(), &question, &answer.text);
-    Ok(answer)
+    .await;
+    match reply {
+        Ok(mut answer) => {
+            account_check::refresh(&app, &ai::failed(&answer.skips));
+            answer.skips = passed_over(left_out, answer.skips, answer.provider);
+            remember(&mut chat.history.lock().unwrap(), &question, &answer);
+            Ok(ChatReply::Answer(answer))
+        }
+        Err(e) => {
+            account_check::refresh(&app, &e.failed());
+            Ok(ChatReply::Failed {
+                message: e.message_ko(),
+                skips: left_out,
+                retry_with: choice.and_then(|p| ai::retry_after(p, unavailable)),
+            })
+        }
+    }
+}
+
+/// The AIs passed over before `answered`, in the order they are asked: the ones left out ahead of
+/// it, and the ones that failed. AIs after it were never in the way.
+fn passed_over(left_out: Vec<Skip>, failed: Vec<Skip>, answered: Provider) -> Vec<Skip> {
+    let at = |p: Provider| CHAIN.iter().position(|c| *c == p);
+    let mut skips: Vec<Skip> = left_out.into_iter().filter(|s| at(s.provider) < at(answered)).chain(failed).collect();
+    skips.sort_by_key(|s| at(s.provider));
+    skips
 }
 
 /// Starts a new conversation.
@@ -110,11 +163,14 @@ pub fn open_link(app: AppHandle, url: String) -> Result<(), String> {
     app.opener().open_url(url, None::<&str>).map_err(|e| format!("주소를 열지 못했어요: {e}"))
 }
 
-/// Keeps a question with its answer; a question without an answer is not kept.
-fn remember(history: &mut Vec<ChatTurn>, question: &str, answer: &str) {
+/// Keeps a question with its answer, who gave it and its sources; a question without an answer is
+/// not kept. Only the last `CHAT_MEMORY_TURNS` stay, starting at a question.
+fn remember(history: &mut Vec<ChatTurn>, question: &str, answer: &ChatAnswer) {
     history.push(ChatTurn::question(question));
-    // Who answered and the sources are filled in when the chat picks its AI.
-    history.push(ChatTurn::answer(answer, "", Vec::new()));
+    let sources = answer.sources.iter().map(|s| s.url.clone()).collect();
+    history.push(ChatTurn::answer(&answer.text, answer.model, sources));
+    let over = history.len().saturating_sub(CHAT_MEMORY_TURNS);
+    history.drain(..over);
 }
 
 #[cfg(test)]
@@ -137,12 +193,34 @@ mod tests {
         assert_eq!(eval_line(&serde_json::json!({})), None);
     }
 
+    fn answer(text: &str) -> ChatAnswer {
+        ChatAnswer {
+            text: text.into(),
+            sources: vec![ai::Source { title: "poe2db.tw/a".into(), url: "https://poe2db.tw/a".into() }],
+            model: "Codex gpt-6.3-astra",
+            provider: ai::Provider::Codex,
+            skips: vec![],
+        }
+    }
+
     #[test]
-    fn history_keeps_whole_exchanges() {
+    fn history_keeps_who_answered_and_sources() {
         let mut h = Vec::new();
-        remember(&mut h, "질문", "답");
+        remember(&mut h, "질문", &answer("답"));
         assert_eq!(h.len(), 2);
-        assert_eq!(h[0].text, "질문");
-        assert_eq!(h[1].text, "답");
+        assert_eq!((h[0].text.as_str(), h[1].text.as_str()), ("질문", "답"));
+        assert_eq!(h[1].by.as_deref(), Some("Codex gpt-6.3-astra"));
+        assert_eq!(h[1].sources, ["https://poe2db.tw/a"]);
+    }
+
+    #[test]
+    fn memory_keeps_the_last_200_turns() {
+        let mut h = Vec::new();
+        for n in 0..150 {
+            remember(&mut h, &format!("질문 {n}"), &answer("답"));
+        }
+        assert_eq!(h.len(), CHAT_MEMORY_TURNS);
+        assert_eq!(h[0].role, coach_core::prompts::Role::User);
+        assert_eq!(h[0].text, "질문 50");
     }
 }

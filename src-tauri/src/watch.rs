@@ -1,5 +1,6 @@
 //! Following the agent folder's `builds` and the game's log, and delivering the cards log events raise.
 
+use crate::account_check;
 use crate::commands::{emit_progress, AppState};
 use crate::gamewin;
 use crate::store::{self, CardMode};
@@ -283,9 +284,15 @@ fn add_death_advice(app: &AppHandle, area_id: String, count: u32) {
     let request = death_advice_request(&plan, stage, &area_id, count);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        match ai::death_advice(request, &ai::CHAIN).await {
-            Ok(advice) => show_card(&app, &Card::RepeatedDeath { area_id, count, advice: Some(advice) }),
-            Err(e) => eprintln!("사망 조언을 받지 못했어요: {e:?}"),
+        match ai::death_advice(request, &account_check::auto_order(&app)).await {
+            Ok((advice, skips)) => {
+                account_check::refresh(&app, &ai::failed(&skips));
+                show_card(&app, &Card::RepeatedDeath { area_id, count, advice: Some(advice) })
+            }
+            Err(e) => {
+                account_check::refresh(&app, &e.failed());
+                eprintln!("사망 조언을 받지 못했어요: {e:?}")
+            }
         }
     });
 }

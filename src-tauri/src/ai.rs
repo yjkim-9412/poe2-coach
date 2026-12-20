@@ -407,6 +407,14 @@ pub enum CoachError {
 }
 
 impl CoachError {
+    /// The AIs that were asked and failed.
+    pub fn failed(&self) -> Vec<Provider> {
+        match self {
+            CoachError::NoTool => Vec::new(),
+            CoachError::Failed(tried) => tried.iter().map(|(p, _)| *p).collect(),
+        }
+    }
+
     pub fn message_ko(&self) -> String {
         match self {
             CoachError::NoTool => {
@@ -444,6 +452,11 @@ impl Skip {
     fn new(provider: Provider, reason: Reason) -> Skip {
         Skip { provider, label: provider.label(), reason }
     }
+}
+
+/// The AIs that were asked and failed, to be checked again.
+pub fn failed(skips: &[Skip]) -> Vec<Provider> {
+    skips.iter().filter(|s| matches!(s.reason, Reason::Failed { .. })).map(|s| s.provider).collect()
 }
 
 /// Which AIs to ask, in order, and the ones left out (spec 2026-12-20 5.6). A chosen AI is the only
@@ -559,9 +572,9 @@ async fn evaluate_item_with<R: Runner>(
     runner: &R,
     r: ItemEvalRequest,
     order: &[Provider],
-) -> Result<(ItemVerdict, Provider), CoachError> {
+) -> Result<(ItemVerdict, Provider, Vec<Skip>), CoachError> {
     let accept = |text: &str| parse_verdict(text).map(|v| sanitize_verdict(v, &r.allowed_orbs));
-    ask_chain(runner, &Ask::item(&r), QUICK, order, |_| {}, accept).await.map(|(v, p, _)| (v, p))
+    ask_chain(runner, &Ask::item(&r), QUICK, order, |_| {}, accept).await
 }
 
 async fn chat_with<R: Runner>(
@@ -575,13 +588,16 @@ async fn chat_with<R: Runner>(
 }
 
 /// Item evaluation (spec 6.6 #5), with any orb not on the list turned into "없음".
-pub async fn evaluate_item(r: ItemEvalRequest, order: &[Provider]) -> Result<(ItemVerdict, Provider), CoachError> {
+pub async fn evaluate_item(
+    r: ItemEvalRequest,
+    order: &[Provider],
+) -> Result<(ItemVerdict, Provider, Vec<Skip>), CoachError> {
     evaluate_item_with(&Cli, r, order).await
 }
 
 /// A sentence or two for the repeated-death card (spec 6.5).
-pub async fn death_advice(r: TextRequest, order: &[Provider]) -> Result<String, CoachError> {
-    ask_chain(&Cli, &Ask::text(&r), QUICK, order, |_| {}, |t| Ok(t.trim().to_string())).await.map(|(t, _, _)| t)
+pub async fn death_advice(r: TextRequest, order: &[Provider]) -> Result<(String, Vec<Skip>), CoachError> {
+    ask_chain(&Cli, &Ask::text(&r), QUICK, order, |_| {}, |t| Ok(t.trim().to_string())).await.map(|(t, _, s)| (t, s))
 }
 
 /// A chat answer (spec 6.7). Text arrives through `on` as it comes.
@@ -894,7 +910,7 @@ mod tests {
             user: "아이템".into(),
             allowed_orbs: vec!["카오스 오브".into()],
         };
-        let (v, p) = block_on(evaluate_item_with(&script, r, &CHAIN)).unwrap();
+        let (v, p, _) = block_on(evaluate_item_with(&script, r, &CHAIN)).unwrap();
         assert_eq!(p, Provider::Codex);
         assert_eq!(v.orb, "없음", "an orb not on the list is dropped");
     }

@@ -1,5 +1,6 @@
 //! The item-evaluation key (F2 by default; spec 6.6 and 6.10).
 
+use crate::account_check;
 use crate::ai;
 use crate::commands::AppState;
 use crate::store::{self, CardMode};
@@ -184,8 +185,9 @@ pub fn on_eval_pressed(app: &AppHandle, overlay_was_hidden: bool) {
     let build = selected.map(|(file, _)| file);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let card = match ai::evaluate_item(request, &ai::CHAIN).await {
-            Ok((verdict, by)) => {
+        let card = match ai::evaluate_item(request, &account_check::auto_order(&app)).await {
+            Ok((verdict, by, skips)) => {
+                account_check::refresh(&app, &ai::failed(&skips));
                 let record = serde_json::json!({
                     "build": build, "stage": stage_title, "item": item, "openSlots": open_slots, "verdict": verdict,
                     "model": by.label(), "key": key,
@@ -197,7 +199,10 @@ pub fn on_eval_pressed(app: &AppHandle, overlay_was_hidden: bool) {
                 let _ = app.emit("items-changed", ());
                 Card::ItemResult { verdict, open_slots, reused: false }
             }
-            Err(e) => error_card(&e.message_ko()),
+            Err(e) => {
+                account_check::refresh(&app, &e.failed());
+                error_card(&e.message_ko())
+            }
         };
         show(&app, card, generation);
     });

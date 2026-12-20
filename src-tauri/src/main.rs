@@ -100,6 +100,7 @@ fn main() {
             commands::open_in_solved_exile,
             commands::get_settings,
             commands::save_settings,
+            commands::set_chat_ai,
             commands::list_events,
             commands::list_item_evals,
             account_check::ai_accounts,

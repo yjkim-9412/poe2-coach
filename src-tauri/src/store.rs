@@ -1,6 +1,7 @@
 //! What the app keeps between runs, in its data folder (`%APPDATA%\com.poe2coach.app`):
 //! `settings.json`, `state.json` and `history/events-YYYY-MM-DD.jsonl`.
 
+use crate::ai::Provider;
 use crate::overlay::Corner;
 use coach_core::progress::Marks;
 use serde::de::DeserializeOwned;
@@ -21,6 +22,29 @@ pub enum CardMode {
     Toast,
 }
 
+/// Which AI answers the chat (spec 2026-12-20 5.4). Auto asks Claude, Codex, then agy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChatAi {
+    #[default]
+    Auto,
+    Claude,
+    Codex,
+    Agy,
+}
+
+impl ChatAi {
+    /// The AI picked by hand, or `None` on auto.
+    pub fn provider(self) -> Option<Provider> {
+        match self {
+            ChatAi::Auto => None,
+            ChatAi::Claude => Some(Provider::Claude),
+            ChatAi::Codex => Some(Provider::Codex),
+            ChatAi::Agy => Some(Provider::Agy),
+        }
+    }
+}
+
 /// Missing fields take their defaults, so older settings files keep working.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -34,6 +58,8 @@ pub struct Settings {
     pub character: Option<String>,
     /// File name in the agent folder's `builds`.
     pub selected_build: Option<String>,
+    /// Set from the chat tab only.
+    pub chat_ai: ChatAi,
 }
 
 impl Default for Settings {
@@ -46,6 +72,7 @@ impl Default for Settings {
             card_mode: CardMode::default(),
             character: None,
             selected_build: None,
+            chat_ai: ChatAi::Auto,
         }
     }
 }
@@ -165,6 +192,15 @@ mod tests {
         assert_eq!(s.hotkey_toggle, "F3");
         assert_eq!(s.log_path, PathBuf::from(DEFAULT_LOG_PATH));
         assert_eq!(s.card_mode, CardMode::Overlay);
+    }
+
+    #[test]
+    fn older_settings_default_chat_ai_to_auto() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("settings.json"), r#"{"corner":"top_left"}"#).unwrap();
+        assert_eq!(load_settings(dir.path()).chat_ai, ChatAi::Auto);
+        std::fs::write(dir.path().join("settings.json"), r#"{"chat_ai":"codex"}"#).unwrap();
+        assert_eq!(load_settings(dir.path()).chat_ai, ChatAi::Codex);
     }
 
     #[test]

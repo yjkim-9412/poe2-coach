@@ -247,7 +247,19 @@ pub fn save_settings(app: AppHandle, state: State<'_, AppState>, settings: Setti
     crate::set_toggle_hotkey(&app, &settings.hotkey_toggle)?;
     crate::hotkeys::set_eval_hotkey(&app, &settings.hotkey_eval)?;
     crate::set_corner(&app, settings.corner);
-    state.update_settings(|s| *s = settings)
+    state.update_settings(|s| *s = keep_chat_ai(settings, s))
+}
+
+/// The settings tab's save carries the chat AI it loaded, which may be older than the chat tab's
+/// pick: that one stays.
+fn keep_chat_ai(incoming: Settings, current: &Settings) -> Settings {
+    Settings { chat_ai: current.chat_ai, ..incoming }
+}
+
+/// The chat tab's AI pick.
+#[tauri::command]
+pub fn set_chat_ai(state: State<'_, AppState>, ai: crate::store::ChatAi) -> Result<(), String> {
+    state.update_settings(|s| s.chat_ai = ai)
 }
 
 /// Whether two hotkey texts name the same key, such as "Ctrl+F2" and "control+f2".
@@ -274,6 +286,15 @@ pub fn list_events(state: State<'_, AppState>, day: String) -> Vec<serde_json::V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saving_settings_keeps_the_chosen_chat_ai() {
+        let current = Settings { chat_ai: crate::store::ChatAi::Agy, ..Settings::default() };
+        let incoming = Settings { hotkey_eval: "F4".into(), ..Settings::default() };
+        let kept = keep_chat_ai(incoming, &current);
+        assert_eq!(kept.chat_ai, crate::store::ChatAi::Agy);
+        assert_eq!(kept.hotkey_eval, "F4");
+    }
 
     fn plan_with_code(code: Option<&str>) -> ResolvedPlan {
         let mut plan: coach_core::plan::BuildPlan = serde_json::from_str(coach_core::agents::EXAMPLE_PLAN).unwrap();
