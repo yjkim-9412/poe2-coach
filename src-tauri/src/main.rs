@@ -102,6 +102,7 @@ fn main() {
             commands::get_roadmap,
             commands::open_in_solved_exile,
             commands::get_settings,
+            commands::get_selected_build,
             commands::save_settings,
             commands::set_chat_ai,
             commands::list_events,

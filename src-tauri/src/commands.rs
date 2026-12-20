@@ -48,9 +48,15 @@ pub struct AppState {
 impl AppState {
     pub fn new(data_dir: PathBuf, builds_dir: Option<PathBuf>, roster: Roster) -> Self {
         let dir = Self::dir_of(&data_dir, &roster);
+        let settings = store::load_settings(&data_dir);
+        let character = if roster.current.is_some() {
+            characters::load_character_file(&dir)
+        } else {
+            CharacterFile { selected_build: settings.selected_build.clone(), ..CharacterFile::default() }
+        };
         AppState {
-            settings: Mutex::new(store::load_settings(&data_dir)),
-            character: Mutex::new(characters::load_character_file(&dir)),
+            settings: Mutex::new(settings),
+            character: Mutex::new(character),
             stored: Mutex::new(store::load_state(&dir)),
             roster: Mutex::new(roster),
             builds: Mutex::new(Catalog::default()),
@@ -61,13 +67,17 @@ impl AppState {
     }
 
     /// Where the current character's records are: `state.json`, `gear.json`, `character.json`, `history/`.
-    /// A start with no readable roster uses a folder of its own, so the move is redone from the old files next time.
+    /// After a failed move it is `data_dir` itself.
     pub fn char_dir(&self) -> PathBuf {
         Self::dir_of(&self.data_dir, &self.roster.lock().unwrap())
     }
 
     fn dir_of(data_dir: &std::path::Path, roster: &Roster) -> PathBuf {
-        characters::char_dir(data_dir, roster.current.as_deref().unwrap_or("_pending"))
+        // No current character means the move failed: this run keeps working in the old layout, and the next start retries.
+        match roster.current.as_deref() {
+            Some(id) => characters::char_dir(data_dir, id),
+            None => data_dir.to_path_buf(),
+        }
     }
 
     /// The selected build's file name and plan, when it is in the folder and has no errors.
@@ -143,6 +153,12 @@ pub fn select_build(app: AppHandle, state: State<'_, AppState>, file: String) ->
     Ok(())
 }
 
+/// The current character's selected build file name.
+#[tauri::command]
+pub fn get_selected_build(state: State<'_, AppState>) -> Option<String> {
+    state.character.lock().unwrap().selected_build.clone()
+}
+
 #[tauri::command]
 pub fn get_plan(state: State<'_, AppState>) -> Option<ResolvedPlan> {
     state.selected_plan().map(|(_, p)| ResolvedPlan::clone(&p))
@@ -188,9 +204,10 @@ pub fn set_level(app: AppHandle, state: State<'_, AppState>, level: u8) -> Resul
 
 fn mark(state: &AppState, edit: impl FnOnce(&mut Marks)) -> Result<(), String> {
     let file = state.character.lock().unwrap().selected_build.clone().ok_or("빌드를 먼저 골라 주세요.")?;
+    let dir = state.char_dir();
     let mut stored = state.stored.lock().unwrap();
     edit(stored.marks.entry(file).or_default());
-    store::save_state(&state.char_dir(), &stored).map_err(|e| format!("완료 표시를 저장하지 못했어요: {e}"))
+    store::save_state(&dir, &stored).map_err(|e| format!("완료 표시를 저장하지 못했어요: {e}"))
 }
 
 fn set_done(set: &mut std::collections::HashSet<String>, id: String, done: bool) {

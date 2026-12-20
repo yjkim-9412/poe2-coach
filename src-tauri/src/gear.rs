@@ -174,8 +174,9 @@ fn payload(app: &AppHandle) -> GearPayload {
     }
 }
 
-fn save(app: &AppHandle, store: &GearStore) {
-    if let Err(e) = store.save(&app.state::<AppState>().char_dir()) {
+/// `dir` is the character's folder, found before the store is locked (the locks are never nested).
+fn save(dir: &Path, store: &GearStore) {
+    if let Err(e) = store.save(dir) {
         eprintln!("장비 목록을 저장하지 못했어요: {e}");
     }
 }
@@ -223,6 +224,7 @@ fn sync(app: &AppHandle, source: SyncSource, text: Result<String, GearError>) ->
         (l > 0).then_some(l)
     };
     let gear = app.state::<Gear>();
+    let dir = app.state::<AppState>().char_dir();
     let (outcome, after) = {
         let mut store = gear.store.lock().unwrap();
         let outcome = match text.and_then(|t| read_gear(&t)) {
@@ -232,7 +234,7 @@ fn sync(app: &AppHandle, source: SyncSource, text: Result<String, GearError>) ->
                 None
             }
         };
-        save(app, &store);
+        save(&dir, &store);
         (outcome, store.settings.after)
     };
     if outcome.is_some() {
@@ -319,11 +321,12 @@ pub async fn gear_review(app: AppHandle, slot: GearSlot, again: bool) -> Result<
 
 #[tauri::command]
 pub fn gear_save_settings(app: AppHandle, settings: GearSettings) -> Result<GearPayload, String> {
+    let dir = app.state::<AppState>().char_dir();
     {
         let gear = app.state::<Gear>();
         let mut store = gear.store.lock().unwrap();
         store.settings = settings;
-        store.save(&app.state::<AppState>().char_dir()).map_err(|e| format!("설정을 저장하지 못했어요: {e}"))?;
+        store.save(&dir).map_err(|e| format!("설정을 저장하지 못했어요: {e}"))?;
     }
     Ok(emit_changed(&app))
 }
@@ -350,12 +353,13 @@ pub fn gear_save_evaluated(app: AppHandle, at: String) -> Result<String, String>
         .ok_or("저장할 평가를 찾지 못했어요.")?;
     let item = GearItem::from_evaluated(&record["item"]).ok_or("이 아이템은 장비로 저장할 수 없어요.")?;
     let plan = state.selected_plan().map(|(_, p)| p);
+    let dir = state.char_dir();
     let slot = {
         let gear = app.state::<Gear>();
         let mut store = gear.store.lock().unwrap();
         let slot = place(&store, plan.as_deref(), &item).ok_or("어느 부위에 끼는 아이템인지 알 수 없어요.")?;
         store.put_item(slot, item, now());
-        save(&app, &store);
+        save(&dir, &store);
         slot
     };
     emit_changed(&app);

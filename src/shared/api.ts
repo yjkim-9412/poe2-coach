@@ -24,6 +24,7 @@ export const api = {
   /** Copies the selected build's PoB code and opens Solved Exile in the browser. */
   openInSolvedExile: () => invoke<void>("open_in_solved_exile"),
   getSettings: () => invoke<Settings>("get_settings"),
+  getSelectedBuild: () => invoke<string | null>("get_selected_build"),
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
   listEvents: (day: string) => invoke<HistoryLine[]>("list_events", { day }),
   /** Newest first. */

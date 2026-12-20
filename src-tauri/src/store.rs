@@ -78,12 +78,12 @@ pub struct Settings {
     /// The level the `Level` mode turns detailed at.
     pub eval_level: u8,
     pub card_mode: CardMode,
-    /// Read from an old settings file for the move into the first character's folder (spec 6.8), never written.
-    /// The roster's current character is the one followed now.
-    #[serde(skip_serializing)]
+    /// Read from an old settings file for the move into the first character's folder (spec 6.8). Kept
+    /// in the file until the move has committed, then cleared; the roster's current character is followed now.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub character: Option<String>,
-    /// Read from an old settings file for the same move; the choice now lives in the character's `character.json`.
-    #[serde(skip_serializing)]
+    /// Read from an old settings file for the same move, kept and cleared the same way; the choice now lives in the character's `character.json`.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub selected_build: Option<String>,
     /// Set from the chat tab only.
     pub chat_ai: ChatAi,
@@ -295,17 +295,20 @@ mod tests {
     }
 
     #[test]
-    fn settings_no_longer_write_character_or_build() {
+    fn settings_write_the_old_character_and_build_only_while_they_are_set() {
         let dir = tempfile::tempdir().unwrap();
-        let s = Settings { character: Some("A".into()), selected_build: Some("b.json".into()), ..Settings::default() };
+        let mut s = Settings { character: Some("A".into()), selected_build: Some("b.json".into()), ..Settings::default() };
         save_settings(dir.path(), &s).unwrap();
-        let text = std::fs::read_to_string(dir.path().join("settings.json")).unwrap();
-        assert!(!text.contains("character") && !text.contains("selected_build"), "{text}");
-        // An old file still loads them, for the move into the first character.
-        std::fs::write(dir.path().join("settings.json"), r#"{"character":"A","selected_build":"b.json"}"#).unwrap();
-        let old = load_settings(dir.path());
-        assert_eq!(old.character.as_deref(), Some("A"));
-        assert_eq!(old.selected_build.as_deref(), Some("b.json"));
+        let json = |dir: &Path| serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(dir.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(json(dir.path())["character"], "A");
+        assert_eq!(json(dir.path())["selected_build"], "b.json");
+        assert_eq!(load_settings(dir.path()), s);
+        // Once the move committed they are cleared and the keys go.
+        s.character = None;
+        s.selected_build = None;
+        save_settings(dir.path(), &s).unwrap();
+        assert!(json(dir.path()).get("character").is_none());
+        assert!(json(dir.path()).get("selected_build").is_none());
     }
 
     #[test]

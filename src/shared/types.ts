@@ -287,7 +287,6 @@ export interface Settings {
   eval_level: number;
   card_mode: CardMode;
   character: string | null;
-  selected_build: string | null;
   /** Set from the chat tab. */
   chat_ai: ChatAi;
 }
