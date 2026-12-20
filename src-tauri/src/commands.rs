@@ -3,9 +3,9 @@
 use crate::hotkeys::EvalModeNow;
 use crate::characters::{self, Records};
 use crate::store::{self, CharacterFile, ItemEvalMode, Settings, State as Stored};
+use crate::switch::RosterWrites;
 use crate::watch::{BuildEntry, Catalog};
 use coach_core::buildfile::{build_planner_dir, to_build_file, write_build};
-use coach_core::log::Restored;
 use coach_core::plan::ResolvedPlan;
 use coach_core::gamedata::GameData;
 use coach_core::progress::{current_stage, ActKey, Marks, Progress};
@@ -23,11 +23,11 @@ use tauri_plugin_opener::OpenerExt;
 pub struct Tracking {
     /// `None` while no log file is found.
     pub log_path: Option<PathBuf>,
-    pub restored: Restored,
     pub progress: Progress,
-    /// Characters named in the log, most recent first. Shown on screen only, never sent anywhere.
-    pub characters_seen: Vec<String>,
 }
+
+/// The id used before any character is known, and to key memory in an old-layout run.
+const FIRST_ID: &str = "c1";
 
 /// Each lock is held briefly and never while taking another.
 pub struct AppState {
@@ -47,6 +47,8 @@ pub struct AppState {
     pub stored: Mutex<Stored>,
     pub builds: Mutex<Catalog>,
     pub tracking: Mutex<Tracking>,
+    /// Deferred roster writes (spec 6.3: at most once a minute).
+    pub roster_writes: Mutex<RosterWrites>,
 }
 
 impl AppState {
@@ -71,6 +73,7 @@ impl AppState {
             roster_read_only,
             builds: Mutex::new(Catalog::default()),
             tracking: Mutex::new(Tracking::default()),
+            roster_writes: Mutex::new(RosterWrites::default()),
             data_dir,
             builds_dir,
         }
@@ -86,16 +89,44 @@ impl AppState {
         if old_layout {
             return data_dir.to_path_buf();
         }
-        characters::char_dir(data_dir, roster.current.as_deref().unwrap_or("c1"))
+        characters::char_dir(data_dir, roster.current.as_deref().unwrap_or(FIRST_ID))
     }
 
-    /// Saves the roster; does nothing while it is read-only or the records are the old layout.
-    #[allow(dead_code)] // The switching task uses it.
+    /// The move to character folders failed this run: no switching, no registering, no `characters/` folder.
+    pub fn old_layout(&self) -> bool {
+        self.old_layout
+    }
+
+    /// The current character's id, which keys what is kept per character in memory (chat, gear reminders).
+    pub fn current_id(&self) -> String {
+        self.roster.lock().unwrap().current.clone().unwrap_or_else(|| FIRST_ID.to_string())
+    }
+
+    /// The folders whose saved AI reviews count: the current character's first, then the others' (spec 6.2).
+    pub fn review_dirs(&self) -> Vec<PathBuf> {
+        if self.old_layout {
+            return vec![self.data_dir.clone()];
+        }
+        let roster = self.roster.lock().unwrap().clone();
+        characters::review_dirs(&self.data_dir, &roster, roster.current.as_deref().unwrap_or(FIRST_ID))
+    }
+
+    /// The newest saved AI review for the question `key`, from any character's folder, the current one's first.
+    pub fn saved_review(&self, key: &str) -> Option<serde_json::Value> {
+        if self.old_layout {
+            return store::find_item_eval(&self.data_dir, key);
+        }
+        let roster = self.roster.lock().unwrap().clone();
+        characters::find_saved_review(&self.data_dir, &roster, roster.current.as_deref().unwrap_or(FIRST_ID), key)
+    }
+
+    /// Saves the roster; does nothing while it is read-only or the records are the old layout. The file is written
+    /// under the roster's lock, so of two writers the later state is always the one left.
     pub fn save_roster(&self) -> Result<(), String> {
         if self.roster_read_only || self.old_layout {
             return Ok(());
         }
-        let roster = self.roster.lock().unwrap().clone();
+        let roster = self.roster.lock().unwrap();
         characters::save_roster(&self.data_dir, &roster).map_err(|e| format!("캐릭터 목록을 저장하지 못했어요: {e}"))
     }
 
@@ -121,7 +152,6 @@ impl AppState {
             area_id: t.progress.area_id.clone(),
             act: t.progress.act,
             stage: plan.and_then(|(_, p)| current_stage(&p, t.progress.level)),
-            characters_seen: t.characters_seen.clone(),
         }
     }
 
@@ -147,7 +177,6 @@ pub struct ProgressView {
     pub act: Option<ActKey>,
     /// Index of the selected build's stage for the level.
     pub stage: Option<usize>,
-    pub characters_seen: Vec<String>,
 }
 
 pub fn emit_progress(app: &AppHandle) {
@@ -198,18 +227,6 @@ pub fn get_progress(state: State<'_, AppState>) -> ProgressView {
     state.progress_view()
 }
 
-/// Follows `name`, or the log's latest character with `None`. The level is known again at its next level-up.
-#[tauri::command]
-pub fn set_character(app: AppHandle, state: State<'_, AppState>, name: Option<String>) -> Result<(), String> {
-    state.update_settings(|s| s.character = name.clone())?;
-    {
-        let mut t = state.tracking.lock().unwrap();
-        t.progress = Progress::from_restored(&t.restored, name.as_deref());
-    }
-    emit_progress(&app);
-    Ok(())
-}
-
 /// For when the log has no level-up lines (spec 4.3 #2).
 #[tauri::command]
 pub fn set_level(app: AppHandle, state: State<'_, AppState>, level: u8) -> Result<(), String> {
@@ -221,7 +238,7 @@ pub fn set_level(app: AppHandle, state: State<'_, AppState>, level: u8) -> Resul
     Ok(())
 }
 
-fn mark(state: &AppState, edit: impl FnOnce(&mut Marks)) -> Result<(), String> {
+pub(crate) fn mark(state: &AppState, edit: impl FnOnce(&mut Marks)) -> Result<(), String> {
     let file = state.character.lock().unwrap().selected_build.clone().ok_or("빌드를 먼저 골라 주세요.")?;
     let dir = state.char_dir();
     let mut stored = state.stored.lock().unwrap();

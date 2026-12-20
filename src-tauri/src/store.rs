@@ -115,7 +115,6 @@ pub struct State {
 }
 
 /// How many deaths a character keeps.
-#[allow(dead_code)] // Used when deaths are recorded per character (later task).
 pub const DEATH_MARKS_KEPT: usize = 200;
 
 /// One death, to count the deaths of the current stage (the level range of the selected build's stage).
@@ -145,7 +144,6 @@ pub struct CharacterFile {
     pub pob: Option<PobLink>,
 }
 
-#[allow(dead_code)] // Used when deaths are recorded per character (later task).
 impl CharacterFile {
     /// Keeps only the latest `DEATH_MARKS_KEPT` deaths.
     pub fn add_death(&mut self, mark: DeathMark) {
@@ -157,6 +155,7 @@ impl CharacterFile {
     }
 
     /// Deaths at levels `from..=to`.
+    #[allow(dead_code)] // The character cards count this stage's deaths with it (Task 9).
     pub fn deaths_in(&self, from: u8, to: u8) -> usize {
         self.deaths.iter().filter(|d| (from..=to).contains(&d.level)).count()
     }

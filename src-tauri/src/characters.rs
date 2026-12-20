@@ -40,6 +40,20 @@ pub fn save_character_file(dir: &Path, file: &CharacterFile) -> io::Result<()> {
     store::save_json(&dir.join(CHARACTER_FILE), file)
 }
 
+/// The character folders to look in for a saved AI review: `current`'s first, then every other character's, archived
+/// ones too (their records stay).
+pub fn review_dirs(data_dir: &Path, roster: &Roster, current: &str) -> Vec<PathBuf> {
+    let others = roster.characters.iter().filter(|c| c.id != current).map(|c| char_dir(data_dir, &c.id));
+    std::iter::once(char_dir(data_dir, current)).chain(others).collect()
+}
+
+/// The newest saved AI review for the question `key`: the same item asked under the same build rules counts whichever
+/// character asked it, since the key already holds the build and the stage (spec 6.2). The current character's own
+/// records are looked at first.
+pub fn find_saved_review(data_dir: &Path, roster: &Roster, current: &str, key: &str) -> Option<serde_json::Value> {
+    review_dirs(data_dir, roster, current).iter().find_map(|dir| store::find_item_eval(dir, key))
+}
+
 /// Where the records are for this run.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Records {
@@ -690,6 +704,31 @@ mod tests {
         let again = migrate(dir.path(), &legacy(dir.path()), None).unwrap();
         assert_eq!(again.characters.len(), roster.characters.len());
         assert_eq!(text(char_dir(dir.path(), "c1").join("state.json")), "session records");
+    }
+
+    #[test]
+    fn saved_review_is_found_in_another_characters_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut roster = Roster::default();
+        for (id, name) in [("c1", "번개몽크"), ("c2", "얼음워리어"), ("c3", "TestChar")] {
+            roster.characters.push(CharacterRecord { id: id.into(), name: Some(name.into()), ..CharacterRecord::default() });
+        }
+        roster.characters[2].archived = true;
+        roster.current = Some("c1".into());
+        let eval = |id: &str, key: &str, n: u32| {
+            store::append_item_eval(&char_dir(dir.path(), id), &serde_json::json!({ "key": key, "n": n })).unwrap();
+        };
+        eval("c2", "asked-by-c2", 2);
+        eval("c3", "asked-by-archived-c3", 3);
+        eval("c2", "asked-by-both", 20);
+        eval("c1", "asked-by-both", 10);
+        let found = |key: &str| find_saved_review(dir.path(), &roster, "c1", key).map(|v| v["n"].as_u64().unwrap());
+        assert_eq!(found("asked-by-c2"), Some(2), "another character's answer to the same question is used");
+        assert_eq!(found("asked-by-archived-c3"), Some(3), "an archived character's records still count");
+        assert_eq!(found("asked-by-both"), Some(10), "the current character's own answer comes first");
+        assert_eq!(found("never-asked"), None);
+        let dirs = review_dirs(dir.path(), &roster, "c2");
+        assert_eq!(dirs, vec![char_dir(dir.path(), "c2"), char_dir(dir.path(), "c1"), char_dir(dir.path(), "c3")]);
     }
 
     #[test]

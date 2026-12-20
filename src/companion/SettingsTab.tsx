@@ -37,7 +37,6 @@ export function SettingsTab({ progress }: { progress: ProgressView | null }) {
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => setSettings({ ...settings, [key]: value });
   const run = async (action: Promise<void>, ok: string) => setMessage(await statusOf(action.then(() => ok)));
 
-  const characters = progress?.charactersSeen ?? [];
   return (
     <>
       <section className="section">
@@ -126,19 +125,6 @@ export function SettingsTab({ progress }: { progress: ProgressView | null }) {
               설정 저장
             </button>
           </div>
-
-          <label htmlFor="character">추적할 캐릭터</label>
-          <select id="character" value={settings.character ?? ""}
-            onChange={(e) => {
-              const name = e.target.value || null;
-              set("character", name);
-              void run(api.setCharacter(name), name ? `${name} 캐릭터를 추적해요.` : "로그의 최근 캐릭터를 자동으로 추적해요.");
-            }}>
-            <option value="">자동 추적 (로그의 최근 캐릭터)</option>
-            {[...new Set([...(settings.character ? [settings.character] : []), ...characters])].map((c) => (
-              <option key={c} value={c}>{c}</option>
-            ))}
-          </select>
 
           <span style={{ alignSelf: "start", paddingTop: 6 }}>AI 계정</span>
           <AccountsPanel />

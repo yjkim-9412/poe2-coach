@@ -142,6 +142,9 @@ pub struct Progress {
     /// Deaths per area since the app started.
     #[serde(skip)]
     deaths: HashMap<String, u32>,
+    /// The act is a saved one, not the log's: the next area line of an act raises no act card.
+    #[serde(skip)]
+    act_is_saved: bool,
 }
 
 impl Progress {
@@ -155,6 +158,20 @@ impl Progress {
             character,
             level,
             deaths: HashMap::new(),
+            act_is_saved: false,
+        }
+    }
+
+    /// Follows another character from here (spec 6.3). `saved_act` is `None` for a switch from the log: the area and
+    /// act stay the log's, since the same game session goes on. `Some` for a switch by hand: the character's saved act
+    /// is used, and the next area line of an act is taken without an act card. Deaths per area start over.
+    pub fn switch_character(&mut self, character: Option<String>, level: u8, saved_act: Option<ActKey>) {
+        self.character = character;
+        self.level = level;
+        self.deaths.clear();
+        if let Some(act) = saved_act {
+            self.act = Some(act);
+            self.act_is_saved = true;
         }
     }
 
@@ -177,8 +194,10 @@ impl Progress {
                 self.area_id = Some(area_id.clone());
                 let Some(act) = act_of(area_id) else { return Vec::new() };
                 let previous = self.act.replace(act);
-                // No card when the act was unknown: the app has just started, not the act.
-                if previous.is_none_or(|p| p == act) {
+                // No card when the act was unknown (the app has just started, not the act) or a saved one (the
+                // player switched by hand: this line is where the character really is).
+                let saved = std::mem::take(&mut self.act_is_saved);
+                if saved || previous.is_none_or(|p| p == act) {
                     return Vec::new();
                 }
                 let stage = plan.and_then(|p| Some(&p.stages[current_stage(p, self.level)?]));

@@ -15,7 +15,6 @@ use coach_core::prompts::{item_eval_request_detailed, slot_criteria, ItemEvalReq
 use coach_core::reading::read_item;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -243,7 +242,7 @@ fn evaluate(app: &AppHandle, generation: u64, detailed: bool) {
         return show(app, Card::ItemResult(Box::new(card)), generation);
     };
     let key = request_key(&request);
-    if let Some(verdict) = saved_verdict(&state.char_dir(), &key) {
+    if let Some(verdict) = state.saved_review(&key).and_then(verdict_of) {
         card.ai = AiPart::Answered { verdict, reused: true };
         return show(app, Card::ItemResult(Box::new(card)), generation);
     }
@@ -313,9 +312,9 @@ fn request_key(request: &ItemEvalRequest) -> String {
     hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The AI's answer saved for `key`, when there is one.
-pub fn saved_verdict(dir: &Path, key: &str) -> Option<ItemVerdict> {
-    serde_json::from_value(store::find_item_eval(dir, key)?["verdict"].take()).ok()
+/// The AI's answer in a saved evaluation record, when it has one.
+pub fn verdict_of(mut record: serde_json::Value) -> Option<ItemVerdict> {
+    serde_json::from_value(record["verdict"].take()).ok()
 }
 
 /// Decides from the clipboard text, the selected plan, the level (0 when unknown) and the mode.
@@ -485,6 +484,10 @@ Healthy Ruby Ring
     fn another_roll_or_the_next_stage_has_another_key() {
         assert_ne!(key_of(&BODY.replace("+25(20-29)", "+28(20-29)"), 10), key_of(BODY, 10));
         assert_ne!(key_of(STAFF, 10), key_of(STAFF, 40), "the next stage asks with other rules");
+    }
+
+    fn saved_verdict(dir: &std::path::Path, key: &str) -> Option<ItemVerdict> {
+        store::find_item_eval(dir, key).and_then(verdict_of)
     }
 
     #[test]

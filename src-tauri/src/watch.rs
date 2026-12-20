@@ -9,7 +9,8 @@ use coach_core::log::{parse_line, restore, LogEvent, LogTail, RESTORE_BYTES};
 use coach_core::plan::{load_plan, validate, Issue, ResolvedPlan};
 use crate::ai;
 use coach_core::judge::NO_SHORT_ORB;
-use coach_core::progress::{nearest_stage, ActKey, AiPart, Card, ItemCard, Progress};
+use crate::switch::{self, SwitchWhy};
+use coach_core::progress::{nearest_stage, ActKey, AiPart, Card, ItemCard};
 use coach_core::prompts::{death_advice_request, Fit, NO_ORB};
 use notify::{RecursiveMode, Watcher};
 use serde::Serialize;
@@ -186,9 +187,11 @@ fn find_log(app: &AppHandle) -> Option<PathBuf> {
     Some(found)
 }
 
-/// Follows the game log: restores where the player is, then turns new lines into cards.
+/// Follows the game log: restores where the player is, then turns new lines into cards. The first restore is the
+/// app's start (spec 6.4): it may switch to the character the log played last, or say which one the app started with.
 pub fn run_log(app: AppHandle) {
     let state = app.state::<AppState>();
+    let mut started = false;
     loop {
         let Some(path) = find_log(&app) else {
             if state.tracking.lock().unwrap().log_path.take().is_some() {
@@ -199,24 +202,30 @@ pub fn run_log(app: AppHandle) {
         };
         let restored = restore(&path, RESTORE_BYTES).unwrap_or_default();
         let tail = LogTail::open_at_end(&path);
-        {
-            let character = {
-                let roster = state.roster.lock().unwrap();
-                roster.current.as_deref().and_then(|id| roster.characters.iter().find(|c| c.id == id)).and_then(|c| c.name.clone())
-            };
-            let mut t = state.tracking.lock().unwrap();
-            t.log_path = Some(path.clone());
-            t.progress = Progress::from_restored(&restored, character.as_deref());
-            t.characters_seen = restored.names.iter().map(|n| n.name.clone()).collect();
-            t.restored = restored;
-        }
+        let start = switch::on_restore(&state, &restored, switch::now());
+        state.tracking.lock().unwrap().log_path = Some(path.clone());
+        let _ = app.emit("characters-changed", ());
         emit_progress(&app);
+        if !std::mem::replace(&mut started, true) {
+            match (start.switch_to, start.notice) {
+                (Some(id), _) => {
+                    if let Err(e) = switch::switch_to(&app, &id, SwitchWhy::Startup) {
+                        eprintln!("지난번에 한 캐릭터로 바꾸지 못했어요: {e}");
+                    }
+                }
+                (None, Some(notice)) => {
+                    let _ = app.emit("startup-notice", notice);
+                }
+                (None, None) => {}
+            }
+        }
         let Ok(mut tail) = tail else {
             std::thread::sleep(LOG_SEARCH_EVERY);
             continue;
         };
         loop {
             std::thread::sleep(LOG_POLL_EVERY);
+            switch::flush_due(&state, switch::now());
             if state.settings.lock().unwrap().log_path != path {
                 break; // The player chose another log.
             }
@@ -229,22 +238,19 @@ pub fn run_log(app: AppHandle) {
 }
 
 fn handle_event(app: &AppHandle, event: &LogEvent) {
-    let state = app.state::<AppState>();
-    let plan = state.selected_plan().map(|(_, p)| p);
-    let marks = state.selected_marks();
-    let cards = {
-        let mut t = state.tracking.lock().unwrap();
-        if let LogEvent::LevelUp { character, .. } | LogEvent::Death { character } = event {
-            if !t.characters_seen.contains(character) {
-                t.characters_seen.insert(0, character.clone());
-            }
-        }
-        t.progress.apply(event, plan.as_deref(), &marks)
-    };
-    for card in &cards {
+    let line = switch::on_line(&switch::Parts::of(app), event, switch::now(), &crate::gear::game_running);
+    if let Some(switched) = &line.switched {
+        switch::announce(app, switched);
+    }
+    for card in &line.cards {
         deliver(app, card);
     }
-    crate::gear::on_log_event(app, event);
+    if let Some(nudge) = line.nudge {
+        crate::gear::show_nudge(app, nudge);
+    }
+    if line.roster_changed {
+        let _ = app.emit("characters-changed", ());
+    }
     emit_progress(app);
 }
 
@@ -265,10 +271,15 @@ pub fn toast(app: &AppHandle, card: &Card) {
     let _ = app.notification().builder().title(title).body(body).show();
 }
 
+/// Keeps a card in the character's history of today, where the progress tab and the chat's context read it.
+pub(crate) fn record_card(dir: &Path, card: &Card) -> std::io::Result<()> {
+    store::append_event(dir, &serde_json::json!({ "kind": "card", "card": card }))
+}
+
 fn deliver(app: &AppHandle, card: &Card) {
     show_card(app, card);
     let state = app.state::<AppState>();
-    match store::append_event(&state.char_dir(), &serde_json::json!({ "kind": "card", "card": card })) {
+    match record_card(&state.char_dir(), card) {
         Ok(()) => {
             let _ = app.emit("history-changed", ());
         }

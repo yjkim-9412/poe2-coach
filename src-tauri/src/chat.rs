@@ -7,6 +7,7 @@ use crate::store;
 use crate::watch::{act_label, fit_label};
 use coach_core::progress::{nearest_stage, ActKey};
 use coach_core::prompts::{chat_request, ChatContext, ChatTurn, Fit};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use serde::Serialize;
@@ -33,11 +34,24 @@ pub enum ChatReply {
     },
 }
 
-/// The conversation so far, and whether an answer is on its way.
+/// The conversation so far with each character, by id (spec 6.2: in memory, one per character), and whether an
+/// answer is on its way.
 #[derive(Default)]
 pub struct ChatState {
-    history: Mutex<Vec<ChatTurn>>,
+    history: Mutex<HashMap<String, Vec<ChatTurn>>>,
     busy: AtomicBool,
+}
+
+impl ChatState {
+    /// The conversation with character `id`.
+    pub(crate) fn turns(&self, id: &str) -> Vec<ChatTurn> {
+        self.history.lock().unwrap().get(id).cloned().unwrap_or_default()
+    }
+
+    /// Keeps a question and its answer in the conversation with character `id`.
+    pub(crate) fn remember(&self, id: &str, question: &str, answer: &ChatAnswer) {
+        remember(self.history.lock().unwrap().entry(id.to_string()).or_default(), question, answer);
+    }
 }
 
 /// Lets the next question in when the answer ends, however it ends.
@@ -74,7 +88,7 @@ fn eval_line(eval: &serde_json::Value) -> Option<String> {
 }
 
 /// The situation the next question is asked in. The character name stays out.
-fn context(state: &AppState) -> (Option<std::sync::Arc<coach_core::plan::ResolvedPlan>>, ChatContext) {
+pub(crate) fn context(state: &AppState) -> (Option<std::sync::Arc<coach_core::plan::ResolvedPlan>>, ChatContext) {
     let plan = state.selected_plan().map(|(_, p)| p);
     let (level, area_id) = {
         let t = state.tracking.lock().unwrap();
@@ -113,10 +127,11 @@ pub async fn chat_send(app: AppHandle, question: String, retry_with: Option<Prov
     if let (Some(p), true) = (choice, order.is_empty()) {
         return Ok(failed(format!("{}에게 지금 물을 수 없어요.", p.label()), left_out));
     }
+    // The answer joins the conversation of the character it was asked for, even after a switch.
+    let id = app.state::<AppState>().current_id();
     let request = {
         let (plan, ctx) = context(&app.state::<AppState>());
-        let history = chat.history.lock().unwrap();
-        chat_request(plan.as_deref(), &ctx, &history, &question)
+        chat_request(plan.as_deref(), &ctx, &chat.turns(&id), &question)
     };
     let reply = ai::chat(request, &order, |d| {
         let _ = match d {
@@ -129,7 +144,7 @@ pub async fn chat_send(app: AppHandle, question: String, retry_with: Option<Prov
         Ok(mut answer) => {
             account_check::refresh(&app, &ai::failed(&answer.skips));
             answer.skips = ai::passed_over(left_out, answer.skips, answer.provider);
-            remember(&mut chat.history.lock().unwrap(), &question, &answer);
+            chat.remember(&id, &question, &answer);
             Ok(ChatReply::Answer(answer))
         }
         Err(e) => {
@@ -139,10 +154,11 @@ pub async fn chat_send(app: AppHandle, question: String, retry_with: Option<Prov
     }
 }
 
-/// Starts a new conversation.
+/// Starts a new conversation with the current character.
 #[tauri::command]
-pub fn chat_clear(state: tauri::State<'_, ChatState>) {
-    state.history.lock().unwrap().clear();
+pub fn chat_clear(chat: tauri::State<'_, ChatState>, state: tauri::State<'_, AppState>) {
+    let id = state.current_id();
+    chat.history.lock().unwrap().remove(&id);
 }
 
 /// Opens a cited page in the default browser. Only the sites the chat may search open.

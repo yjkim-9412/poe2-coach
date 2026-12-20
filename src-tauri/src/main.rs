@@ -11,6 +11,7 @@ mod gear;
 mod hotkeys;
 mod overlay;
 mod store;
+mod switch;
 mod watch;
 
 use commands::AppState;
@@ -20,7 +21,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WindowEvent};
+use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, RunEvent, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 /// How often the overlay looks for the game window and follows it.
@@ -92,7 +93,6 @@ fn main() {
             commands::get_plan,
             commands::send_to_game,
             commands::get_progress,
-            commands::set_character,
             commands::set_level,
             commands::get_marks,
             commands::mark_target,
@@ -177,8 +177,14 @@ fn main() {
                 }
             }
         })
-        .run(tauri::generate_context!())
-        .expect("POE2 AI 코치를 시작하지 못했어요");
+        .build(tauri::generate_context!())
+        .expect("POE2 AI 코치를 시작하지 못했어요")
+        .run(|app, event| {
+            // The current character's level and last play, held back for up to a minute, are written now (spec 6.3).
+            if let RunEvent::Exit = event {
+                switch::on_exit(app);
+            }
+        });
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {

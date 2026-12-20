@@ -12,7 +12,6 @@ export const api = {
   getPlan: () => invoke<ResolvedPlan | null>("get_plan"),
   sendToGame: () => invoke<string>("send_to_game"),
   getProgress: () => invoke<ProgressView>("get_progress"),
-  setCharacter: (name: string | null) => invoke<void>("set_character", { name }),
   setLevel: (level: number) => invoke<void>("set_level", { level }),
   getMarks: () => invoke<Marks>("get_marks"),
   markTarget: (nodeId: string, done: boolean) => invoke<void>("mark_target", { nodeId, done }),
@@ -53,7 +52,8 @@ export const api = {
 /**
  * Events the app sends: `card`, `item-card`, `item-card-close`, `items-changed`, `chat-delta`, `chat-restart`,
  * `builds-changed`, `progress-changed`, `history-changed` (a card was added to today's history), `ai-accounts`
- * (`AccountView[]`).
+ * (`AccountView[]`), `character-switched` (`CharacterSwitched`; the switch also sends the changed events of what the
+ * tabs show), `characters-changed` (the roster: seen names, levels, last play), `startup-notice` (`StartupNotice`).
  */
 export function onEvent<T>(name: string, handler: (payload: T) => void): Promise<UnlistenFn> {
   return listen<T>(name, (e) => handler(e.payload));

@@ -31,15 +31,38 @@ const SAVED_SCAN: usize = 2000;
 /// Sent with a [`GearPayload`] whenever the gear or its reminder changes.
 pub const GEAR_CHANGED: &str = "gear-changed";
 
-/// The app's gear: `gear.json` and the reminder state.
+/// The app's gear: the current character's `gear.json`, and each character's reminder state by id (spec 6.3: the
+/// reminders are kept per character and count only that character's level-ups).
 pub struct Gear {
     store: Mutex<GearStore>,
-    nudger: Mutex<Nudger>,
+    nudgers: Mutex<HashMap<String, Nudger>>,
 }
 
 impl Gear {
-    pub fn load(data_dir: &Path) -> Gear {
-        Gear { store: Mutex::new(GearStore::load(data_dir)), nudger: Mutex::new(Nudger::default()) }
+    /// `dir` is the current character's folder.
+    pub fn load(dir: &Path) -> Gear {
+        Gear { store: Mutex::new(GearStore::load(dir)), nudgers: Mutex::new(HashMap::new()) }
+    }
+
+    /// Takes another character's `gear.json`, read before the store is locked.
+    pub fn reload(&self, dir: &Path) {
+        let store = GearStore::load(dir);
+        *self.store.lock().unwrap() = store;
+    }
+
+    /// Character `id`'s reminder state.
+    fn nudger(&self, id: &str) -> Nudger {
+        self.nudgers.lock().unwrap().get(id).cloned().unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn store_now(&self) -> GearStore {
+        self.store.lock().unwrap().clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_store(&self, store: GearStore) {
+        *self.store.lock().unwrap() = store;
     }
 }
 
@@ -121,25 +144,31 @@ fn cache_key(ask: &GearAsk) -> String {
     hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Saved AI answers, newest first: by question key and by item key.
-fn saved_answers(dir: &Path) -> (HashMap<String, Answer>, HashMap<String, Answer>) {
+/// Saved AI answers, newest first: by question key from every folder in `dirs` (the current character's first, spec
+/// 6.2), and by item key from the current character's own records only.
+fn saved_answers(dirs: &[PathBuf]) -> (HashMap<String, Answer>, HashMap<String, Answer>) {
     let mut by_key = HashMap::new();
     let mut by_item = HashMap::new();
-    for record in store::list_item_evals(dir, SAVED_SCAN) {
-        let Some(answer) = Answer::of(&record) else { continue };
-        if let Some(key) = record["key"].as_str() {
-            by_key.entry(key.to_string()).or_insert_with(|| answer.clone());
-        }
-        let item_key = record["itemKey"].as_str().map(str::to_string).or_else(|| GearItem::from_evaluated(&record["item"]).map(|i| i.key()));
-        if let Some(item_key) = item_key {
-            by_item.entry(item_key).or_insert(answer);
+    for (i, dir) in dirs.iter().enumerate() {
+        for record in store::list_item_evals(dir, SAVED_SCAN) {
+            let Some(answer) = Answer::of(&record) else { continue };
+            if let Some(key) = record["key"].as_str() {
+                by_key.entry(key.to_string()).or_insert_with(|| answer.clone());
+            }
+            if i > 0 {
+                continue;
+            }
+            let item_key = record["itemKey"].as_str().map(str::to_string).or_else(|| GearItem::from_evaluated(&record["item"]).map(|i| i.key()));
+            if let Some(item_key) = item_key {
+                by_item.entry(item_key).or_insert(answer);
+            }
         }
     }
     (by_key, by_item)
 }
 
-fn reviews(dir: &Path, store: &GearStore, plan: &coach_core::plan::ResolvedPlan) -> BTreeMap<GearSlot, Review> {
-    let (by_key, by_item) = saved_answers(dir);
+fn reviews(dirs: &[PathBuf], store: &GearStore, plan: &coach_core::plan::ResolvedPlan) -> BTreeMap<GearSlot, Review> {
+    let (by_key, by_item) = saved_answers(dirs);
     GearSlot::ALL
         .into_iter()
         .filter_map(|slot| {
@@ -160,10 +189,10 @@ fn payload(app: &AppHandle) -> GearPayload {
     let store = app.state::<Gear>().store.lock().unwrap().clone();
     let view = gear_view(&store, plan.as_deref());
     let reviews = match (&plan, &view) {
-        (Some(plan), Some(_)) => reviews(&state.char_dir(), &store, plan),
+        (Some(plan), Some(_)) => reviews(&state.review_dirs(), &store, plan),
         _ => BTreeMap::new(),
     };
-    let nudger = app.state::<Gear>().nudger.lock().unwrap().clone();
+    let nudger = app.state::<Gear>().nudger(&state.current_id());
     GearPayload {
         view,
         last: store.last.clone(),
@@ -181,7 +210,7 @@ fn save(dir: &Path, store: &GearStore) {
     }
 }
 
-fn emit_changed(app: &AppHandle) -> GearPayload {
+pub(crate) fn emit_changed(app: &AppHandle) -> GearPayload {
     let p = payload(app);
     let _ = app.emit(GEAR_CHANGED, &p);
     p
@@ -225,6 +254,7 @@ fn sync(app: &AppHandle, source: SyncSource, text: Result<String, GearError>) ->
     };
     let gear = app.state::<Gear>();
     let dir = app.state::<AppState>().char_dir();
+    let id = app.state::<AppState>().current_id();
     let (outcome, after) = {
         let mut store = gear.store.lock().unwrap();
         let outcome = match text.and_then(|t| read_gear(&t)) {
@@ -238,7 +268,7 @@ fn sync(app: &AppHandle, source: SyncSource, text: Result<String, GearError>) ->
         (outcome, store.settings.after)
     };
     if outcome.is_some() {
-        gear.nudger.lock().unwrap().synced();
+        gear.nudgers.lock().unwrap().entry(id).or_default().synced();
     }
     let p = emit_changed(app);
     if let (Some(SyncOutcome::Changed { slots }), Some(view)) = (&outcome, &p.view) {
@@ -271,7 +301,7 @@ async fn review_slot(app: &AppHandle, slot: GearSlot, again: bool) -> Result<Rev
     let ask = review_request(&store, &plan, slot).ok_or("이 부위에는 리뷰할 장비가 없거나, 지금 레벨의 빌드 단계가 없어요.")?;
     let key = cache_key(&ask);
     if !again {
-        if let Some(answer) = store::find_item_eval(&state.char_dir(), &key).as_ref().and_then(Answer::of) {
+        if let Some(answer) = state.saved_review(&key).as_ref().and_then(Answer::of) {
             return Ok(Review::Saved(answer));
         }
     }
@@ -366,27 +396,34 @@ pub fn gear_save_evaluated(app: AppHandle, at: String) -> Result<String, String>
     Ok(slot.label_ko().to_string())
 }
 
-/// Called with each game log line the app reads (watch.rs): "다시 동기화할 때예요" when it is due.
-pub fn on_log_event(app: &AppHandle, event: &LogEvent) {
-    let gear = app.state::<Gear>();
+/// "다시 동기화할 때예요" for a log line of character `id`, the current one, when it is due. Only lines the progress
+/// applied come here (a party member's level-up never does). `level` is the progress's level after the line;
+/// `game_running` is asked only when a reminder could be due.
+pub(crate) fn nudge_for(gear: &Gear, id: &str, event: &LogEvent, level: u8, now: i64, game_running: &dyn Fn() -> bool) -> Option<Nudge> {
     let (settings, last) = {
         let store = gear.store.lock().unwrap();
         (store.settings.clone(), last_sync(&store))
     };
-    let level = app.state::<AppState>().tracking.lock().unwrap().progress.level;
     if level > 0 {
-        gear.nudger.lock().unwrap().set_level(level);
+        gear.nudgers.lock().unwrap().entry(id.to_string()).or_default().set_level(level);
     }
     // No reminder before a first sync or with both turned off: no need to look for the game window.
     if last.is_none() || !(settings.nudge_level || settings.nudge_town) {
-        return;
+        return None;
     }
-    let game_running = gamewin::find_game_window().is_some();
-    let nudge = gear.nudger.lock().unwrap().on_event(event, now(), game_running, &settings, last);
-    if let Some(nudge) = nudge {
-        show_toast(app, &GearToast::Nudge { nudge });
-        emit_changed(app);
-    }
+    let running = game_running();
+    gear.nudgers.lock().unwrap().entry(id.to_string()).or_default().on_event(event, now, running, &settings, last)
+}
+
+/// Shows a reminder over the game and on the sync bar.
+pub(crate) fn show_nudge(app: &AppHandle, nudge: Nudge) {
+    show_toast(app, &GearToast::Nudge { nudge });
+    emit_changed(app);
+}
+
+/// Whether the game is running, for the reminders.
+pub(crate) fn game_running() -> bool {
+    gamewin::find_game_window().is_some()
 }
 
 fn modified(path: &Path) -> Option<SystemTime> {
