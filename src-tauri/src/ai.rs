@@ -7,7 +7,7 @@ use crate::accounts::Reason;
 use coach_core::prompts::{
     parse_verdict, sanitize_verdict, ChatRequest, ItemEvalRequest, ItemVerdict, TextRequest, WEB_SEARCH_DOMAINS,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -15,7 +15,7 @@ use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::time::Instant;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
     Claude,
@@ -123,7 +123,7 @@ const QUICK: Limits = Limits { idle: Duration::from_secs(60), total: Duration::f
 const CHAT: Limits = Limits { idle: Duration::from_secs(120), total: Duration::from_secs(300) };
 
 /// Where the tools run: an empty folder of the app's own, so they find no files of the player's.
-fn work_dir() -> PathBuf {
+pub(crate) fn work_dir() -> PathBuf {
     std::env::temp_dir().join("poe2-coach-ai")
 }
 
@@ -280,7 +280,7 @@ impl Runner for Cli {
 }
 
 #[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// API-key variables that would make a tool bill an API account instead of the player's sign-in
 /// (spec 2026-12-20 5.3). The tools' own sign-in, such as CLAUDE_CODE_OAUTH_TOKEN, stays.
@@ -317,7 +317,7 @@ pub fn tool_command(exe: &Path, args: &[String], dir: &Path) -> tokio::process::
 }
 
 /// Ends a tool and whatever it started.
-async fn stop_tree(pid: Option<u32>) {
+pub(crate) async fn stop_tree(pid: Option<u32>) {
     let Some(pid) = pid else { return };
     let mut kill = tokio::process::Command::new("taskkill");
     kill.args(["/PID", &pid.to_string(), "/T", "/F"]).stdout(Stdio::null()).stderr(Stdio::null());
@@ -591,17 +591,6 @@ pub async fn chat(
     on: impl FnMut(ChatDelta<'_>) + Send,
 ) -> Result<ChatAnswer, CoachError> {
     chat_with(&Cli, r, order, on).await
-}
-
-/// Whether a tool is installed, for the settings screen.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ToolStatus {
-    pub name: &'static str,
-    pub found: bool,
-}
-
-pub fn status() -> Vec<ToolStatus> {
-    CHAIN.iter().map(|p| ToolStatus { name: p.label(), found: p.locate().is_some() }).collect()
 }
 
 #[cfg(test)]

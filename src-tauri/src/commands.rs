@@ -265,12 +265,6 @@ pub fn list_item_evals(state: State<'_, AppState>) -> Vec<serde_json::Value> {
     store::list_item_evals(&state.data_dir, crate::hotkeys::ITEMS_SHOWN)
 }
 
-/// Which of the AI tools are installed, in the order they are asked. Nothing is sent.
-#[tauri::command]
-pub fn ai_status() -> Vec<crate::ai::ToolStatus> {
-    crate::ai::status()
-}
-
 /// One day's events (`YYYY-MM-DD`), oldest first.
 #[tauri::command]
 pub fn list_events(state: State<'_, AppState>, day: String) -> Vec<serde_json::Value> {

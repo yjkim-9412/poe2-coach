@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod account_check;
 mod accounts;
 mod ai;
 mod chat;
@@ -101,7 +102,8 @@ fn main() {
             commands::save_settings,
             commands::list_events,
             commands::list_item_evals,
-            commands::ai_status,
+            account_check::ai_accounts,
+            account_check::ai_login,
             chat::chat_send,
             chat::chat_clear,
             chat::open_link,
@@ -127,6 +129,8 @@ fn main() {
             app.manage(hotkeys::EvalState::default());
             app.manage(hotkeys::Keys::default());
             app.manage(chat::ChatState::default());
+            app.manage(account_check::Accounts::default());
+            account_check::refresh(&handle, &ai::CHAIN);
             if let Err(e) = set_toggle_hotkey(&handle, &settings.hotkey_toggle) {
                 eprintln!("{e}");
             }
