@@ -132,10 +132,7 @@ fn main() {
             }
             let data_dir = app.path().app_data_dir()?;
             // The old single-character records move into the first character before anything reads them (spec 6.8).
-            let records = characters::prepare(&data_dir).unwrap_or_else(|e| {
-                eprintln!("기록을 캐릭터 폴더로 옮기지 못했어요. 이번에는 옛 위치에서 쓰고, 다음에 켤 때 다시 해 볼게요: {e}");
-                characters::Records::OldLayout
-            });
+            let records = characters::prepare(&data_dir);
             let state = AppState::new(data_dir, agent_dir.map(|d| d.join("builds")), records);
             let settings = state.settings.lock().unwrap().clone();
             app.manage(gear::Gear::load(&state.char_dir()));
