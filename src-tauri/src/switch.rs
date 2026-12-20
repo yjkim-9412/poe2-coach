@@ -529,18 +529,33 @@ fn touched(state: &AppState, now: i64) -> bool {
 /// Writes the roster with every change waiting for the minute. A failed write waits for the next minute. Whether it
 /// was written (a read-only roster counts: it is as written as it can be).
 fn write_now(state: &AppState, now: i64) -> bool {
-    save_now(state, now).inspect_err(|e| eprintln!("{e}")).is_ok()
-}
-
-/// [`write_now`], saying why it failed: for a change the player made, whose command reports it. The change stays in
-/// memory and is written with the next write.
-pub(crate) fn save_now(state: &AppState, now: i64) -> Result<(), String> {
     {
         let mut writes = state.roster_writes.lock().unwrap();
         writes.dirty = false;
         writes.last = Some(now);
     }
-    state.save_roster().inspect_err(|_| state.roster_writes.lock().unwrap().dirty = true)
+    match state.save_roster() {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("{e}");
+            state.roster_writes.lock().unwrap().dirty = true;
+            false
+        }
+    }
+}
+
+/// A change the player made to the roster (spec 6.5), written now with every change waiting
+/// ([`AppState::change_roster`]): kept only once written. Refused or not written, the roster in memory stays as it
+/// was and the changes that were waiting still wait.
+pub(crate) fn change_now<R>(state: &AppState, now: i64, change: impl FnOnce(&mut Roster) -> Result<R, String>) -> Result<R, String> {
+    let waiting = std::mem::take(&mut state.roster_writes.lock().unwrap().dirty);
+    let out = state.change_roster(change);
+    let mut writes = state.roster_writes.lock().unwrap();
+    match &out {
+        Ok(_) => writes.last = Some(now),
+        Err(_) => writes.dirty |= waiting,
+    }
+    out
 }
 
 /// Writes waiting changes once their minute is up; called as the log is read. Whether it wrote: the last plays held
@@ -1002,6 +1017,29 @@ Item Level: 20
         assert_eq!(gear::nudge_for(&w.gear, "c1", &level_up(A, 21), 21, 1000, &|| true), None);
         let b = gear::nudge_for(&w.gear, "c2", &level_up(B, 31), 31, 1001, &|| true);
         assert!(matches!(b, Some(Nudge { why: NudgeWhy::Level { gained: 21 }, .. })), "B's own line: {b:?}");
+    }
+
+    /// Fix round 1, M4: a roster change that cannot be written leaves the changes already waiting for the minute's
+    /// write still waiting, and adds none of its own.
+    #[test]
+    fn a_failed_roster_change_leaves_the_waiting_changes_waiting() {
+        let w = World::new(&[(A, 10), (B, 20)]);
+        characters::archive_in(&w.state, "c2", 1000).unwrap();
+        assert!(!w.state.roster_writes.lock().unwrap().dirty, "written");
+        w.state.roster.lock().unwrap().characters[0].level = 11;
+        w.state.roster_writes.lock().unwrap().dirty = true;
+        let roster_file = w.data.join("characters.json");
+        std::fs::remove_file(&roster_file).unwrap();
+        std::fs::create_dir_all(&roster_file).unwrap();
+        let never = |_: &Path| -> std::io::Result<()> { panic!("no folder is deleted") };
+        assert!(characters::delete_in(&w.state, "c2", 1001, &never, &never, &|| {}).is_err());
+        assert!(w.state.roster_writes.lock().unwrap().dirty, "c1's level still waits");
+        assert_eq!(w.record("c1").level, 11);
+        assert!(w.state.has_character("c2"));
+        std::fs::remove_dir(&roster_file).unwrap();
+        assert!(flush_due(&w.state, 1001 + WRITE_EVERY));
+        let disk = characters::load_roster(&w.data).unwrap();
+        assert_eq!((disk.characters[0].level, disk.characters.len()), (11, 2));
     }
 
     /// A restore of the log's end holds the switch gate from its roster read to setting the progress, so a manual

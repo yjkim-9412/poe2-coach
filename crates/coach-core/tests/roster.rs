@@ -20,6 +20,11 @@ fn roster() -> Roster {
     }
 }
 
+/// No folder stands where a new id would go.
+fn free(_: &str) -> bool {
+    false
+}
+
 fn level_up(name: &str) -> LogEvent {
     LogEvent::LevelUp { character: name.into(), class: "Monk".into(), level: 10 }
 }
@@ -115,39 +120,80 @@ fn first_registration_names_the_unknown_character() {
         characters: vec![record("c1", None, false)],
         ..Default::default()
     };
-    assert_eq!(r.register("A", Some("Monk"), 12), "c1");
+    assert_eq!(r.register("A", Some("Monk"), 12, Some("c1"), free), "c1");
     assert_eq!(r.by_name("A").unwrap().level, 12);
-    assert_eq!(r.register("B", None, 3), "c2");
-    assert_eq!(r.register("B", None, 9), "c2");
+    assert_eq!(r.register("B", None, 3, Some("c1"), free), "c2");
+    assert_eq!(r.register("B", None, 9, Some("c1"), free), "c2");
     assert_eq!(r.characters.len(), 2);
     assert_eq!(r.by_name("B").unwrap().level, 3);
 }
 
+/// A deleted character's folder may still be there (it went to the Recycle Bin and came back, or could not be
+/// deleted): its id is never given again, the highest one either, also after the roster is saved and read again.
 #[test]
 fn deleted_ids_are_not_reused() {
     let mut r = Roster::default();
-    assert_eq!(r.register("A", None, 1), "c1");
-    assert_eq!(r.register("B", None, 1), "c2");
+    assert_eq!(r.register("A", None, 1, None, free), "c1");
+    assert_eq!(r.register("B", None, 1, None, free), "c2");
     r.archive("c2").unwrap();
     r.remove("c2").unwrap();
-    assert_eq!(r.register("C", None, 1), "c2");
+    assert_eq!(r.register("C", None, 1, None, free), "c3", "c2, the highest, was deleted");
+    r.archive("c3").unwrap();
+    r.remove("c3").unwrap();
+    let mut r: Roster = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+    assert_eq!(r.register("D", None, 1, None, free), "c4", "kept across a save and a read");
     r.archive("c1").unwrap();
     r.remove("c1").unwrap();
-    assert_eq!(r.register("D", None, 1), "c3");
+    assert_eq!(r.register("E", None, 1, None, free), "c5");
+}
+
+/// A roster from before the high-water mark: the ids in it count.
+#[test]
+fn a_roster_without_the_mark_counts_its_ids() {
+    let mut r: Roster = serde_json::from_str(r#"{"current":"c1","characters":[{"id":"c1","name":"A"},{"id":"c7","name":"B"}]}"#).unwrap();
+    assert_eq!(r.last_number, 0);
+    assert_eq!(r.register("C", None, 1, Some("c1"), free), "c8");
+    assert_eq!(r.last_number, 8);
+}
+
+/// A folder `c<N>` already on disk belongs to some character the roster lost: a new character never takes it.
+#[test]
+fn a_new_id_skips_ids_whose_folder_is_there() {
+    let mut r = Roster::default();
+    assert_eq!(r.register("A", None, 1, None, free), "c1");
+    assert_eq!(r.register("B", None, 1, None, |id: &str| id == "c2" || id == "c3"), "c4");
+    assert_eq!(r.register("C", None, 1, None, free), "c5");
+}
+
+/// Spec 6.4 #6: only the current character, still unnamed, takes the first registered name. A roster rebuilt from
+/// folders has every record unnamed; the others are characters of unknown records, so a later name gets a new id.
+#[test]
+fn only_the_unnamed_current_character_takes_a_name() {
+    let mut r = Roster {
+        current: Some("c1".into()),
+        characters: vec![record("c1", None, false), record("c2", None, false)],
+        last_number: 2,
+        ..Default::default()
+    };
+    assert_eq!(r.register("A", Some("Monk"), 12, Some("c1"), free), "c1");
+    assert_eq!(r.register("B", None, 3, Some("c1"), free), "c3");
+    assert_eq!(r.characters.iter().find(|c| c.id == "c2").unwrap().name, None, "c2 stays unnamed");
+    let mut other = Roster { current: Some("c2".into()), characters: vec![record("c1", None, false), record("c2", Some("X"), false)], ..Default::default() };
+    assert_eq!(other.register("A", None, 1, Some("c2"), free), "c3", "c1 is not current: not named");
 }
 
 #[test]
 fn registering_removes_the_name_from_seen() {
     let mut r = Roster::default();
     r.note_seen("A", Some("Monk"), Some(5), 100);
-    r.register("A", Some("Monk"), 5);
+    r.register("A", Some("Monk"), 5, None, free);
     assert!(r.seen.is_empty());
 }
 
 #[test]
 fn seen_keeps_twenty_latest_and_skips_hidden_and_registered() {
     let mut r = Roster::default();
-    r.register("등록됨", None, 1);
+    r.register("등록됨", None, 1, None, free);
     r.hide("숨김");
     r.note_seen("등록됨", None, Some(1), 0);
     r.note_seen("숨김", None, Some(1), 0);

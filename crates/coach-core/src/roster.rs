@@ -45,6 +45,9 @@ pub struct Roster {
     pub characters: Vec<CharacterRecord>,
     pub seen: Vec<SeenRecord>,
     pub hidden: Vec<String>,
+    /// The highest id number ever given (`c<N>`), so a deleted character's id is never given again. 0 in rosters
+    /// from before it was kept: the ids in the list count then.
+    pub last_number: u32,
 }
 
 impl Default for Roster {
@@ -56,6 +59,7 @@ impl Default for Roster {
             characters: Vec::new(),
             seen: Vec::new(),
             hidden: Vec::new(),
+            last_number: 0,
         }
     }
 }
@@ -109,14 +113,15 @@ impl Roster {
     }
 
     /// Registers `name` and returns the character's id. A name already registered returns its id unchanged.
-    /// A character whose name is unknown takes the name; otherwise a new id is made.
-    pub fn register(&mut self, name: &str, class: Option<&str>, level: u8) -> String {
+    /// `current`, the character being played, takes the name while it has none (spec 6.4 #6); otherwise a new id is
+    /// made, past every id given before and every id `taken` says has a folder already.
+    pub fn register(&mut self, name: &str, class: Option<&str>, level: u8, current: Option<&str>, taken: impl Fn(&str) -> bool) -> String {
         if let Some(existing) = self.by_name(name) {
             return existing.id.clone();
         }
         self.seen.retain(|s| s.name != name);
         let class = class.map(str::to_string);
-        if let Some(unnamed) = self.characters.iter_mut().find(|c| c.name.is_none()) {
+        if let Some(unnamed) = self.characters.iter_mut().find(|c| c.name.is_none() && current == Some(c.id.as_str())) {
             unnamed.name = Some(name.to_string());
             if class.is_some() {
                 unnamed.class = class;
@@ -126,7 +131,7 @@ impl Roster {
             }
             return unnamed.id.clone();
         }
-        let id = format!("c{}", self.next_number());
+        let id = format!("c{}", self.next_number(taken));
         self.characters.push(CharacterRecord {
             id: id.clone(),
             name: Some(name.to_string()),
@@ -137,15 +142,16 @@ impl Roster {
         id
     }
 
-    /// One more than the highest number in any id, so a deleted character's id is not reused.
-    fn next_number(&self) -> u32 {
-        let highest = self
-            .characters
-            .iter()
-            .filter_map(|c| c.id.strip_prefix('c')?.parse::<u32>().ok())
-            .max()
-            .unwrap_or(0);
-        highest + 1
+    /// The number of a new id, kept as `last_number`: past the highest ever given and every id in the list, so a
+    /// deleted character's id is never given again, and past any id whose folder is `taken` (a leftover).
+    fn next_number(&mut self, taken: impl Fn(&str) -> bool) -> u32 {
+        let listed = self.characters.iter().filter_map(|c| c.id.strip_prefix('c')?.parse::<u32>().ok()).max();
+        let mut next = self.last_number.max(listed.unwrap_or(0)) + 1;
+        while taken(&format!("c{next}")) {
+            next += 1;
+        }
+        self.last_number = next;
+        next
     }
 
     /// Remembers an unregistered name from the log. Registered and hidden names are skipped; the latest 20 stay.

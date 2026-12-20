@@ -36,15 +36,18 @@ function Check({ gem, onMark }: { gem: Gem; onMark: (id: string, done: boolean) 
   );
 }
 
+/** `count`: the app's [equipped, all] (`Roadmap.gems`), the number the character cards show too; none while loading. */
 export function GemsView({
   plan,
   marks,
   level,
+  count,
   onMark,
 }: {
   plan: ResolvedPlan;
   marks: Marks;
   level: number;
+  count: [number, number] | null;
   onMark: (id: string, done: boolean) => void;
 }) {
   const icons = useIcons();
@@ -63,17 +66,14 @@ export function GemsView({
   const top = Math.max(2, level, ...levels);
   const at = (lv: number) => ((Math.max(1, lv) - 1) / (top - 1)) * 100;
   const fresh = gems.find((g) => g.status === "다음");
-  const doneCount = gems.filter((g) => g.status === "완료").length;
+  const counted = [count && `젬 ${count[0]}/${count[1]}`, nextLevel !== null && `다음은 레벨 ${nextLevel}`].filter(Boolean);
 
   return (
     <div className="rm-gems">
       <section className="rm-panel" aria-label="레벨별 젬">
         <div className="rm-panel-head">
           <h2>레벨별 해금 젬</h2>
-          <span className="small muted">
-            젬 {doneCount}/{gems.length}
-            {nextLevel !== null && ` · 다음은 레벨 ${nextLevel}`}
-          </span>
+          <span className="small muted">{counted.join(" · ")}</span>
         </div>
         <div className="rm-track">
           <div className="rm-track-line" />

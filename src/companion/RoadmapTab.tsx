@@ -134,7 +134,7 @@ export function RoadmapTab({ progress, onOpenBuilds }: { progress: ProgressView 
           onOpenPipeline={() => setView("pipe")}
         />
       )}
-      {view === "gems" && <GemsView plan={plan} marks={marks} level={level} onMark={markGem} />}
+      {view === "gems" && <GemsView plan={plan} marks={marks} level={level} count={roadmap?.gems ?? null} onMark={markGem} />}
       {view === "pipe" && (
         <Pipeline
           key={buildKey}

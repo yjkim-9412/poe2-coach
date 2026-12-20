@@ -134,12 +134,6 @@ impl AppState {
         self.old_layout
     }
 
-    /// `characters.json` could not be read this run: the roster is never written, so it is not changed either (a
-    /// switch still happens, in memory).
-    pub fn roster_read_only(&self) -> bool {
-        self.roster_read_only
-    }
-
     /// The current character's id, which keys what is kept per character in memory (chat, gear reminders).
     pub fn current_id(&self) -> String {
         self.slot.lock().unwrap().id.clone()
@@ -254,6 +248,24 @@ impl AppState {
         }
         let roster = self.roster.lock().unwrap();
         characters::save_roster(&self.data_dir, &roster).map_err(|e| format!("캐릭터 목록을 저장하지 못했어요: {e}"))
+    }
+
+    /// Changes the roster and writes it, both under the roster's lock: the change is kept only once written, with every
+    /// change waiting. Refused in an old-layout run and while the roster is read-only (it is never written then; a
+    /// switch still happens, in memory).
+    pub fn change_roster<R>(&self, change: impl FnOnce(&mut Roster) -> Result<R, String>) -> Result<R, String> {
+        if self.old_layout {
+            return Err(characters::OLD_LAYOUT_ROSTER.into());
+        }
+        if self.roster_read_only {
+            return Err(characters::READ_ONLY_ROSTER.into());
+        }
+        let mut roster = self.roster.lock().unwrap();
+        let mut next = roster.clone();
+        let out = change(&mut next)?;
+        characters::save_roster(&self.data_dir, &next).map_err(|e| format!("캐릭터 목록을 저장하지 못했어요: {e}"))?;
+        *roster = next;
+        Ok(out)
     }
 
     /// The selected build's file name and plan, when it is in the folder and has no errors.

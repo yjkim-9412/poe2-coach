@@ -281,7 +281,8 @@ fn rebuild_from_folders(data_dir: &Path) -> Option<Roster> {
     numbers.dedup();
     let first = numbers.first()?;
     let characters = numbers.iter().map(|n| CharacterRecord { id: format!("c{n}"), ..CharacterRecord::default() }).collect();
-    Some(Roster { current: Some(format!("c{first}")), characters, ..Roster::default() })
+    let last_number = numbers.last().copied().unwrap_or_default();
+    Some(Roster { current: Some(format!("c{first}")), characters, last_number, ..Roster::default() })
 }
 
 /// The roster with the first character: the settings' name, else the log's last level-up character, else none.
@@ -877,6 +878,8 @@ const SEEN_FIRST: &str = "로그에서 본 이름이 있어요. 그 이름으로
 const REGISTERED: &str = "이미 등록한 이름이에요.";
 /// Said for hiding a registered name: it is archived instead.
 const HIDE_REGISTERED: &str = "등록한 캐릭터는 숨길 수 없어요. 보관해 주세요.";
+/// Said for deleting a record whose id names no character folder (`c<digits>`): a hand-edited `characters.json`.
+const BAD_ID: &str = "이 캐릭터는 기록 폴더 이름이 올바르지 않아 지울 수 없어요.";
 /// Said for deleting the current character.
 const DELETE_CURRENT: &str = "지금 하는 캐릭터는 지울 수 없어요. 다른 캐릭터로 바꾼 뒤 보관해 주세요.";
 
@@ -1055,10 +1058,12 @@ pub async fn unarchive_character(app: AppHandle, id: String) -> Result<(), Strin
 #[tauri::command]
 pub async fn delete_character(app: AppHandle, id: String) -> Result<(), String> {
     blocking(app, move |app| {
-        let deleted = delete_in(&app.state::<AppState>(), &id, switch::now(), &to_recycle_bin, &|dir| std::fs::remove_dir_all(dir));
-        if deleted.is_ok() || !app.state::<AppState>().has_character(&id) {
+        let forget = || {
             app.state::<ChatState>().forget(&id);
             app.state::<Gear>().forget(&id);
+        };
+        let deleted = delete_in(&app.state::<AppState>(), &id, switch::now(), &to_recycle_bin, &|dir| std::fs::remove_dir_all(dir), &forget);
+        if deleted.is_ok() || !app.state::<AppState>().has_character(&id) {
             changed(app);
         }
         deleted
@@ -1106,22 +1111,10 @@ fn registered(app: &AppHandle) {
     gear::emit_changed(app);
 }
 
-/// Refused in an old-layout run and while the roster is read-only: the change could not be kept.
-fn can_change_roster(state: &AppState) -> Result<(), String> {
-    if state.old_layout() {
-        return Err(OLD_LAYOUT_ROSTER.into());
-    }
-    if state.roster_read_only() {
-        return Err(READ_ONLY_ROSTER.into());
-    }
-    Ok(())
-}
-
 /// Registers `name`, listed in '로그에서 본 이름', with the class and level the log showed (spec 6.5), then looks for its
-/// PoB file in `files` (spec 6.6). The current character stays; a character with no name yet takes this one with
-/// its records (spec 6.4 #6), and the progress follows that name. A name registered already gives its id. The id.
+/// PoB file in `files` (spec 6.6). The current character stays; while it has no name yet it takes this one with its
+/// records (spec 6.4 #6), and the progress follows that name. A name registered already gives its id. The id.
 pub(crate) fn register_seen(state: &AppState, name: &str, now: i64, files: &[PobFile]) -> Result<String, String> {
-    can_change_roster(state)?;
     register(state, name, now, files, Registered::Id, |roster| {
         let seen = roster.seen.iter().find(|s| s.name == name).ok_or(NOT_SEEN)?;
         Ok((seen.class.clone(), seen.level))
@@ -1131,7 +1124,6 @@ pub(crate) fn register_seen(state: &AppState, name: &str, now: i64, files: &[Pob
 /// [직접 적어서 등록]: `name`, `class` and `level` written by the player, only while '로그에서 본 이름' lists nothing
 /// (spec 6.5). Otherwise as [`register_seen`]; a name registered already is refused.
 pub(crate) fn register_manual_in(state: &AppState, name: &str, class: &str, level: u8, now: i64, files: &[PobFile]) -> Result<String, String> {
-    can_change_roster(state)?;
     let (name, class) = (name.trim(), class.trim());
     if name.is_empty() || class.is_empty() || !(1..=100).contains(&level) {
         return Err("이름과 직업을 적고 레벨은 1부터 100 사이로 적어 주세요.".into());
@@ -1154,8 +1146,9 @@ enum Registered {
 }
 
 /// Registers `name` with the class and level `checked` gives, under the switch gate (the lock rule, `AppState`): the
-/// roster, and the progress when the current character takes its first name; the roster is written now. Its folder is
-/// made by its first save. Then, without the gate, its PoB file is looked for.
+/// roster, written now, then the progress when the current character takes its first name. A new id is never one given
+/// before nor one whose folder is there (a deleted character's that stayed); the folder is made by its first save.
+/// Then, without the gate, its PoB file is looked for. Nothing changes when the roster cannot be written.
 fn register(
     state: &AppState,
     name: &str,
@@ -1166,17 +1159,21 @@ fn register(
 ) -> Result<String, String> {
     let id = {
         let _gate = state.switch_gate.lock().unwrap();
-        let (id, level) = {
-            let mut roster = state.roster.lock().unwrap();
-            let (class, level) = match (roster.by_name(name), again) {
-                (Some(c), Registered::Id) => return Ok(c.id.clone()),
-                (Some(_), Registered::Refused) => return Err(REGISTERED.into()),
-                (None, _) => checked(&mut roster)?,
-            };
-            let id = roster.register(name, class.as_deref(), level);
+        // Only registering changes names, always under the gate: what is read here holds to the write.
+        let known = state.roster.lock().unwrap().by_name(name).map(|c| c.id.clone());
+        match (known, again) {
+            (Some(id), Registered::Id) => return Ok(id),
+            (Some(_), Registered::Refused) => return Err(REGISTERED.into()),
+            (None, _) => {}
+        }
+        let current = state.current_id();
+        let (id, level) = switch::change_now(state, now, |roster| {
+            let (class, level) = checked(roster)?;
+            let has_folder = |id: &str| char_dir(&state.data_dir, id).exists();
+            let id = roster.register(name, class.as_deref(), level, Some(&current), has_folder);
             let level = roster.characters.iter().find(|c| c.id == id).map_or(level, |c| c.level);
-            (id, level)
-        };
+            Ok((id, level))
+        })?;
         {
             let mut t = state.tracking.lock().unwrap();
             if t.id == id && t.progress.character.as_deref() != Some(name) {
@@ -1184,7 +1181,6 @@ fn register(
                 t.progress.level = level;
             }
         }
-        switch::save_now(state, now)?;
         id
     };
     auto_link_in(state, &id, files, GameData::bundled());
@@ -1192,15 +1188,13 @@ fn register(
 }
 
 pub(crate) fn hide_name_in(state: &AppState, name: &str, now: i64) -> Result<(), String> {
-    can_change_roster(state)?;
-    {
-        let mut roster = state.roster.lock().unwrap();
+    switch::change_now(state, now, |roster| {
         if roster.by_name(name).is_some() {
             return Err(HIDE_REGISTERED.into());
         }
         roster.hide(name);
-    }
-    switch::save_now(state, now)
+        Ok(())
+    })
 }
 
 /// The hidden names are listed again when the log next shows them.
@@ -1210,66 +1204,64 @@ pub(crate) fn show_hidden_in(state: &AppState, now: i64) -> Result<(), String> {
 
 /// Under the switch gate, so the character cannot become current meanwhile (spec 6.5).
 pub(crate) fn archive_in(state: &AppState, id: &str, now: i64) -> Result<(), String> {
-    can_change_roster(state)?;
     let _gate = state.switch_gate.lock().unwrap();
-    {
-        let mut roster = state.roster.lock().unwrap();
+    switch::change_now(state, now, |roster| {
         if !roster.characters.iter().any(|c| c.id == id) {
             return Err(UNKNOWN.into());
         }
-        roster.archive(id)?;
-    }
-    switch::save_now(state, now)
+        roster.archive(id).map_err(String::from)
+    })
 }
 
 pub(crate) fn unarchive_in(state: &AppState, id: &str, now: i64) -> Result<(), String> {
-    can_change_roster(state)?;
-    {
-        let mut roster = state.roster.lock().unwrap();
+    switch::change_now(state, now, |roster| {
         if !roster.characters.iter().any(|c| c.id == id) {
             return Err(UNKNOWN.into());
         }
         roster.unarchive(id);
-    }
-    switch::save_now(state, now)
+        Ok(())
+    })
 }
 
-/// Changes the roster with `change` and writes it now. A change that cannot be written stays in memory and goes with
-/// the next write; the error says it was not written.
+/// Changes the roster with `change` and writes it now; nothing changes when it cannot be written.
 pub(crate) fn set_roster_flag(state: &AppState, now: i64, change: impl FnOnce(&mut Roster)) -> Result<(), String> {
-    can_change_roster(state)?;
-    change(&mut state.roster.lock().unwrap());
-    switch::save_now(state, now)
+    switch::change_now(state, now, |roster| {
+        change(roster);
+        Ok(())
+    })
 }
 
-/// Deletes archived character `id` (spec 6.5): the roster is written without it first, then its folder goes to the
-/// Recycle Bin with `trash`, else away with `remove`. The switch gate is held to the end, so the id cannot be taken by
-/// a registration while its old folder is still there. When the roster cannot be written, the character stays.
+/// Whether `id` names a character folder: `c` and digits, nothing that leads elsewhere.
+fn is_char_id(id: &str) -> bool {
+    id.strip_prefix('c').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Deletes archived character `id` (spec 6.5): the roster is written without it first (when it cannot be, nothing
+/// changes), `forget` drops what is kept of it in memory, then its folder goes to the Recycle Bin with `trash`, else
+/// away with `remove`. All under the switch gate. A folder that stays is never given to another character: ids are
+/// never given again (`Roster::register`).
 pub(crate) fn delete_in(
     state: &AppState,
     id: &str,
     now: i64,
     trash: &dyn Fn(&Path) -> io::Result<()>,
     remove: &dyn Fn(&Path) -> io::Result<()>,
+    forget: &dyn Fn(),
 ) -> Result<(), String> {
-    can_change_roster(state)?;
+    if !is_char_id(id) {
+        return Err(BAD_ID.into());
+    }
     let _gate = state.switch_gate.lock().unwrap();
-    let (index, record) = {
-        let mut roster = state.roster.lock().unwrap();
-        let index = roster.characters.iter().position(|c| c.id == id).ok_or(UNKNOWN)?;
+    switch::change_now(state, now, |roster| {
+        if !roster.characters.iter().any(|c| c.id == id) {
+            return Err(UNKNOWN.into());
+        }
         if roster.current.as_deref() == Some(id) {
             return Err(DELETE_CURRENT.into());
         }
-        let record = roster.characters[index].clone();
-        roster.remove(id)?;
-        (index, record)
-    };
-    if let Err(e) = switch::save_now(state, now) {
-        let mut roster = state.roster.lock().unwrap();
-        let at = index.min(roster.characters.len());
-        roster.characters.insert(at, record);
-        return Err(e);
-    }
+        roster.remove(id).map_err(String::from)
+    })?;
+    forget();
     let dir = char_dir(&state.data_dir, id);
     if !dir.exists() {
         return Ok(());
@@ -1306,8 +1298,10 @@ fn to_recycle_bin(_dir: &Path) -> io::Result<()> {
 }
 
 /// `path` as `SHFileOperationW` takes it: UTF-16, ending in two NULs (a list of one path).
+#[cfg(windows)]
 fn double_nul(path: &Path) -> Vec<u16> {
-    path.as_os_str().to_string_lossy().encode_utf16().chain([0, 0]).collect()
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str().encode_wide().chain([0, 0]).collect()
 }
 
 #[cfg(test)]
@@ -1473,6 +1467,7 @@ mod tests {
         assert_eq!(roster.current.as_deref(), Some("c1"));
         assert_eq!(roster.characters.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), vec!["c1", "c2"]);
         assert!(roster.characters.iter().all(|c| c.name.is_none()));
+        assert_eq!(roster.last_number, 2, "the highest folder: no new character takes one of them");
         assert_eq!(std::fs::read_to_string(char_dir(dir.path(), "c1").join("state.json")).unwrap(), "c1");
         assert_eq!(std::fs::read_to_string(char_dir(dir.path(), "c2").join("state.json")).unwrap(), "c2");
         assert_eq!(load_roster(dir.path()), Some(roster));
@@ -2261,8 +2256,9 @@ mod tests {
 
             type Numbers = (Option<[usize; 2]>, Option<[usize; 2]>, Option<[usize; 2]>);
 
-            /// The current character's numbers as its tabs work them out: the roadmap tab's `get_roadmap`, and the
-            /// 내 장비 tab's `gear_view` of the gear in place with the selected build.
+            /// The current character's numbers as its tabs show them: `get_roadmap` (the roadmap tab's "목표 노드", and the
+            /// gem view's "젬", which shows `Roadmap.gems` as it is), and the 내 장비 tab's `gear_view` of the gear in
+            /// place with the selected build.
             fn tabs(w: &World) -> Numbers {
                 let road = w.state.roadmap_now();
                 let plan = w.state.selected_plan().map(|(_, p)| p);
@@ -2452,9 +2448,9 @@ mod tests {
                 let w = World::new(&[("번개몽크", "Monk", 20), ("얼음워리어", "Monk", 30), ("TestChar", "Monk", 5)]);
                 let (b, c) = (char_dir(&w.data, "c2"), char_dir(&w.data, "c3"));
                 let unarchived = Err("보관한 캐릭터만 지울 수 있어요. 먼저 보관해 주세요.".to_string());
-                assert_eq!(delete_in(&w.state, "c2", NOW, &never, &never), unarchived);
-                assert_eq!(delete_in(&w.state, "c1", NOW, &never, &never), Err(DELETE_CURRENT.to_string()));
-                assert_eq!(delete_in(&w.state, "c9", NOW, &never, &never), Err(UNKNOWN.to_string()));
+                assert_eq!(delete_in(&w.state, "c2", NOW, &never, &never, &|| {}), unarchived);
+                assert_eq!(delete_in(&w.state, "c1", NOW, &never, &never, &|| {}), Err(DELETE_CURRENT.to_string()));
+                assert_eq!(delete_in(&w.state, "c9", NOW, &never, &never, &|| {}), Err(UNKNOWN.to_string()));
                 assert!(b.is_dir());
                 assert_eq!(disk_ids(&w), ["c1", "c2", "c3"]);
                 let current = Err("지금 하는 캐릭터는 보관할 수 없어요. 다른 캐릭터로 바꾼 뒤 보관해 주세요.".to_string());
@@ -2465,16 +2461,16 @@ mod tests {
                 assert!(disk(&w).characters[1].archived && card(&w, "c2").archived);
                 unarchive_in(&w.state, "c2", NOW).unwrap();
                 assert!(!disk(&w).characters[1].archived);
-                assert_eq!(delete_in(&w.state, "c2", NOW, &never, &never), unarchived);
+                assert_eq!(delete_in(&w.state, "c2", NOW, &never, &never, &|| {}), unarchived);
                 archive_in(&w.state, "c2", NOW).unwrap();
                 // No Recycle Bin: deleted for good instead.
-                delete_in(&w.state, "c2", NOW, &no_bin, &remove).unwrap();
+                delete_in(&w.state, "c2", NOW, &no_bin, &remove, &|| {}).unwrap();
                 assert!(!b.exists());
                 assert_eq!(disk_ids(&w), ["c1", "c3"]);
                 assert_eq!(w.state.character_ids(), ["c1", "c3"]);
                 // Neither works: off the list already, and said so.
                 archive_in(&w.state, "c3", NOW).unwrap();
-                let said = delete_in(&w.state, "c3", NOW, &no_bin, &in_use).unwrap_err();
+                let said = delete_in(&w.state, "c3", NOW, &no_bin, &in_use, &|| {}).unwrap_err();
                 assert!(said.contains("목록에서는 뺐지만"), "{said}");
                 assert!(c.is_dir());
                 assert_eq!(disk_ids(&w), ["c1"]);
@@ -2486,7 +2482,7 @@ mod tests {
             fn a_folder_the_recycle_bin_left_is_deleted_for_good() {
                 let w = World::new(&[("번개몽크", "Monk", 20), ("얼음워리어", "Monk", 30)]);
                 archive_in(&w.state, "c2", NOW).unwrap();
-                delete_in(&w.state, "c2", NOW, &|_| Ok(()), &remove).unwrap();
+                delete_in(&w.state, "c2", NOW, &|_| Ok(()), &remove, &|| {}).unwrap();
                 assert!(!char_dir(&w.data, "c2").exists());
             }
 
@@ -2499,12 +2495,136 @@ mod tests {
                 let roster_file = w.data.join("characters.json");
                 std::fs::remove_file(&roster_file).unwrap();
                 std::fs::create_dir_all(&roster_file).unwrap();
-                assert!(delete_in(&w.state, "c2", NOW, &never, &never).is_err());
+                assert!(delete_in(&w.state, "c2", NOW, &never, &never, &|| {}).is_err());
                 assert_eq!(w.state.character_ids(), ["c1", "c2"]);
                 assert!(char_dir(&w.data, "c2").is_dir());
             }
 
+            /// `characters.json` cannot be written from here on: a folder stands in its place.
+            fn block_roster(w: &World) {
+                let roster_file = w.data.join("characters.json");
+                std::fs::remove_file(&roster_file).unwrap();
+                std::fs::create_dir_all(&roster_file).unwrap();
+            }
+
+            /// Fills character `id`'s folder with records of its own: gear, checks, deaths and a confirmed PoB file.
+            fn lived_in(w: &World, id: &str) {
+                let dir = char_dir(&w.data, id);
+                synced().save(&dir).unwrap();
+                let mut stored = store::load_state(&dir);
+                stored.marks.insert("a.json".into(), Marks { gems_done: ["x".to_string()].into(), ..Marks::default() });
+                store::save_state(&dir, &stored).unwrap();
+                let path = w.write(&format!("{id}.xml"), MONK_XML, T1);
+                let file = CharacterFile {
+                    selected_build: Some("a.json".into()),
+                    deaths: vec![DeathMark { level: 3, at: 1 }],
+                    pob: Some(PobLink::chosen(path)),
+                    ..CharacterFile::default()
+                };
+                save_character_file(&dir, &file).unwrap();
+            }
+
+            /// Fix round 1, Important 1: a deleted character's folder that stayed (both deletes failed, or it came back
+            /// from the Recycle Bin) is never given to a new character: not its gear, checks, deaths or PoB file.
+            #[test]
+            fn a_new_character_never_inherits_a_deleted_characters_leftover_folder() {
+                let w = World::new(&[("번개몽크", "Monk", 20), ("얼음워리어", "Monk", 30), ("TestChar", "Monk", 5)]);
+                lived_in(&w, "c3");
+                archive_in(&w.state, "c3", NOW).unwrap();
+                assert!(delete_in(&w.state, "c3", NOW, &no_bin, &in_use, &|| {}).is_err());
+                assert!(char_dir(&w.data, "c3").join("gear.json").is_file(), "the leftover stays");
+                w.state.roster.lock().unwrap().note_seen("TestChar2", Some("Monk"), Some(8), 100);
+                let id = register_seen(&w.state, "TestChar2", NOW, &[]).unwrap();
+                assert_eq!(id, "c4", "c3 is never given again");
+                let dir = char_dir(&w.data, &id);
+                assert!(!dir.join("gear.json").exists() && !dir.join("state.json").exists());
+                assert_eq!(load_character_file(&dir), CharacterFile::default());
+                let c = card(&w, &id);
+                assert_eq!((c.build_title, c.gear_fit, c.deaths_this_stage), (None, None, None));
+                assert_eq!(w.link(&id), None);
+            }
+
+            /// A folder `c<N>` on disk that the roster does not list is some lost character's: register goes past it.
+            #[test]
+            fn register_goes_past_a_folder_the_roster_does_not_list() {
+                let w = World::new(&[("번개몽크", "Monk", 20)]);
+                lived_in(&w, "c2");
+                w.state.roster.lock().unwrap().note_seen("TestChar", Some("Monk"), Some(8), 100);
+                assert_eq!(register_seen(&w.state, "TestChar", NOW, &[]), Ok("c3".to_string()));
+                assert_eq!(load_character_file(&char_dir(&w.data, "c3")), CharacterFile::default());
+                assert!(char_dir(&w.data, "c2").join("gear.json").is_file(), "left alone");
+                assert_eq!(disk(&w).last_number, 3);
+            }
+
+            /// Fix round 1: a roster rebuilt from folders has c1 (current) and c2 unnamed. The first name goes to c1, the
+            /// current one; a later name gets a new folder and c2 stays unnamed (spec 6.4 #6).
+            #[test]
+            fn after_a_rebuilt_roster_only_the_current_character_takes_a_name() {
+                let w = World::new(&[("번개몽크", "Monk", 20), ("얼음워리어", "Monk", 30)]);
+                {
+                    let mut roster = w.state.roster.lock().unwrap();
+                    for c in &mut roster.characters {
+                        c.name = None;
+                    }
+                    roster.note_seen("TestChar", Some("Monk"), Some(20), 100);
+                    roster.note_seen("TestChar2", Some("Monk"), Some(8), 101);
+                }
+                assert_eq!(register_seen(&w.state, "TestChar", NOW, &[]), Ok("c1".to_string()));
+                assert_eq!(register_seen(&w.state, "TestChar2", NOW, &[]), Ok("c3".to_string()));
+                let names: Vec<_> = disk(&w).characters.into_iter().map(|c| (c.id, c.name)).collect();
+                assert_eq!(
+                    names,
+                    [("c1".to_string(), Some("TestChar".to_string())), ("c2".to_string(), None), ("c3".to_string(), Some("TestChar2".to_string()))]
+                );
+            }
+
+            /// Fix round 1, M3: a change whose roster cannot be written is not kept in memory either.
+            #[test]
+            fn a_change_whose_roster_cannot_be_written_is_not_kept() {
+                let w = World::new(&[("번개몽크", "Monk", 20), ("얼음워리어", "Monk", 30)]);
+                w.state.roster.lock().unwrap().note_seen("TestChar", Some("Monk"), Some(8), 100);
+                let before = w.state.roster.lock().unwrap().clone();
+                block_roster(&w);
+                assert!(register_seen(&w.state, "TestChar", NOW, &[]).is_err());
+                assert!(register_manual_in(&w.state, "TestChar2", "Monk", 5, NOW, &[]).is_err());
+                assert!(hide_name_in(&w.state, "TestChar", NOW).is_err());
+                assert!(archive_in(&w.state, "c2", NOW).is_err());
+                assert!(set_roster_flag(&w.state, NOW, |r| r.auto_switch = false).is_err());
+                assert_eq!(*w.state.roster.lock().unwrap(), before, "nothing changed in memory");
+                assert_eq!(w.state.progress_for("c1").character, None, "the progress took no name");
+                let v = view(&w);
+                assert_eq!((v.characters.len(), v.seen.len(), v.auto_switch), (2, 1, true));
+            }
+
+            /// Fix round 1, M5: only ids of the form `c<digits>` name a folder; a hand-edited record cannot point the
+            /// delete at `characters\` or elsewhere.
+            #[test]
+            fn delete_refuses_an_id_that_is_not_c_digits() {
+                let w = World::new(&[("번개몽크", "Monk", 20)]);
+                for id in ["", "c", "c1x", "..", "c1/../.."] {
+                    w.state.roster.lock().unwrap().characters.push(CharacterRecord { id: id.into(), archived: true, ..CharacterRecord::default() });
+                    assert_eq!(delete_in(&w.state, id, NOW, &never, &never, &|| {}), Err(BAD_ID.to_string()), "{id:?}");
+                }
+                assert!(w.data.join("characters").join("c1").is_dir());
+                assert_eq!(w.state.character_ids().len(), 6, "refused: nothing taken off the list");
+            }
+
+            /// Fix round 1, M9: the deleted character's chat and gear reminders are dropped inside the switch gate, once
+            /// it is off the list; not for a refused delete.
+            #[test]
+            fn a_deleted_characters_memory_is_dropped_inside_the_gate() {
+                let w = World::new(&[("번개몽크", "Monk", 20), ("얼음워리어", "Monk", 30)]);
+                let gate_held = std::cell::Cell::new(None);
+                let forget = || gate_held.set(Some(w.state.switch_gate.try_lock().is_err()));
+                assert!(delete_in(&w.state, "c2", NOW, &never, &never, &forget).is_err(), "not archived");
+                assert_eq!(gate_held.get(), None);
+                archive_in(&w.state, "c2", NOW).unwrap();
+                delete_in(&w.state, "c2", NOW, &no_bin, &remove, &forget).unwrap();
+                assert_eq!(gate_held.get(), Some(true));
+            }
+
             /// The path `SHFileOperationW` takes: wide, ending in two NULs.
+            #[cfg(windows)]
             #[test]
             fn a_recycle_bin_path_ends_in_two_nuls() {
                 let wide = double_nul(Path::new(r"C:\data\characters\c2"));
@@ -2547,7 +2667,7 @@ mod tests {
                 assert_eq!(show_hidden_in(&w.state, NOW), refused);
                 assert_eq!(archive_in(&w.state, "c1", NOW), refused);
                 assert_eq!(unarchive_in(&w.state, "c1", NOW), refused);
-                assert_eq!(delete_in(&w.state, "c1", NOW, &never, &never), refused);
+                assert_eq!(delete_in(&w.state, "c1", NOW, &never, &never, &|| {}), refused);
                 assert_eq!(set_roster_flag(&w.state, NOW, |r| r.auto_switch = false), refused);
                 let parts = Parts { state: &w.state, gear: &w.gear };
                 assert_eq!(switch(&parts, "c1", SwitchWhy::Manual, NOW).map(drop), Err(crate::switch::OLD_LAYOUT_SWITCH.to_string()));
@@ -2578,7 +2698,7 @@ mod tests {
                 assert_eq!(show_hidden_in(&state, NOW), refused);
                 assert_eq!(archive_in(&state, "c2", NOW), refused);
                 assert_eq!(unarchive_in(&state, "c2", NOW), refused);
-                assert_eq!(delete_in(&state, "c2", NOW, &never, &never), refused);
+                assert_eq!(delete_in(&state, "c2", NOW, &never, &never, &|| {}), refused);
                 assert_eq!(set_roster_flag(&state, NOW, |r| r.toast_on_switch = false), refused);
                 switch(&Parts { state: &state, gear: &gear }, "c2", SwitchWhy::Manual, NOW).unwrap().expect("switched");
                 assert_eq!(state.current_id(), "c2");
