@@ -140,6 +140,8 @@ pub enum Review {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GearPayload {
+    /// The character this gear is: a settings form saves with it, refused once another character's is in place.
+    id: String,
     view: Option<GearView>,
     last: Option<SyncResult>,
     settings: GearSettings,
@@ -241,6 +243,7 @@ fn payload(app: &AppHandle) -> GearPayload {
     };
     let nudger = app.state::<Gear>().nudger(&id);
     GearPayload {
+        id: id.clone(),
         view,
         last: store.last.clone(),
         next_nudge_level: if store.settings.nudge_level { nudger.next_level(last_sync(&store)) } else { None },
@@ -452,19 +455,30 @@ pub async fn gear_review(app: AppHandle, slot: GearSlot, again: bool) -> Result<
 /// Saves the sync settings of the gear in place. A file or "빌드 코드" picked here is the player's own choice for that
 /// character, which finding files never replaces (spec 6.6 #5).
 #[tauri::command]
-pub fn gear_save_settings(app: AppHandle, settings: GearSettings) -> Result<GearPayload, String> {
-    let (id, before) = {
-        let gear = app.state::<Gear>();
+pub fn gear_save_settings(app: AppHandle, id: String, settings: GearSettings) -> Result<GearPayload, String> {
+    save_settings(&app.state::<AppState>(), &app.state::<Gear>(), &id, settings)?;
+    Ok(emit_changed(&app))
+}
+
+/// Saves character `id`'s sync settings, from a form read for that character: refused when another character's gear
+/// is in place by then, so a form left open across a switch never writes one character's file into another's.
+pub(crate) fn save_settings(state: &AppState, gear: &Gear, id: &str, settings: GearSettings) -> Result<(), String> {
+    let before = {
         let mut held = gear.held.lock().unwrap();
-        let Held { id, dir, store } = &mut *held;
-        let before = std::mem::replace(&mut store.settings, settings.clone());
-        store.save(dir).map_err(|e| format!("설정을 저장하지 못했어요: {e}"))?;
-        (id.clone(), before)
+        let Held { id: held_id, dir, store } = &mut *held;
+        if held_id != id {
+            return Err(SWITCHING.into());
+        }
+        let mut next = store.clone();
+        let before = std::mem::replace(&mut next.settings, settings.clone());
+        next.save(dir).map_err(|e| format!("설정을 저장하지 못했어요: {e}"))?;
+        *store = next;
+        before
     };
-    if let Err(e) = characters::note_gear_choice(&app.state::<AppState>(), &id, &before, &settings) {
+    if let Err(e) = characters::note_gear_choice(state, id, &before, &settings) {
         eprintln!("고른 동기화 방법을 캐릭터 기록에 적지 못했어요: {e}");
     }
-    Ok(emit_changed(&app))
+    Ok(())
 }
 
 /// The system's open-file dialog for a PoB `.xml`; `None` when the player closes it.

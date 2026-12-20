@@ -141,17 +141,21 @@ pub struct PobLink {
     /// and read only once confirmed. The missing one stays linked until then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proposed: Option<String>,
+    /// Why the tree in the file was not kept at the last read (it does not fit the selected build, or it could not be
+    /// saved), shown on the sync line until the file is read again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree_error: Option<String>,
 }
 
 impl PobLink {
     /// A file found for the character, waiting for [맞아요].
     pub fn found(path: String) -> PobLink {
-        PobLink { path, confirmed: false, chosen_by_user: false, imported: None, proposed: None }
+        PobLink { path, confirmed: false, chosen_by_user: false, imported: None, proposed: None, tree_error: None }
     }
 
     /// A file the player chose: confirmed, and never replaced by what is found.
     pub fn chosen(path: String) -> PobLink {
-        PobLink { path, confirmed: true, chosen_by_user: true, imported: None, proposed: None }
+        PobLink { path, confirmed: true, chosen_by_user: true, imported: None, proposed: None, tree_error: None }
     }
 }
 

@@ -51,8 +51,11 @@ export const api = {
   openLink: (url: string) => invoke<void>("open_link", { url }),
   /** The question about character `id`'s PoB file, looked for first; null when there is nothing to ask. */
   pobProposal: (id: string) => invoke<PobProposal | null>("pob_proposal", { id }),
-  /** [맞아요]: the file asked about becomes the character's, read at once when it is the current character. */
-  confirmPobFile: (id: string) => invoke<void>("confirm_pob_file", { id }),
+  /**
+   * [맞아요] on `path`, the file shown (`PobProposal.path`): it becomes the character's, read at once when it is the
+   * current character. Refused when the file asked about changed since it was shown, or another character has it.
+   */
+  confirmPobFile: (id: string, path: string) => invoke<void>("confirm_pob_file", { id, path }),
   /** [다른 파일]: the open-file dialog in the PoB folder; the picked file's name, or null when it was closed. */
   choosePobFile: (id: string) => invoke<string | null>("choose_pob_file", { id }),
 };

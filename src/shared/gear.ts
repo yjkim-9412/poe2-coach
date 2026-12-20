@@ -32,8 +32,6 @@ export interface GearMod {
   text: string;
   affix: "prefix" | "suffix" | null;
   tier: number | null;
-  /** The character's PoB file on the sync line. */
-  pob: PobLine;
 }
 
 export interface GearItem {
@@ -155,6 +153,8 @@ export type GearReview =
 
 /** `get_gear`: everything the tab shows. */
 export interface GearState {
+  /** The character this gear is; settings are saved with it, and refused once another character's is in place. */
+  id: string;
   view: GearView | null;
   last: SyncResult | null;
   settings: GearSettings;

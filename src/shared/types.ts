@@ -345,6 +345,8 @@ export interface PobLine {
   state: PobLineState;
   fileName: string | null;
   textKo: string;
+  /** Why the confirmed file's passive tree was not kept (it does not fit the selected build, or could not be saved). */
+  treeKo: string | null;
 }
 
 /** `pathTaken`/`pathTotal` are 0 for a stage without a PoB path. */

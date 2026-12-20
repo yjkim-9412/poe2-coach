@@ -315,8 +315,12 @@ pub fn list_builds(state: State<'_, AppState>) -> Vec<BuildEntry> {
 #[tauri::command]
 pub fn select_build(app: AppHandle, state: State<'_, AppState>, file: String) -> Result<(), String> {
     state.change_character(|c| c.selected_build = Some(file)).map_err(|e| format!("고른 빌드를 저장하지 못했어요: {e}"))?;
-    // The new build takes the tree of the character's confirmed PoB file, unless it has a newer one.
-    characters::tree_from_link(&state, &app.state::<crate::gear::Gear>());
+    // The new build takes the tree of the character's confirmed PoB file, unless it has a newer one; the sync line says
+    // when it does not fit the new build.
+    if characters::tree_from_link(&state, &app.state::<crate::gear::Gear>()) {
+        let _ = app.emit("builds-changed", ());
+    }
+    crate::gear::emit_changed(&app);
     emit_progress(&app);
     Ok(())
 }
@@ -384,14 +388,34 @@ pub(crate) fn mark(state: &AppState, edit: impl FnOnce(&mut Marks)) -> Result<()
 /// [`mark`], refused when `asked` is given and its character and build are no longer the ones in place: the check
 /// and the write are under the same guard.
 fn mark_for(state: &AppState, asked: Option<&Origin>, edit: impl FnOnce(&mut Marks)) -> Result<(), String> {
+    try_mark(state, asked, edit).map_err(|e| match e {
+        MarkError::Moved => SWITCHING.into(),
+        MarkError::NoBuild => "빌드를 먼저 골라 주세요.".into(),
+        MarkError::Save(e) => format!("완료 표시를 저장하지 못했어요: {e}"),
+    })
+}
+
+/// Why a change to the marks was not kept.
+enum MarkError {
+    /// Another character or build is in place.
+    Moved,
+    NoBuild,
+    Save(std::io::Error),
+}
+
+/// [`mark_for`], saying why it was refused. The marks in memory change only once `state.json` is saved.
+fn try_mark(state: &AppState, asked: Option<&Origin>, edit: impl FnOnce(&mut Marks)) -> Result<(), MarkError> {
     let mut slot = state.slot.lock().unwrap();
     let Slot { id, dir, character, stored } = &mut *slot;
     if asked.is_some_and(|a| a.id != *id || a.build != character.selected_build) {
-        return Err(SWITCHING.into());
+        return Err(MarkError::Moved);
     }
-    let file = character.selected_build.clone().ok_or("빌드를 먼저 골라 주세요.")?;
-    edit(stored.marks.entry(file).or_default());
-    store::save_state(dir, stored).map_err(|e| format!("완료 표시를 저장하지 못했어요: {e}"))
+    let file = character.selected_build.clone().ok_or(MarkError::NoBuild)?;
+    let mut next = stored.clone();
+    edit(next.marks.entry(file).or_default());
+    store::save_state(dir, &next).map_err(MarkError::Save)?;
+    *stored = next;
+    Ok(())
 }
 
 fn set_done(set: &mut std::collections::HashSet<String>, id: String, done: bool) {
@@ -463,22 +487,38 @@ pub(crate) fn import_tree(state: &AppState, asked: &Origin, code: &str, at: i64)
     mark_for(state, Some(asked), |m| m.character = Some(tree))
 }
 
+/// Why the tree in a character's PoB file was not kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TreeFailure {
+    /// Nothing to keep it with: no build selected, or another character or build in place by then.
+    Skipped,
+    /// It does not fit the selected build (the reason a paste gets), or the file holds no tree. Reading the same file
+    /// again cannot help.
+    Unfit(String),
+    /// `state.json` could not be saved; nothing changed, in memory either. Trying again may help.
+    Unsaved(String),
+}
+
 /// Keeps the tree PoB had open in the character's confirmed PoB file (its XML, saved at `saved`, Unix milliseconds),
 /// read the way a pasted code is, with the build of the character `asked` for. Of the kept tree and this one, the more
 /// recent stays (spec 6.6 "내 패시브 트리"): a tree pasted after the file was saved is kept. Whether it was kept.
-/// Refused like a paste when another character or build is in place by then, or without a build.
-pub(crate) fn import_file_tree(state: &AppState, asked: &Origin, xml: &str, saved: i64) -> Result<bool, String> {
-    let (_, plan) = asked.build.clone().and_then(|b| state.plan_of(b)).ok_or("빌드를 먼저 골라 주세요.")?;
-    let tree = CharacterTree { at: Some(saved), from_file: true, ..character_tree(xml, &plan, GameData::bundled())? };
+pub(crate) fn import_file_tree(state: &AppState, asked: &Origin, xml: &str, saved: i64) -> Result<bool, TreeFailure> {
+    let Some((_, plan)) = asked.build.clone().and_then(|b| state.plan_of(b)) else { return Err(TreeFailure::Skipped) };
+    let tree = character_tree(xml, &plan, GameData::bundled()).map_err(TreeFailure::Unfit)?;
+    let tree = CharacterTree { at: Some(saved), from_file: true, ..tree };
     let mut kept = false;
-    mark_for(state, Some(asked), |m| {
+    let marked = try_mark(state, Some(asked), |m| {
         // A tree kept before times were known counts as the oldest.
         if m.character.as_ref().and_then(|t| t.at).is_none_or(|at| at <= saved) {
             m.character = Some(tree);
             kept = true;
         }
-    })?;
-    Ok(kept)
+    });
+    match marked {
+        Ok(()) => Ok(kept),
+        Err(MarkError::Moved | MarkError::NoBuild) => Err(TreeFailure::Skipped),
+        Err(MarkError::Save(e)) => Err(TreeFailure::Unsaved(format!("패시브 트리를 저장하지 못했어요: {e}"))),
+    }
 }
 
 #[tauri::command]

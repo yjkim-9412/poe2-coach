@@ -11,7 +11,8 @@ export const gearApi = {
   syncNow: () => invoke<GearState>("gear_sync_now"),
   /** "이 장비 AI 리뷰 받기": a saved review of the same question is returned without asking. */
   review: (slot: GearSlot, again = false) => invoke<GearReview>("gear_review", { slot, again }),
-  saveSettings: (settings: GearSettings) => invoke<GearState>("gear_save_settings", { settings }),
+  /** Saves character `id`'s settings; refused once another character's gear is in place. */
+  saveSettings: (id: string, settings: GearSettings) => invoke<GearState>("gear_save_settings", { id, settings }),
   /** The system file dialog; null when the player closes it. */
   pickFile: () => invoke<string | null>("gear_pick_file"),
   /** ③ The item evaluation saved at `at` goes into its slot; the slot's name comes back. */
