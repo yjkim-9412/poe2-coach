@@ -90,6 +90,16 @@ pub struct Roadmap {
     pub next_target: Option<String>,
     /// The target the card will name at the next level-up; none while the level is unknown.
     pub next_at_level_up: Option<String>,
+    /// [equipped, all] of the plan's gems, stage by stage (a gem in two stages counts twice, as the gem view lists
+    /// it): equipped is checked, or from a level the character has passed.
+    pub gems: [usize; 2],
+}
+
+impl Roadmap {
+    /// [taken, all] of the plan's targets: the roadmap tab's "목표 노드".
+    pub fn targets_taken(&self) -> [usize; 2] {
+        [self.targets.iter().filter(|t| t.taken).count(), self.targets.len()]
+    }
 }
 
 pub fn roadmap(plan: &ResolvedPlan, marks: &Marks, level: u8) -> Roadmap {
@@ -123,6 +133,8 @@ pub fn roadmap(plan: &ResolvedPlan, marks: &Marks, level: u8) -> Roadmap {
         })
         .collect();
     let next_at = |level: u8| next_target(plan, level, marks).map(|t| t.node_id.clone());
+    let gems: Vec<bool> =
+        plan.stages.iter().flat_map(|s| &s.skills).map(|k| marks.gems_done.contains(&k.game_id) || k.from_level < level).collect();
     Roadmap {
         stages,
         targets,
@@ -131,5 +143,6 @@ pub fn roadmap(plan: &ResolvedPlan, marks: &Marks, level: u8) -> Roadmap {
         current_stage: current_stage(plan, level),
         next_target: next_at(level),
         next_at_level_up: (level > 0).then(|| next_at(level.saturating_add(1))).flatten(),
+        gems: [gems.iter().filter(|done| **done).count(), gems.len()],
     }
 }

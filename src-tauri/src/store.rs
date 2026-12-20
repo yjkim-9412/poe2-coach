@@ -184,7 +184,6 @@ impl CharacterFile {
     }
 
     /// Deaths at levels `from..=to`.
-    #[allow(dead_code)] // The character cards count this stage's deaths with it (Task 9).
     pub fn deaths_in(&self, from: u8, to: u8) -> usize {
         self.deaths.iter().filter(|d| (from..=to).contains(&d.level)).count()
     }

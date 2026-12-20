@@ -27,7 +27,7 @@ pub const OLD_LAYOUT_SWITCH: &str = "기록을 캐릭터 폴더로 옮기지 못
 pub enum SwitchWhy {
     /// A level-up (with its level) or death line of the character.
     Log { level: Option<u8> },
-    #[allow(dead_code)] // Task 9's `switch_character` command switches by hand.
+    /// The player picked the character (`switch_character`, [되돌리기]).
     Manual,
     /// The log's last named line at start-up was this character's.
     Startup,
@@ -344,12 +344,20 @@ fn note_seen(state: &AppState, event: &LogEvent, now: i64) -> bool {
 /// line the progress does not take (another name once an unnamed character's log name is known) leaves no death
 /// mark and no reminder.
 fn apply(p: &Parts, event: &LogEvent, now: i64, game_running: &dyn Fn() -> bool, line: Line) -> Line {
-    apply_with(p, event, now, game_running, line, &|| {})
+    apply_with(p, event, now, game_running, line, &|_| {})
 }
 
-/// [`apply`], calling `between` after the character in place is read, with no lock held, where tests run what
-/// another thread could.
-fn apply_with(p: &Parts, event: &LogEvent, now: i64, game_running: &dyn Fn() -> bool, mut line: Line, between: &dyn Fn()) -> Line {
+/// A point in [`apply`] where tests run what another thread could.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Applied {
+    /// The character in place is read.
+    Read,
+    /// The progress took the line.
+    Progress,
+}
+
+/// [`apply`], calling `between` at each [`Applied`] point with no lock held.
+fn apply_with(p: &Parts, event: &LogEvent, now: i64, game_running: &dyn Fn() -> bool, mut line: Line, between: &dyn Fn(Applied)) -> Line {
     let state = p.state;
     // The character in place, its build and checks, read together.
     let (id, build, marks) = {
@@ -360,7 +368,7 @@ fn apply_with(p: &Parts, event: &LogEvent, now: i64, game_running: &dyn Fn() -> 
         (slot.id.clone(), build, marks)
     };
     let plan = build.and_then(|b| state.plan_of(b)).map(|(_, plan)| plan);
-    between();
+    between(Applied::Read);
     let (cards, level, act, area, taken) = {
         let mut t = state.tracking.lock().unwrap();
         // The progress is another character's by now (a switch came in between): the line goes nowhere, so neither
@@ -373,6 +381,7 @@ fn apply_with(p: &Parts, event: &LogEvent, now: i64, game_running: &dyn Fn() -> 
         let cards = t.progress.apply(event, plan.as_deref(), &marks);
         (cards, t.progress.level, t.progress.act, t.progress.area_id.clone(), taken)
     };
+    between(Applied::Progress);
     let named = name_of(event).is_some();
     let shown = {
         let mut roster = state.roster.lock().unwrap();
@@ -415,11 +424,20 @@ fn apply_with(p: &Parts, event: &LogEvent, now: i64, game_running: &dyn Fn() -> 
 /// names are noted, and the progress starts from the current character's record at the log's place. Says whether to
 /// switch to the character of the log's last named line, else whether to show the start-up line.
 pub(crate) fn on_restore(state: &AppState, restored: &Restored, now: i64) -> Start {
+    on_restore_with(state, restored, now, &|| {})
+}
+
+/// [`on_restore`], calling `between` after the roster is read and before the progress is set, with no lock held but
+/// the gate, where tests run what another thread could.
+fn on_restore_with(state: &AppState, restored: &Restored, now: i64, between: &dyn Fn()) -> Start {
     if state.old_layout() {
         let followed = state.settings.lock().unwrap().character.clone();
         state.tracking.lock().unwrap().progress = Progress::from_restored(restored, followed.as_deref());
         return Start::default();
     }
+    // Taken first with no other lock held, to the end: a switch by hand cannot come between the roster read and the
+    // progress, which would leave the progress owned by the character that left (the lock rule, `AppState`).
+    let _gate = state.switch_gate.lock().unwrap();
     let (owner, name, level, follow_log, start) = {
         let mut roster = state.roster.lock().unwrap();
         // Oldest first, so the latest name ends last in `seen`.
@@ -452,6 +470,7 @@ pub(crate) fn on_restore(state: &AppState, restored: &Restored, now: i64) -> Sta
         let owner = roster.current.clone().unwrap_or_else(|| FIRST_ID.to_string());
         (owner, name, level, follow_log, Start { switch_to, notice })
     };
+    between();
     let mut progress = Progress::from_restored(restored, None);
     if !follow_log {
         progress.switch_character(name, level, None);
@@ -510,19 +529,18 @@ fn touched(state: &AppState, now: i64) -> bool {
 /// Writes the roster with every change waiting for the minute. A failed write waits for the next minute. Whether it
 /// was written (a read-only roster counts: it is as written as it can be).
 fn write_now(state: &AppState, now: i64) -> bool {
+    save_now(state, now).inspect_err(|e| eprintln!("{e}")).is_ok()
+}
+
+/// [`write_now`], saying why it failed: for a change the player made, whose command reports it. The change stays in
+/// memory and is written with the next write.
+pub(crate) fn save_now(state: &AppState, now: i64) -> Result<(), String> {
     {
         let mut writes = state.roster_writes.lock().unwrap();
         writes.dirty = false;
         writes.last = Some(now);
     }
-    match state.save_roster() {
-        Ok(()) => true,
-        Err(e) => {
-            eprintln!("{e}");
-            state.roster_writes.lock().unwrap().dirty = true;
-            false
-        }
-    }
+    state.save_roster().inspect_err(|_| state.roster_writes.lock().unwrap().dirty = true)
 }
 
 /// Writes waiting changes once their minute is up; called as the log is read. Whether it wrote: the last plays held
@@ -919,8 +937,10 @@ Item Level: 20
         }
         let a_before = w.record("c1");
         let now = 1000 + 100_000;
-        let switch_to_b = || {
-            switch(&w.parts(), "c2", SwitchWhy::Manual, now).unwrap();
+        let switch_to_b = |at: Applied| {
+            if at == Applied::Read {
+                switch(&w.parts(), "c2", SwitchWhy::Manual, now).unwrap();
+            }
         };
         let line = apply_with(&w.parts(), &area("G1_town"), now + 1, &|| true, Line::default(), &switch_to_b);
         let a = w.record("c1");
@@ -931,6 +951,72 @@ Item Level: 20
         assert_eq!((b.level, b.act, b.area_id.as_deref()), (30, Some(ActKey::Act(3)), Some("G3_1")), "B keeps its own");
         let p = w.progress();
         assert_eq!((p.level, p.act, p.area_id.as_deref()), (30, Some(ActKey::Act(3)), Some("G3_1")), "the progress stays B's");
+    }
+
+    /// `switch_character` from the companion while the log thread is part-way through A's line: the switch to B comes
+    /// after the progress took A's line. A's line then writes nothing of A's into B: not its level, act or last play
+    /// into B's record, not its death into B's `character.json`, and no reminder worked out with B's gear.
+    #[test]
+    fn a_manual_switch_racing_a_log_line_keeps_a_and_b_apart() {
+        let w = World::build(&[(A, 20), (B, 30)], two_builds);
+        let mut b_gear = synced_at_level(10);
+        b_gear.settings.watch_path = Some("b.xml".into());
+        b_gear.save(&char_dir(&w.data, "c2")).unwrap();
+        w.line(area("G2_1"), 990);
+        {
+            let mut roster = w.state.roster.lock().unwrap();
+            let b = roster.characters.iter_mut().find(|c| c.id == "c2").unwrap();
+            b.act = Some(ActKey::Act(3));
+            b.area_id = Some("G3_1".into());
+        }
+        let b_before = w.record("c2");
+        let now = 1000 + 100_000;
+        let switch_to_b = |at: Applied| {
+            if at == Applied::Progress {
+                switch(&w.parts(), "c2", SwitchWhy::Manual, now).unwrap();
+            }
+        };
+        for (i, event) in [level_up(A, 21), death(A)].into_iter().enumerate() {
+            switch(&w.parts(), "c1", SwitchWhy::Manual, now).unwrap();
+            let line = apply_with(&w.parts(), &event, now + 1 + i as i64, &|| true, Line::default(), &switch_to_b);
+            assert!(line.nudge.is_none(), "no reminder for A worked out with B's gear: {:?}", line.nudge);
+            assert_eq!(line.dir, char_dir(&w.data, "c1"), "A's cards go to A's history");
+            assert_eq!(w.state.current_id(), "c2");
+            for b in [w.record("c2"), w.disk_record("c2")] {
+                assert_eq!((b.level, b.act, b.area_id.as_ref(), b.last_played), (30, b_before.act, b_before.area_id.as_ref(), None), "B keeps its own");
+            }
+            let p = w.progress();
+            assert_eq!((p.character.as_deref(), p.level, p.act), (Some(B), 30, Some(ActKey::Act(3))), "the progress is B's");
+        }
+        assert!(w.state.slot.lock().unwrap().character.deaths.is_empty(), "A's death is not B's");
+        assert!(characters::load_character_file(&char_dir(&w.data, "c2")).deaths.is_empty());
+        assert_eq!(w.record("c1").level, 21, "A's level-up is A's");
+    }
+
+    /// A reminder is worked out with the gear of the character the line is for: none while another character's gear is
+    /// in place.
+    #[test]
+    fn a_reminder_is_never_worked_out_with_another_characters_gear() {
+        let w = World::new(&[(A, 20), (B, 30)]);
+        w.gear.take(Held { id: "c2".into(), dir: char_dir(&w.data, "c2"), store: synced_at_level(10) });
+        assert_eq!(gear::nudge_for(&w.gear, "c1", &level_up(A, 21), 21, 1000, &|| true), None);
+        let b = gear::nudge_for(&w.gear, "c2", &level_up(B, 31), 31, 1001, &|| true);
+        assert!(matches!(b, Some(Nudge { why: NudgeWhy::Level { gained: 21 }, .. })), "B's own line: {b:?}");
+    }
+
+    /// A restore of the log's end holds the switch gate from its roster read to setting the progress, so a manual
+    /// switch cannot come in between and leave the progress owned by A while B's records are in place (every B line
+    /// would then be dropped).
+    #[test]
+    fn a_restore_holds_the_switch_gate_until_the_progress_is_set() {
+        let w = World::new(&[(A, 10), (B, 20)]);
+        let gate_held = std::cell::Cell::new(None);
+        let between = || gate_held.set(Some(w.state.switch_gate.try_lock().is_err()));
+        on_restore_with(&w.state, &restored(A, 12, "G2_4", &[(A, 12)], A), 2000, &between);
+        assert_eq!(gate_held.get(), Some(true), "no switch can come in between");
+        assert!(w.state.switch_gate.try_lock().is_ok(), "and it is let go once the restore is done");
+        let t = w.state.tracking.lock().unwrap();
+        assert_eq!((t.id.as_str(), t.progress.level), ("c1", 12));
     }
 
     /// The app closing part-way through a switch, after the roster names B but before the progress follows B: the

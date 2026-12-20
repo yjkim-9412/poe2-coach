@@ -68,9 +68,12 @@ pub struct Origin {
 /// Each lock is held briefly and never while taking another. The one exception is `switch_gate`: a switch takes it
 /// first, with no other lock held, and keeps it to its end while it takes the others one at a time, so two switches
 /// never interleave. A command that writes into a character's folder that may not be current (a PoB file confirmed
-/// or chosen on another character's card, a found file linked to it) takes it the same way, first and with no other
-/// lock held, for that write only: a switch never loads that folder half-written, and whether the character is
-/// current cannot change during the write. Whoever holds it never waits for it again, so it cannot deadlock.
+/// or chosen on another character's card, a found file linked to it, a deleted character's folder) takes it the same
+/// way, first and with no other lock held, for that write only: a switch never loads that folder half-written, and
+/// whether the character is current cannot change during the write. So do archiving (the current character cannot
+/// be archived), registering (a first name for the current character goes to its progress) and a restore of the
+/// log's end (the progress it builds stays with the character it was built for). Whoever holds it never waits for it
+/// again, so it cannot deadlock.
 pub struct AppState {
     /// Shared by all characters: settings, AI accounts. The character's own records are in `char_dir()`.
     pub data_dir: PathBuf,
@@ -129,6 +132,12 @@ impl AppState {
     /// The move to character folders failed this run: no switching, no registering, no `characters/` folder.
     pub fn old_layout(&self) -> bool {
         self.old_layout
+    }
+
+    /// `characters.json` could not be read this run: the roster is never written, so it is not changed either (a
+    /// switch still happens, in memory).
+    pub fn roster_read_only(&self) -> bool {
+        self.roster_read_only
     }
 
     /// The current character's id, which keys what is kept per character in memory (chat, gear reminders).
@@ -263,6 +272,14 @@ impl AppState {
         let slot = self.slot.lock().unwrap();
         let Some(file) = &slot.character.selected_build else { return Marks::default() };
         slot.stored.marks.get(file).cloned().unwrap_or_default()
+    }
+
+    /// How far the selected build has come, by the checks, the pasted tree and the level the log shows: what the
+    /// roadmap tab and the build guide show.
+    pub fn roadmap_now(&self) -> Option<Roadmap> {
+        let (_, plan) = self.selected_plan()?;
+        let level = self.tracking.lock().unwrap().progress.level;
+        Some(roadmap(&plan, &self.selected_marks(), level))
     }
 
     pub fn progress_view(&self) -> ProgressView {
@@ -529,9 +546,7 @@ pub fn clear_character_tree(state: State<'_, AppState>) -> Result<(), String> {
 /// How far the selected build has come, by the checks, the pasted tree and the level the log shows.
 #[tauri::command]
 pub fn get_roadmap(state: State<'_, AppState>) -> Option<Roadmap> {
-    let (_, plan) = state.selected_plan()?;
-    let level = state.tracking.lock().unwrap().progress.level;
-    Some(roadmap(&plan, &state.selected_marks(), level))
+    state.roadmap_now()
 }
 
 #[tauri::command]

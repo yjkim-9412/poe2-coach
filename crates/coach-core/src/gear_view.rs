@@ -186,6 +186,16 @@ pub struct GearView {
     pub key_items_ko: Option<String>,
 }
 
+impl GearView {
+    /// [fit, slots]: the slots judged "△ 쓸 만해요" or better, of the slots that can hold an item (the offhand of a
+    /// two-handed weapon cannot).
+    pub fn fit_count(&self) -> [usize; 2] {
+        let slots = self.slots.iter().filter(|s| s.verdict != Verdict::TwoHanded);
+        let fit = slots.clone().filter(|s| s.verdict.rank() <= Verdict::Maybe.rank()).count();
+        [fit, slots.count()]
+    }
+}
+
 /// An "이 장비 AI 리뷰 받기" question.
 #[derive(Debug, Clone)]
 pub struct GearAsk {

@@ -159,6 +159,18 @@ fn what_to_change_first_puts_a_worse_swap_on_top() {
     assert_eq!(view.priorities[2].text_ko, "접미 2자리가 비어 있어 냉기 저항을 노려 볼 만해요.");
 }
 
+/// The character cards' "빌드에 맞는 장비" (spec 6.7): the slots the tab judges "△ 쓸 만해요" or better, of the slots
+/// that can hold an item.
+#[test]
+fn fit_count_counts_the_slots_judged_usable_or_better() {
+    let view = gear_view(&synced(&xml()), Some(&plan())).unwrap();
+    let usable = [Verdict::Key, Verdict::Fit, Verdict::Maybe];
+    let fit = view.slots.iter().filter(|s| usable.contains(&s.verdict)).count();
+    assert_eq!(fit, 5, "the weapon (key), body, left ring and belt (fit) and the helmet (maybe)");
+    assert_eq!(view.fit_count(), [5, 9], "the offhand of the two-handed weapon is no slot to fill");
+    assert_eq!(gear_view(&synced(&xml()), None).unwrap().fit_count(), [0, 9], "nothing is judged without a build");
+}
+
 #[test]
 fn worn_key_items_are_counted() {
     let view = gear_view(&synced(&xml()), Some(&plan())).unwrap();

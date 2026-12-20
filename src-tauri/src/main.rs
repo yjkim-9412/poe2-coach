@@ -125,6 +125,17 @@ fn main() {
             characters::pob_proposal,
             characters::confirm_pob_file,
             characters::choose_pob_file,
+            characters::list_characters,
+            characters::switch_character,
+            characters::register_character,
+            characters::register_manual,
+            characters::hide_name,
+            characters::show_hidden_names,
+            characters::archive_character,
+            characters::unarchive_character,
+            characters::delete_character,
+            characters::set_auto_switch,
+            characters::set_toast_on_switch,
         ])
         .setup(|app| {
             let handle = app.handle().clone();

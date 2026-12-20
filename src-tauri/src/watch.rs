@@ -73,6 +73,11 @@ impl Catalog {
         self.files.get(file)?.resolved.clone()
     }
 
+    /// The build's name as the build list shows it, errors or not.
+    pub fn name(&self, file: &str) -> Option<String> {
+        Some(self.files.get(file)?.entry.as_ref()?.name.clone())
+    }
+
     /// Reads the plan files that changed since the last scan and forgets deleted ones.
     pub fn scan(&mut self, dir: &Path, data: &GameData) -> Scan {
         let mut out = Scan::default();

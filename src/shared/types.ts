@@ -1,6 +1,8 @@
 // The shapes the Rust side sends (coach-core and src-tauri). Plan-file and settings-file parts keep
 // their files' snake_case names; everything else is camelCase.
 
+import type { SyncSource } from "./gear";
+
 export type ActKey = { act: number } | { interlude: number } | "endgame";
 
 export interface ResolvedTarget {
@@ -379,6 +381,64 @@ export interface Roadmap {
   nextTarget: string | null;
   /** What the card will name at the next level-up; null while the level is unknown. */
   nextAtLevelUp: string | null;
+  /** [equipped, all] gems of every stage, as the gem view counts them: checked, or from a level already passed. */
+  gems: [number, number];
+}
+
+/** A character's class picture: the English base class and which ascendancy picture (0 = none). */
+export interface ClassArt {
+  class: string;
+  index: number;
+}
+
+/** A name in '로그에서 본 이름': seen in the log, neither registered nor hidden. */
+export interface SeenRecord {
+  name: string;
+  class: string | null;
+  level: number;
+  /** Unix seconds. */
+  at: number;
+}
+
+/**
+ * One character's card and comparison column (spec 6.7). The numbers are the ones its tabs show, worked out by the
+ * same functions; null where the tab would show nothing (no build, no sync, no stage for the level).
+ */
+export interface CharacterCard {
+  id: string;
+  /** null until a name is registered. */
+  name: string | null;
+  /** As the log wrote it. */
+  class: string | null;
+  art: ClassArt | null;
+  /** 0 while unknown. */
+  level: number;
+  act: ActKey | null;
+  buildTitle: string | null;
+  /** The target the level-up card names at this level. */
+  nextTarget: string | null;
+  /** Unix seconds. */
+  lastPlayed: number | null;
+  archived: boolean;
+  /** [taken, all] targets: the roadmap tab's "목표 노드". */
+  roadmap: [number, number] | null;
+  /** [equipped, all] gems: the gem view's "젬". */
+  gems: [number, number] | null;
+  /** [fit, slots]: 내 장비 slots judged "△ 쓸 만해요" or better by the last sync and the build. */
+  gearFit: [number, number] | null;
+  /** Deaths at the levels of the build's stage for the level. */
+  deathsThisStage: number | null;
+  gearMethod: SyncSource;
+}
+
+/** The character selection screen and settings › 캐릭터. `characters` holds archived ones too. */
+export interface RosterView {
+  current: string | null;
+  autoSwitch: boolean;
+  toastOnSwitch: boolean;
+  characters: CharacterCard[];
+  seen: SeenRecord[];
+  hiddenCount: number;
 }
 
 /** One line of the day's history file. */

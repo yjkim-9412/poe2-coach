@@ -52,6 +52,11 @@ impl ChatState {
     pub(crate) fn remember(&self, id: &str, question: &str, answer: &ChatAnswer) {
         remember(self.history.lock().unwrap().entry(id.to_string()).or_default(), question, answer);
     }
+
+    /// Drops the conversation with character `id` (a deleted character).
+    pub(crate) fn forget(&self, id: &str) {
+        self.history.lock().unwrap().remove(id);
+    }
 }
 
 /// Lets the next question in when the answer ends, however it ends.

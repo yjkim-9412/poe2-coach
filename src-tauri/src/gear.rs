@@ -94,9 +94,20 @@ impl Gear {
         Ok(())
     }
 
+    /// Character `id`'s `gear.json` while it is the gear in place.
+    pub(crate) fn store_of(&self, id: &str) -> Option<GearStore> {
+        let held = self.held.lock().unwrap();
+        (held.id == id).then(|| held.store.clone())
+    }
+
     /// Character `id`'s reminder state.
     fn nudger(&self, id: &str) -> Nudger {
         self.nudgers.lock().unwrap().get(id).cloned().unwrap_or_default()
+    }
+
+    /// Drops character `id`'s reminder state (a deleted character).
+    pub(crate) fn forget(&self, id: &str) {
+        self.nudgers.lock().unwrap().remove(id);
     }
 
     #[cfg(test)]
@@ -533,17 +544,18 @@ pub(crate) fn save_evaluated(state: &AppState, gear: &Gear, at: &str, now: i64) 
 
 /// "다시 동기화할 때예요" for a log line of character `id`, the current one, when it is due. Only lines the progress
 /// applied come here (a party member's level-up never does). `level` is the progress's level after the line;
-/// `game_running` is asked only when a reminder could be due.
+/// `game_running` is asked only when a reminder could be due. None while another character's gear is in place (a
+/// switch came after the line was read): the reminder would be worked out with that character's sync.
 pub(crate) fn nudge_for(gear: &Gear, id: &str, event: &LogEvent, level: u8, now: i64, game_running: &dyn Fn() -> bool) -> Option<Nudge> {
-    let (settings, last) = {
+    let (held_id, settings, last) = {
         let held = gear.held.lock().unwrap();
-        (held.store.settings.clone(), last_sync(&held.store))
+        (held.id.clone(), held.store.settings.clone(), last_sync(&held.store))
     };
     if level > 0 {
         gear.nudgers.lock().unwrap().entry(id.to_string()).or_default().set_level(level);
     }
     // No reminder before a first sync or with both turned off: no need to look for the game window.
-    if last.is_none() || !(settings.nudge_level || settings.nudge_town) {
+    if held_id != id || last.is_none() || !(settings.nudge_level || settings.nudge_town) {
         return None;
     }
     let running = game_running();

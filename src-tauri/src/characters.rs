@@ -1,16 +1,22 @@
 //! Per-character storage: `characters.json` and `characters/<id>/` (spec 6.1, 6.2), and the one-time move of the
 //! old single-character records into the first character (spec 6.8), and each character's PoB file (spec 6.6).
 
-use crate::commands::{import_file_tree, AppState, Origin, TreeFailure};
+use crate::chat::ChatState;
+use crate::commands::{emit_progress, import_file_tree, AppState, Origin, TreeFailure};
 use crate::gear::{self, Gear};
 use crate::paths;
 use crate::store::{self, CharacterFile, PobLink, Settings};
+use crate::switch::{self, SwitchWhy};
+use coach_core::classes::{class_art, ClassArt};
 use coach_core::gamedata::GameData;
 use coach_core::gear::{AfterSync, GearSettings, GearStore, SyncOutcome, SyncSource};
+use coach_core::gear_view::gear_view;
 use coach_core::log::{restore, Restored, RESTORE_BYTES};
+use coach_core::pob;
 use coach_core::pob_pick::{pick, scan, PobFile};
-use coach_core::progress::act_of;
-use coach_core::roster::{CharacterRecord, Roster};
+use coach_core::progress::{act_of, next_target, ActKey};
+use coach_core::roadmap::{roadmap, Roadmap};
+use coach_core::roster::{CharacterRecord, Roster, SeenRecord};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_dialog::DialogExt;
@@ -427,8 +433,7 @@ pub fn pob_line(file: &CharacterFile, settings: &GearSettings) -> PobLine {
 
 /// Finds character `id`'s PoB file in the PoB folder and says what to ask about. See [`auto_link_in`].
 pub fn auto_link(state: &AppState, id: &str, data: &GameData) -> Option<PobProposal> {
-    let files = paths::pob_builds_dir().map(|d| scan(&d)).unwrap_or_default();
-    auto_link_in(state, id, &files, data)
+    auto_link_in(state, id, &pob_files(), data)
 }
 
 /// [`auto_link`] with `files`, the PoB folder's builds (spec 6.6). What is found is linked unconfirmed and asked
@@ -765,7 +770,7 @@ pub(crate) fn tree_from_link(state: &AppState, gear: &Gear) -> bool {
 /// the current character's confirmed file when it was saved since its last import.
 pub fn at_start(app: AppHandle) {
     let state = app.state::<AppState>();
-    let files = paths::pob_builds_dir().map(|d| scan(&d)).unwrap_or_default();
+    let files = pob_files();
     let archived: Vec<String> = state.roster.lock().unwrap().characters.iter().filter(|c| c.archived).map(|c| c.id.clone()).collect();
     for id in state.character_ids().into_iter().filter(|id| !archived.contains(id)) {
         auto_link_in(&state, &id, &files, GameData::bundled());
@@ -851,6 +856,458 @@ fn same_path(a: &Path, b: &Path) -> bool {
 
 fn file_name(path: &str) -> String {
     Path::new(path).file_name().map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// The PoB folder's builds, scanned now; none without the folder.
+fn pob_files() -> Vec<PobFile> {
+    paths::pob_builds_dir().map(|d| scan(&d)).unwrap_or_default()
+}
+
+// ---- The character list and its commands (spec 6.5, 6.7) ----
+
+/// Said for a roster change in a run whose move to character folders failed (as `switch::OLD_LAYOUT_SWITCH`).
+pub(crate) const OLD_LAYOUT_ROSTER: &str = "기록을 캐릭터 폴더로 옮기지 못해서 지금은 캐릭터 목록을 바꿀 수 없어요. 앱을 다시 켜 주세요.";
+/// Said for a roster change while `characters.json` could not be read this run.
+pub(crate) const READ_ONLY_ROSTER: &str = "캐릭터 목록 파일을 지금 읽을 수 없어서 바꿀 수 없어요. 앱을 다시 켜 주세요.";
+/// Said for registering a name '로그에서 본 이름' does not list.
+const NOT_SEEN: &str = "로그에서 본 이름이 아니에요. 목록을 다시 열어 주세요.";
+/// Said for [직접 적어서 등록] while '로그에서 본 이름' lists names (spec 6.5: the last way, only without them).
+const SEEN_FIRST: &str = "로그에서 본 이름이 있어요. 그 이름으로 등록해 주세요.";
+/// Said for registering a name already registered by hand.
+const REGISTERED: &str = "이미 등록한 이름이에요.";
+/// Said for hiding a registered name: it is archived instead.
+const HIDE_REGISTERED: &str = "등록한 캐릭터는 숨길 수 없어요. 보관해 주세요.";
+/// Said for deleting the current character.
+const DELETE_CURRENT: &str = "지금 하는 캐릭터는 지울 수 없어요. 다른 캐릭터로 바꾼 뒤 보관해 주세요.";
+
+/// `list_characters`: the character selection screen and settings › 캐릭터 (spec 6.7, 6.5). Names stay in the app.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RosterView {
+    pub current: Option<String>,
+    pub auto_switch: bool,
+    pub toast_on_switch: bool,
+    /// Every registered character, archived ones too (`archived`).
+    pub characters: Vec<CharacterCard>,
+    /// '로그에서 본 이름', oldest first.
+    pub seen: Vec<SeenRecord>,
+    pub hidden_count: usize,
+}
+
+/// One character's card and comparison column (spec 6.7). The numbers are the ones its tabs show, worked out by the
+/// same functions from its records: the ones in memory while it is current, else its folder's.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CharacterCard {
+    pub id: String,
+    /// `None` until a name is registered (spec 6.4 #6).
+    pub name: Option<String>,
+    /// As the log wrote it.
+    pub class: Option<String>,
+    /// The class picture: the log's class, the ascendancy of its confirmed PoB file.
+    pub art: Option<ClassArt>,
+    /// 0 while unknown.
+    pub level: u8,
+    pub act: Option<ActKey>,
+    /// The selected build's name; `None` without one.
+    pub build_title: Option<String>,
+    /// The target the level-up card names at this level.
+    pub next_target: Option<String>,
+    /// Unix seconds.
+    pub last_played: Option<i64>,
+    pub archived: bool,
+    /// [taken, all] targets: the roadmap tab's "목표 노드". `None` without a build.
+    pub roadmap: Option<[usize; 2]>,
+    /// [equipped, all] gems: the gem view's "젬". `None` without a build.
+    pub gems: Option<[usize; 2]>,
+    /// [fit, slots]: 내 장비 slots judged "△ 쓸 만해요" or better by the last sync and the build. `None` without both.
+    pub gear_fit: Option<[usize; 2]>,
+    /// Deaths at the levels of the build's stage for the level. `None` without a stage.
+    pub deaths_this_stage: Option<usize>,
+    pub gear_method: SyncSource,
+}
+
+/// The list as the screens show it. In an old-layout run, the one character there is.
+pub(crate) fn roster_view(state: &AppState, gear: &Gear) -> RosterView {
+    let roster = state.roster.lock().unwrap().clone();
+    let records = if state.old_layout() {
+        let id = state.current_id();
+        let name = state.progress_for(&id).character;
+        vec![CharacterRecord { id, name, ..CharacterRecord::default() }]
+    } else {
+        roster.characters
+    };
+    RosterView {
+        current: if state.old_layout() { Some(state.current_id()) } else { roster.current },
+        auto_switch: roster.auto_switch,
+        toast_on_switch: roster.toast_on_switch,
+        characters: records.into_iter().map(|r| card(state, gear, r)).collect(),
+        seen: roster.seen,
+        hidden_count: roster.hidden.len(),
+    }
+}
+
+/// Character `record`'s card, its numbers worked out by the functions its tabs use: `roadmap` (the roadmap tab and
+/// the gem view), `gear_view` (내 장비). Its records are the ones in memory while it is current, else its folder's,
+/// read with no lock held.
+fn card(state: &AppState, gear: &Gear, record: CharacterRecord) -> CharacterCard {
+    let id = record.id.clone();
+    let dir = if state.old_layout() { state.data_dir.clone() } else { char_dir(&state.data_dir, &id) };
+    let in_place = {
+        let slot = state.slot.lock().unwrap();
+        (slot.id == id).then(|| (slot.character.clone(), slot.stored.clone()))
+    };
+    let (file, stored) = in_place.unwrap_or_else(|| (load_character_file(&dir), store::load_state(&dir)));
+    let gear_store = gear.store_of(&id).unwrap_or_else(|| GearStore::load(&dir));
+    let progress = state.progress_for(&id);
+    let build = file.selected_build.clone();
+    let plan = build.clone().and_then(|b| state.plan_of(b)).map(|(_, plan)| plan);
+    let marks = build.as_ref().and_then(|b| stored.marks.get(b)).cloned().unwrap_or_default();
+    let road = plan.as_ref().map(|p| roadmap(p, &marks, progress.level));
+    let stage = plan.as_ref().zip(road.as_ref().and_then(|r| r.current_stage)).and_then(|(p, i)| p.stages.get(i));
+    let next = plan.as_ref().and_then(|p| next_target(p, progress.level, &marks));
+    let ascendancy = record.class.as_ref().and_then(|_| confirmed_ascendancy(&file, &gear_store.settings));
+    CharacterCard {
+        art: record.class.as_deref().and_then(|class| class_art(class, ascendancy.as_deref(), GameData::bundled())),
+        name: record.name,
+        class: record.class,
+        level: progress.level,
+        act: progress.act,
+        build_title: build.map(|b| state.builds.lock().unwrap().name(&b).unwrap_or(b)),
+        next_target: next.map(|t| t.name_ko.clone().unwrap_or_else(|| t.name_en.clone())),
+        last_played: record.last_played,
+        archived: record.archived,
+        roadmap: road.as_ref().map(Roadmap::targets_taken),
+        gems: road.as_ref().map(|r| r.gems),
+        gear_fit: plan.as_ref().and_then(|p| gear_view(&gear_store, Some(p))).map(|v| v.fit_count()),
+        deaths_this_stage: stage.map(|s| file.deaths_in(s.levels[0], s.levels[1])),
+        gear_method: gear_store.settings.method,
+        id,
+    }
+}
+
+/// The ascendancy in the character's confirmed PoB file (ledger P2); a file only asked about is never read.
+fn confirmed_ascendancy(file: &CharacterFile, settings: &GearSettings) -> Option<String> {
+    let link = effective_link(file, settings).filter(|l| l.confirmed)?;
+    pob::read_xml(&std::fs::read_to_string(&link.path).ok()?).ok()?.ascendancy_name
+}
+
+/// [+ 등록] on a name in '로그에서 본 이름' (spec 6.5). See [`register_seen`].
+#[tauri::command]
+pub async fn register_character(app: AppHandle, name: String) -> Result<String, String> {
+    blocking(app, move |app| {
+        let id = register_seen(&app.state::<AppState>(), &name, switch::now(), &pob_files());
+        registered(app);
+        id
+    })
+    .await
+}
+
+/// [직접 적어서 등록]: only while '로그에서 본 이름' lists nothing (spec 6.5). See [`register_manual_in`].
+#[tauri::command]
+pub async fn register_manual(app: AppHandle, name: String, class: String, level: u8) -> Result<String, String> {
+    blocking(app, move |app| {
+        let id = register_manual_in(&app.state::<AppState>(), &name, &class, level, switch::now(), &pob_files());
+        registered(app);
+        id
+    })
+    .await
+}
+
+/// The character selection screen and settings › 캐릭터.
+#[tauri::command]
+pub async fn list_characters(app: AppHandle) -> Result<RosterView, String> {
+    blocking(app, |app| Ok(roster_view(&app.state::<AppState>(), &app.state::<Gear>()))).await
+}
+
+/// [이 캐릭터로 시작], [이 캐릭터로], [되돌리기]: a switch by hand. No switch notices (spec 6.3); the character's saved
+/// act is used until the next area line.
+#[tauri::command]
+pub async fn switch_character(app: AppHandle, id: String) -> Result<(), String> {
+    blocking(app, move |app| switch::switch_to(app, &id, SwitchWhy::Manual)).await
+}
+
+/// [숨기기] on a name in '로그에서 본 이름'.
+#[tauri::command]
+pub async fn hide_name(app: AppHandle, name: String) -> Result<(), String> {
+    roster_change(app, move |state| hide_name_in(state, &name, switch::now())).await
+}
+
+/// "숨긴 이름 N개 · 다시 보기": hidden names are listed again when the log next shows them.
+#[tauri::command]
+pub async fn show_hidden_names(app: AppHandle) -> Result<(), String> {
+    roster_change(app, |state| show_hidden_in(state, switch::now())).await
+}
+
+/// [보관]: off the list and never switched to; the records stay. Not the current character.
+#[tauri::command]
+pub async fn archive_character(app: AppHandle, id: String) -> Result<(), String> {
+    roster_change(app, move |state| archive_in(state, &id, switch::now())).await
+}
+
+/// [되살리기].
+#[tauri::command]
+pub async fn unarchive_character(app: AppHandle, id: String) -> Result<(), String> {
+    roster_change(app, move |state| unarchive_in(state, &id, switch::now())).await
+}
+
+/// [기록 지우기] on an archived character, after the screen's "되돌릴 수 없어요" confirmation. See [`delete_in`].
+#[tauri::command]
+pub async fn delete_character(app: AppHandle, id: String) -> Result<(), String> {
+    blocking(app, move |app| {
+        let deleted = delete_in(&app.state::<AppState>(), &id, switch::now(), &to_recycle_bin, &|dir| std::fs::remove_dir_all(dir));
+        if deleted.is_ok() || !app.state::<AppState>().has_character(&id) {
+            app.state::<ChatState>().forget(&id);
+            app.state::<Gear>().forget(&id);
+            changed(app);
+        }
+        deleted
+    })
+    .await
+}
+
+/// 자동 전환 (spec 6.3).
+#[tauri::command]
+pub async fn set_auto_switch(app: AppHandle, on: bool) -> Result<(), String> {
+    roster_change(app, move |state| set_roster_flag(state, switch::now(), |r| r.auto_switch = on)).await
+}
+
+/// 자동으로 바뀔 때 게임 위에 알리기 (spec 6.3).
+#[tauri::command]
+pub async fn set_toast_on_switch(app: AppHandle, on: bool) -> Result<(), String> {
+    roster_change(app, move |state| set_roster_flag(state, switch::now(), |r| r.toast_on_switch = on)).await
+}
+
+/// Runs `work` off the main thread: these read and write files.
+async fn blocking<T: Send + 'static>(app: AppHandle, work: impl FnOnce(&AppHandle) -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || work(&app)).await.map_err(|e| e.to_string())?
+}
+
+/// Runs roster change `work` off the main thread, then has the list read again: a change that could not be written
+/// is still in memory, and goes with the next write.
+async fn roster_change(app: AppHandle, work: impl FnOnce(&AppState) -> Result<(), String> + Send + 'static) -> Result<(), String> {
+    blocking(app, |app| {
+        let out = work(&app.state::<AppState>());
+        changed(app);
+        out
+    })
+    .await
+}
+
+fn changed(app: &AppHandle) {
+    let _ = app.emit("characters-changed", ());
+}
+
+/// After a registration, whether or not the roster could be written (the change is in memory): the list, the progress
+/// (a first name for the current character), and the gear's sync line (a PoB file asked about).
+fn registered(app: &AppHandle) {
+    changed(app);
+    emit_progress(app);
+    gear::emit_changed(app);
+}
+
+/// Refused in an old-layout run and while the roster is read-only: the change could not be kept.
+fn can_change_roster(state: &AppState) -> Result<(), String> {
+    if state.old_layout() {
+        return Err(OLD_LAYOUT_ROSTER.into());
+    }
+    if state.roster_read_only() {
+        return Err(READ_ONLY_ROSTER.into());
+    }
+    Ok(())
+}
+
+/// Registers `name`, listed in '로그에서 본 이름', with the class and level the log showed (spec 6.5), then looks for its
+/// PoB file in `files` (spec 6.6). The current character stays; a character with no name yet takes this one with
+/// its records (spec 6.4 #6), and the progress follows that name. A name registered already gives its id. The id.
+pub(crate) fn register_seen(state: &AppState, name: &str, now: i64, files: &[PobFile]) -> Result<String, String> {
+    can_change_roster(state)?;
+    register(state, name, now, files, Registered::Id, |roster| {
+        let seen = roster.seen.iter().find(|s| s.name == name).ok_or(NOT_SEEN)?;
+        Ok((seen.class.clone(), seen.level))
+    })
+}
+
+/// [직접 적어서 등록]: `name`, `class` and `level` written by the player, only while '로그에서 본 이름' lists nothing
+/// (spec 6.5). Otherwise as [`register_seen`]; a name registered already is refused.
+pub(crate) fn register_manual_in(state: &AppState, name: &str, class: &str, level: u8, now: i64, files: &[PobFile]) -> Result<String, String> {
+    can_change_roster(state)?;
+    let (name, class) = (name.trim(), class.trim());
+    if name.is_empty() || class.is_empty() || !(1..=100).contains(&level) {
+        return Err("이름과 직업을 적고 레벨은 1부터 100 사이로 적어 주세요.".into());
+    }
+    register(state, name, now, files, Registered::Refused, |roster| {
+        if !roster.seen.is_empty() {
+            return Err(SEEN_FIRST.into());
+        }
+        roster.hidden.retain(|h| h != name);
+        Ok((Some(class.to_string()), level))
+    })
+}
+
+/// What registering a name registered already gives.
+enum Registered {
+    /// Its id, changing nothing.
+    Id,
+    /// [`REGISTERED`].
+    Refused,
+}
+
+/// Registers `name` with the class and level `checked` gives, under the switch gate (the lock rule, `AppState`): the
+/// roster, and the progress when the current character takes its first name; the roster is written now. Its folder is
+/// made by its first save. Then, without the gate, its PoB file is looked for.
+fn register(
+    state: &AppState,
+    name: &str,
+    now: i64,
+    files: &[PobFile],
+    again: Registered,
+    checked: impl FnOnce(&mut Roster) -> Result<(Option<String>, u8), String>,
+) -> Result<String, String> {
+    let id = {
+        let _gate = state.switch_gate.lock().unwrap();
+        let (id, level) = {
+            let mut roster = state.roster.lock().unwrap();
+            let (class, level) = match (roster.by_name(name), again) {
+                (Some(c), Registered::Id) => return Ok(c.id.clone()),
+                (Some(_), Registered::Refused) => return Err(REGISTERED.into()),
+                (None, _) => checked(&mut roster)?,
+            };
+            let id = roster.register(name, class.as_deref(), level);
+            let level = roster.characters.iter().find(|c| c.id == id).map_or(level, |c| c.level);
+            (id, level)
+        };
+        {
+            let mut t = state.tracking.lock().unwrap();
+            if t.id == id && t.progress.character.as_deref() != Some(name) {
+                t.progress.character = Some(name.to_string());
+                t.progress.level = level;
+            }
+        }
+        switch::save_now(state, now)?;
+        id
+    };
+    auto_link_in(state, &id, files, GameData::bundled());
+    Ok(id)
+}
+
+pub(crate) fn hide_name_in(state: &AppState, name: &str, now: i64) -> Result<(), String> {
+    can_change_roster(state)?;
+    {
+        let mut roster = state.roster.lock().unwrap();
+        if roster.by_name(name).is_some() {
+            return Err(HIDE_REGISTERED.into());
+        }
+        roster.hide(name);
+    }
+    switch::save_now(state, now)
+}
+
+/// The hidden names are listed again when the log next shows them.
+pub(crate) fn show_hidden_in(state: &AppState, now: i64) -> Result<(), String> {
+    set_roster_flag(state, now, |roster| roster.hidden.clear())
+}
+
+/// Under the switch gate, so the character cannot become current meanwhile (spec 6.5).
+pub(crate) fn archive_in(state: &AppState, id: &str, now: i64) -> Result<(), String> {
+    can_change_roster(state)?;
+    let _gate = state.switch_gate.lock().unwrap();
+    {
+        let mut roster = state.roster.lock().unwrap();
+        if !roster.characters.iter().any(|c| c.id == id) {
+            return Err(UNKNOWN.into());
+        }
+        roster.archive(id)?;
+    }
+    switch::save_now(state, now)
+}
+
+pub(crate) fn unarchive_in(state: &AppState, id: &str, now: i64) -> Result<(), String> {
+    can_change_roster(state)?;
+    {
+        let mut roster = state.roster.lock().unwrap();
+        if !roster.characters.iter().any(|c| c.id == id) {
+            return Err(UNKNOWN.into());
+        }
+        roster.unarchive(id);
+    }
+    switch::save_now(state, now)
+}
+
+/// Changes the roster with `change` and writes it now. A change that cannot be written stays in memory and goes with
+/// the next write; the error says it was not written.
+pub(crate) fn set_roster_flag(state: &AppState, now: i64, change: impl FnOnce(&mut Roster)) -> Result<(), String> {
+    can_change_roster(state)?;
+    change(&mut state.roster.lock().unwrap());
+    switch::save_now(state, now)
+}
+
+/// Deletes archived character `id` (spec 6.5): the roster is written without it first, then its folder goes to the
+/// Recycle Bin with `trash`, else away with `remove`. The switch gate is held to the end, so the id cannot be taken by
+/// a registration while its old folder is still there. When the roster cannot be written, the character stays.
+pub(crate) fn delete_in(
+    state: &AppState,
+    id: &str,
+    now: i64,
+    trash: &dyn Fn(&Path) -> io::Result<()>,
+    remove: &dyn Fn(&Path) -> io::Result<()>,
+) -> Result<(), String> {
+    can_change_roster(state)?;
+    let _gate = state.switch_gate.lock().unwrap();
+    let (index, record) = {
+        let mut roster = state.roster.lock().unwrap();
+        let index = roster.characters.iter().position(|c| c.id == id).ok_or(UNKNOWN)?;
+        if roster.current.as_deref() == Some(id) {
+            return Err(DELETE_CURRENT.into());
+        }
+        let record = roster.characters[index].clone();
+        roster.remove(id)?;
+        (index, record)
+    };
+    if let Err(e) = switch::save_now(state, now) {
+        let mut roster = state.roster.lock().unwrap();
+        let at = index.min(roster.characters.len());
+        roster.characters.insert(at, record);
+        return Err(e);
+    }
+    let dir = char_dir(&state.data_dir, id);
+    if !dir.exists() {
+        return Ok(());
+    }
+    let trashed = trash(&dir).and_then(|()| if dir.exists() { Err(io::Error::other("the folder is still there")) } else { Ok(()) });
+    trashed.or_else(|_| remove(&dir)).map_err(|e| format!("캐릭터 목록에서는 뺐지만 기록 폴더를 지우지 못했어요: {e}"))
+}
+
+/// Sends `dir` to the Recycle Bin, with no dialog.
+#[cfg(windows)]
+fn to_recycle_bin(dir: &Path) -> io::Result<()> {
+    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::{
+        SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FO_DELETE, SHFILEOPSTRUCTW,
+    };
+    let from = double_nul(dir);
+    let mut op = SHFILEOPSTRUCTW {
+        wFunc: FO_DELETE,
+        pFrom: PCWSTR(from.as_ptr()),
+        fFlags: (FOF_ALLOWUNDO.0 | FOF_NOCONFIRMATION.0 | FOF_SILENT.0 | FOF_NOERRORUI.0) as u16,
+        ..SHFILEOPSTRUCTW::default()
+    };
+    // `from` outlives the call; the struct holds no other pointers.
+    match unsafe { SHFileOperationW(&mut op) } {
+        0 if !op.fAnyOperationsAborted.as_bool() => Ok(()),
+        0 => Err(io::Error::other("the Recycle Bin call was cancelled")),
+        code => Err(io::Error::other(format!("the Recycle Bin call failed ({code:#x})"))),
+    }
+}
+
+#[cfg(not(windows))]
+fn to_recycle_bin(_dir: &Path) -> io::Result<()> {
+    Err(io::Error::other("no Recycle Bin here"))
+}
+
+/// `path` as `SHFileOperationW` takes it: UTF-16, ending in two NULs (a list of one path).
+fn double_nul(path: &Path) -> Vec<u16> {
+    path.as_os_str().to_string_lossy().encode_utf16().chain([0, 0]).collect()
 }
 
 #[cfg(test)]
@@ -1764,6 +2221,370 @@ mod tests {
             assert_eq!(w.tree("c1").map(|t| t.level), Some(Some(45)));
             assert_eq!(w.link("c1").and_then(|l| l.imported), Some(ms(T1)));
             assert_eq!(w.line().tree_ko, None);
+        }
+
+        /// The character list and its commands (spec 6.5, 6.7). Here because a card's picture reads the confirmed PoB
+        /// file.
+        mod list {
+            use super::*;
+            use crate::commands::mark;
+            use crate::store::DeathMark;
+            use coach_core::classes::class_art;
+            use coach_core::gear::read_gear;
+            use coach_core::gear_view::gear_view;
+            use coach_core::progress::{next_target, Marks};
+
+            const NOW: i64 = 1_800_000_000;
+            const PLAN_NAME: &str = "차율라 몽크 번개 레벨링 (예시)";
+
+            fn view(w: &World) -> RosterView {
+                roster_view(&w.state, &w.gear)
+            }
+
+            fn card(w: &World, id: &str) -> CharacterCard {
+                view(w).characters.into_iter().find(|c| c.id == id).expect("a card")
+            }
+
+            fn disk(w: &World) -> Roster {
+                load_roster(&w.data).unwrap()
+            }
+
+            fn disk_ids(w: &World) -> Vec<String> {
+                disk(w).characters.into_iter().map(|c| c.id).collect()
+            }
+
+            fn synced() -> GearStore {
+                let mut store = GearStore::default();
+                store.apply(read_gear(MONK_XML).unwrap(), SyncSource::Code, 1_000, None);
+                store
+            }
+
+            type Numbers = (Option<[usize; 2]>, Option<[usize; 2]>, Option<[usize; 2]>);
+
+            /// The current character's numbers as its tabs work them out: the roadmap tab's `get_roadmap`, and the
+            /// 내 장비 tab's `gear_view` of the gear in place with the selected build.
+            fn tabs(w: &World) -> Numbers {
+                let road = w.state.roadmap_now();
+                let plan = w.state.selected_plan().map(|(_, p)| p);
+                let gear = gear_view(&w.gear.store_now(), plan.as_deref()).map(|v| v.fit_count());
+                (road.as_ref().map(|r| r.targets_taken()), road.map(|r| r.gems), gear)
+            }
+
+            fn numbers(c: &CharacterCard) -> Numbers {
+                (c.roadmap, c.gems, c.gear_fit)
+            }
+
+            fn target_name(w: &World, level: u8, marks: &Marks) -> Option<String> {
+                let plan = w.state.plan_of("a.json".into()).unwrap().1;
+                next_target(&plan, level, marks).map(|t| t.name_ko.clone().unwrap_or_else(|| t.name_en.clone()))
+            }
+
+            fn never(_: &Path) -> io::Result<()> {
+                panic!("no folder is deleted")
+            }
+
+            fn no_bin(_: &Path) -> io::Result<()> {
+                Err(io::Error::other("no Recycle Bin"))
+            }
+
+            fn in_use(_: &Path) -> io::Result<()> {
+                Err(io::Error::other("in use"))
+            }
+
+            fn remove(dir: &Path) -> io::Result<()> {
+                std::fs::remove_dir_all(dir)
+            }
+
+            /// Spec 6.7: a card's 패시브 로드맵, 스킬 젬 and 빌드에 맞는 장비 are the numbers its tabs show, from its own
+            /// records: the current character's in memory, another's in its folder. Switching shows the same numbers.
+            #[test]
+            fn card_numbers_match_the_tabs() {
+                let w = World::new(&[("번개몽크", "Monk", 5), ("얼음워리어", "Monk", 7), ("TestChar", "Monk", 9)]);
+                let plan = w.state.plan_of("a.json".into()).unwrap().1;
+                let first = plan.stages[0].targets[0].node_id.clone();
+                let rod = plan.stages[1].targets[0].node_id.clone();
+                let tempest = plan.stages[0].skills[1].game_id.clone();
+                // A, current: level 5 from the log, a target and a gem checked, gear synced, deaths in two stages.
+                w.state.tracking.lock().unwrap().progress.switch_character(Some("번개몽크".into()), 5, None);
+                mark(&w.state, |m| {
+                    m.targets_done.insert(rod.clone());
+                    m.gems_done.insert(tempest.clone());
+                })
+                .unwrap();
+                w.gear.set_store(synced());
+                synced().save(&char_dir(&w.data, "c1")).unwrap();
+                w.state.change_character(|f| f.deaths = vec![DeathMark { level: 5, at: 1 }, DeathMark { level: 35, at: 2 }]).unwrap();
+                // B, not current: its folder alone.
+                let b = char_dir(&w.data, "c2");
+                let b_marks = Marks { targets_done: [first.clone(), rod.clone()].into(), ..Marks::default() };
+                let mut stored = store::load_state(&b);
+                stored.marks.insert("a.json".into(), b_marks.clone());
+                store::save_state(&b, &stored).unwrap();
+                synced().save(&b).unwrap();
+                let mut file = load_character_file(&b);
+                file.deaths = vec![DeathMark { level: 10, at: 1 }, DeathMark { level: 25, at: 2 }, DeathMark { level: 31, at: 3 }];
+                save_character_file(&b, &file).unwrap();
+                // C has no build.
+                save_character_file(&char_dir(&w.data, "c3"), &CharacterFile::default()).unwrap();
+
+                let (a, b_card) = (card(&w, "c1"), card(&w, "c2"));
+                assert_eq!(numbers(&a), tabs(&w), "A's card is A's tabs");
+                assert_eq!((a.roadmap, a.gems), (Some([1, 5]), Some([3, 3])), "the checked gem counts in both stages");
+                assert!(a.gear_fit.is_some_and(|[fit, all]| fit > 0 && all == 9), "{:?}", a.gear_fit);
+                let a_marks = w.state.selected_marks();
+                assert_eq!((a.level, a.deaths_this_stage), (5, Some(1)), "levels 1–30: the death at 35 is another stage's");
+                assert_eq!(a.next_target, target_name(&w, 5, &a_marks));
+                assert!(a.next_target.is_some());
+                assert_eq!(a.build_title.as_deref(), Some(PLAN_NAME));
+                assert_eq!(a.art, class_art("Monk", None, GameData::bundled()));
+                assert_eq!((a.name.as_deref(), a.archived, a.gear_method), (Some("번개몽크"), false, SyncSource::Code));
+                assert_eq!((b_card.roadmap, b_card.gems, b_card.gear_fit), (Some([2, 5]), Some([1, 3]), a.gear_fit), "B's own checks and level");
+                assert_eq!((b_card.level, b_card.deaths_this_stage), (7, Some(2)));
+                assert_eq!(b_card.next_target, target_name(&w, 7, &b_marks));
+                let c = card(&w, "c3");
+                assert_eq!((c.build_title, c.roadmap, c.gems, c.gear_fit, c.deaths_this_stage, c.next_target), (None, None, None, None, None, None));
+
+                w.switch("c2", NOW);
+                assert_eq!(numbers(&b_card), tabs(&w), "B's card is B's tabs once B is current");
+                let (a_after, b_after) = (card(&w, "c1"), card(&w, "c2"));
+                assert_eq!(numbers(&a_after), numbers(&a), "A's numbers from its folder are the ones it had in memory");
+                assert_eq!(numbers(&b_after), numbers(&b_card));
+                assert_eq!((a_after.level, a_after.deaths_this_stage, a_after.next_target), (5, Some(1), a.next_target));
+                assert_eq!((b_after.level, b_after.deaths_this_stage, b_after.next_target), (7, Some(2), b_card.next_target));
+                let v = view(&w);
+                assert_eq!(v.current.as_deref(), Some("c2"));
+                assert_eq!(v.characters.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["c1", "c2", "c3"]);
+            }
+
+            /// Ledger P2: the picture's ascendancy comes from the confirmed PoB file only; a file asked about is not read.
+            #[test]
+            fn a_card_shows_the_ascendancy_of_a_confirmed_file_only() {
+                let w = World::new(&[("번개몽크", "Monk", 44)]);
+                let path = w.write("monk.xml", MONK_XML, T1);
+                w.auto("c1").expect("a file is found");
+                let base = class_art("Monk", None, GameData::bundled());
+                assert!(base.is_some());
+                assert_eq!(card(&w, "c1").art, base, "asked about, not read");
+                confirm(&w.state, &w.gear, "c1", &path, 2000).unwrap();
+                let art = card(&w, "c1").art;
+                assert_eq!(art, class_art("Monk", Some("Acolyte of Chayula"), GameData::bundled()));
+                assert_ne!(art, base);
+            }
+
+            /// Spec 6.5: [직접 적어서 등록] is the last way, only while '로그에서 본 이름' lists nothing.
+            #[test]
+            fn register_manual_is_refused_while_seen_names_exist() {
+                let w = World::new(&[("번개몽크", "Monk", 20)]);
+                w.state.roster.lock().unwrap().note_seen("얼음워리어", Some("Warrior"), Some(12), 100);
+                assert_eq!(register_manual_in(&w.state, "TestChar", "Monk", 5, NOW, &[]), Err(SEEN_FIRST.to_string()));
+                assert_eq!(w.state.character_ids(), ["c1"]);
+                assert_eq!(disk_ids(&w), ["c1"]);
+                assert_eq!(register_seen(&w.state, "얼음워리어", NOW, &[]), Ok("c2".to_string()));
+                assert!(view(&w).seen.is_empty());
+                for (name, class, level) in [(" ", "Monk", 5), ("TestChar", " ", 5), ("TestChar", "Monk", 0), ("TestChar", "Monk", 101)] {
+                    assert!(register_manual_in(&w.state, name, class, level, NOW, &[]).is_err(), "{name:?} {class:?} {level}");
+                }
+                assert_eq!(register_manual_in(&w.state, "얼음워리어", "Warrior", 5, NOW, &[]), Err(REGISTERED.to_string()));
+                assert_eq!(register_manual_in(&w.state, " TestChar ", "Monk", 5, NOW, &[]), Ok("c3".to_string()));
+                let c3 = disk(&w).characters.into_iter().find(|c| c.id == "c3").unwrap();
+                assert_eq!((c3.name.as_deref(), c3.class.as_deref(), c3.level), (Some("TestChar"), Some("Monk"), 5));
+                assert_eq!(disk(&w).current.as_deref(), Some("c1"), "registering never switches");
+                assert_eq!(w.state.current_id(), "c1");
+            }
+
+            /// [+ 등록] takes the class and level the log showed, never switches, and looks for the character's PoB file.
+            #[test]
+            fn registering_a_seen_name_takes_the_logs_class_and_level_and_looks_for_its_pob_file() {
+                let w = World::new(&[("번개몽크", "Monk", 20)]);
+                w.state.roster.lock().unwrap().note_seen("TestChar", Some("Monk"), Some(44), 100);
+                let path = w.write("monk.xml", MONK_XML, T1);
+                assert_eq!(register_seen(&w.state, "Nobody", NOW, &scan(&w.pob)), Err(NOT_SEEN.to_string()));
+                assert_eq!(register_seen(&w.state, "TestChar", NOW, &scan(&w.pob)), Ok("c2".to_string()));
+                let c2 = disk(&w).characters.into_iter().find(|c| c.id == "c2").unwrap();
+                assert_eq!((c2.name.as_deref(), c2.class.as_deref(), c2.level), (Some("TestChar"), Some("Monk"), 44));
+                assert_eq!(w.link("c2"), Some(PobLink::found(path)), "asked about, not read");
+                assert_eq!((w.state.current_id(), disk(&w).current.as_deref()), ("c1".to_string(), Some("c1")));
+                assert_eq!(register_seen(&w.state, "TestChar", NOW, &[]), Ok("c2".to_string()), "registered already: its id");
+                assert_eq!(w.state.character_ids(), ["c1", "c2"]);
+            }
+
+            /// Spec 6.4 #6: the first registration names a character with no name yet, and the progress follows the name.
+            #[test]
+            fn the_first_registration_names_an_unnamed_current_character_and_its_progress() {
+                let w = World::new(&[("번개몽크", "Monk", 12)]);
+                {
+                    let mut roster = w.state.roster.lock().unwrap();
+                    roster.characters[0].name = None;
+                    roster.note_seen("TestChar", Some("Monk"), Some(13), 100);
+                }
+                w.state.tracking.lock().unwrap().progress.switch_character(None, 12, None);
+                assert_eq!(register_seen(&w.state, "TestChar", NOW, &[]), Ok("c1".to_string()));
+                let p = w.state.progress_for("c1");
+                assert_eq!((p.character.as_deref(), p.level), (Some("TestChar"), 13));
+                assert_eq!(disk(&w).characters[0].name.as_deref(), Some("TestChar"));
+                assert_eq!(card(&w, "c1").name.as_deref(), Some("TestChar"));
+                assert_eq!(w.state.character_ids(), ["c1"]);
+            }
+
+            #[test]
+            fn hidden_names_and_the_switch_settings_are_saved() {
+                let w = World::new(&[("번개몽크", "Monk", 20)]);
+                w.state.roster.lock().unwrap().note_seen("TestChar", Some("Monk"), Some(5), 100);
+                assert_eq!(view(&w).seen.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["TestChar"]);
+                assert_eq!(hide_name_in(&w.state, "번개몽크", NOW), Err(HIDE_REGISTERED.to_string()));
+                hide_name_in(&w.state, "TestChar", NOW).unwrap();
+                let v = view(&w);
+                assert_eq!((v.seen.len(), v.hidden_count), (0, 1));
+                assert_eq!(disk(&w).hidden, ["TestChar"]);
+                show_hidden_in(&w.state, NOW).unwrap();
+                assert!(disk(&w).hidden.is_empty());
+                assert_eq!(view(&w).hidden_count, 0);
+                set_roster_flag(&w.state, NOW, |r| r.auto_switch = false).unwrap();
+                set_roster_flag(&w.state, NOW, |r| r.toast_on_switch = false).unwrap();
+                let (v, d) = (view(&w), disk(&w));
+                assert_eq!((v.auto_switch, v.toast_on_switch, d.auto_switch, d.toast_on_switch), (false, false, false, false));
+            }
+
+            /// Spec 6.5: only an archived character can be deleted, never the current one; the roster is written
+            /// without it first, then its folder goes to the Recycle Bin, else away.
+            #[test]
+            fn delete_is_refused_for_unarchived() {
+                let w = World::new(&[("번개몽크", "Monk", 20), ("얼음워리어", "Monk", 30), ("TestChar", "Monk", 5)]);
+                let (b, c) = (char_dir(&w.data, "c2"), char_dir(&w.data, "c3"));
+                let unarchived = Err("보관한 캐릭터만 지울 수 있어요. 먼저 보관해 주세요.".to_string());
+                assert_eq!(delete_in(&w.state, "c2", NOW, &never, &never), unarchived);
+                assert_eq!(delete_in(&w.state, "c1", NOW, &never, &never), Err(DELETE_CURRENT.to_string()));
+                assert_eq!(delete_in(&w.state, "c9", NOW, &never, &never), Err(UNKNOWN.to_string()));
+                assert!(b.is_dir());
+                assert_eq!(disk_ids(&w), ["c1", "c2", "c3"]);
+                let current = Err("지금 하는 캐릭터는 보관할 수 없어요. 다른 캐릭터로 바꾼 뒤 보관해 주세요.".to_string());
+                assert_eq!(archive_in(&w.state, "c1", NOW), current);
+                assert_eq!(archive_in(&w.state, "c9", NOW), Err(UNKNOWN.to_string()));
+                assert_eq!(unarchive_in(&w.state, "c9", NOW), Err(UNKNOWN.to_string()));
+                archive_in(&w.state, "c2", NOW).unwrap();
+                assert!(disk(&w).characters[1].archived && card(&w, "c2").archived);
+                unarchive_in(&w.state, "c2", NOW).unwrap();
+                assert!(!disk(&w).characters[1].archived);
+                assert_eq!(delete_in(&w.state, "c2", NOW, &never, &never), unarchived);
+                archive_in(&w.state, "c2", NOW).unwrap();
+                // No Recycle Bin: deleted for good instead.
+                delete_in(&w.state, "c2", NOW, &no_bin, &remove).unwrap();
+                assert!(!b.exists());
+                assert_eq!(disk_ids(&w), ["c1", "c3"]);
+                assert_eq!(w.state.character_ids(), ["c1", "c3"]);
+                // Neither works: off the list already, and said so.
+                archive_in(&w.state, "c3", NOW).unwrap();
+                let said = delete_in(&w.state, "c3", NOW, &no_bin, &in_use).unwrap_err();
+                assert!(said.contains("목록에서는 뺐지만"), "{said}");
+                assert!(c.is_dir());
+                assert_eq!(disk_ids(&w), ["c1"]);
+                assert_eq!(view(&w).characters.len(), 1);
+            }
+
+            /// A Recycle Bin call that reports success but leaves the folder is not taken at its word.
+            #[test]
+            fn a_folder_the_recycle_bin_left_is_deleted_for_good() {
+                let w = World::new(&[("번개몽크", "Monk", 20), ("얼음워리어", "Monk", 30)]);
+                archive_in(&w.state, "c2", NOW).unwrap();
+                delete_in(&w.state, "c2", NOW, &|_| Ok(()), &remove).unwrap();
+                assert!(!char_dir(&w.data, "c2").exists());
+            }
+
+            /// The roster is written without the character before its folder goes: when it cannot be written, both stay.
+            #[test]
+            fn a_delete_whose_roster_cannot_be_written_keeps_the_character_and_its_folder() {
+                let w = World::new(&[("번개몽크", "Monk", 20), ("얼음워리어", "Monk", 30)]);
+                archive_in(&w.state, "c2", NOW).unwrap();
+                // characters.json cannot be written: a folder stands in its place.
+                let roster_file = w.data.join("characters.json");
+                std::fs::remove_file(&roster_file).unwrap();
+                std::fs::create_dir_all(&roster_file).unwrap();
+                assert!(delete_in(&w.state, "c2", NOW, &never, &never).is_err());
+                assert_eq!(w.state.character_ids(), ["c1", "c2"]);
+                assert!(char_dir(&w.data, "c2").is_dir());
+            }
+
+            /// The path `SHFileOperationW` takes: wide, ending in two NULs.
+            #[test]
+            fn a_recycle_bin_path_ends_in_two_nuls() {
+                let wide = double_nul(Path::new(r"C:\data\characters\c2"));
+                assert_eq!(&wide[wide.len() - 2..], [0, 0]);
+                assert_eq!(String::from_utf16(&wide[..wide.len() - 2]).unwrap(), r"C:\data\characters\c2");
+            }
+
+            /// Run by hand (`cargo test -- --ignored`): it puts a tempdir folder in this PC's Recycle Bin.
+            #[test]
+            #[ignore]
+            fn the_recycle_bin_takes_a_folder() {
+                let dir = tempfile::tempdir().unwrap();
+                let folder = dir.path().join("c9");
+                std::fs::create_dir_all(&folder).unwrap();
+                std::fs::write(folder.join("state.json"), "{}").unwrap();
+                to_recycle_bin(&folder).unwrap();
+                assert!(!folder.exists());
+            }
+
+            fn old_world() -> World {
+                let dir = tempfile::tempdir().unwrap();
+                let (data, pob) = (dir.path().join("data"), dir.path().join("pob"));
+                std::fs::create_dir_all(&data).unwrap();
+                std::fs::create_dir_all(&pob).unwrap();
+                std::fs::write(data.join("settings.json"), r#"{"selected_build":"a.json"}"#).unwrap();
+                World::with(dir, data, pob, Records::OldLayout)
+            }
+
+            /// After a failed move nothing can be kept per character: every change to the list is refused, and the
+            /// list shows the one character there is.
+            #[test]
+            fn an_old_layout_run_refuses_every_roster_change_and_lists_its_one_character() {
+                let w = old_world();
+                w.state.tracking.lock().unwrap().progress.switch_character(Some("TestChar".into()), 30, None);
+                w.state.roster.lock().unwrap().note_seen("얼음워리어", Some("Warrior"), Some(12), 100);
+                let refused = Err(OLD_LAYOUT_ROSTER.to_string());
+                assert_eq!(register_seen(&w.state, "얼음워리어", NOW, &[]).map(drop), refused);
+                assert_eq!(register_manual_in(&w.state, "TestChar", "Monk", 5, NOW, &[]).map(drop), refused);
+                assert_eq!(hide_name_in(&w.state, "얼음워리어", NOW), refused);
+                assert_eq!(show_hidden_in(&w.state, NOW), refused);
+                assert_eq!(archive_in(&w.state, "c1", NOW), refused);
+                assert_eq!(unarchive_in(&w.state, "c1", NOW), refused);
+                assert_eq!(delete_in(&w.state, "c1", NOW, &never, &never), refused);
+                assert_eq!(set_roster_flag(&w.state, NOW, |r| r.auto_switch = false), refused);
+                let parts = Parts { state: &w.state, gear: &w.gear };
+                assert_eq!(switch(&parts, "c1", SwitchWhy::Manual, NOW).map(drop), Err(crate::switch::OLD_LAYOUT_SWITCH.to_string()));
+                let v = view(&w);
+                assert_eq!(v.current.as_deref(), Some("c1"));
+                let [c] = v.characters.as_slice() else { panic!("one card: {:?}", v.characters) };
+                assert_eq!((c.id.as_str(), c.name.as_deref(), c.level, c.archived), ("c1", Some("TestChar"), 30, false));
+                assert_eq!(c.build_title.as_deref(), Some(PLAN_NAME));
+                assert!(c.roadmap.is_some() && c.gems.is_some());
+                assert!(!w.data.join("characters").exists() && !w.data.join("characters.json").exists());
+            }
+
+            /// An unreadable `characters.json` is never written this run: the list cannot change, a switch still happens
+            /// in memory.
+            #[test]
+            fn a_read_only_roster_refuses_changes_but_still_switches() {
+                let w = World::new(&[("번개몽크", "Monk", 20), ("얼음워리어", "Monk", 30)]);
+                let roster = w.state.roster.lock().unwrap().clone();
+                let state = AppState::new(w.data.clone(), None, Records::Characters { roster, read_only: true });
+                state.builds.lock().unwrap().scan(&w.data.join("builds"), GameData::bundled());
+                let gear = Gear::load(&state.current_id(), state.char_dir());
+                state.roster.lock().unwrap().note_seen("TestChar", Some("Monk"), Some(5), 100);
+                let before = std::fs::read_to_string(w.data.join("characters.json")).unwrap();
+                let refused = Err(READ_ONLY_ROSTER.to_string());
+                assert_eq!(register_seen(&state, "TestChar", NOW, &[]).map(drop), refused);
+                assert_eq!(register_manual_in(&state, "얼음워리어2", "Monk", 5, NOW, &[]).map(drop), refused);
+                assert_eq!(hide_name_in(&state, "TestChar", NOW), refused);
+                assert_eq!(show_hidden_in(&state, NOW), refused);
+                assert_eq!(archive_in(&state, "c2", NOW), refused);
+                assert_eq!(unarchive_in(&state, "c2", NOW), refused);
+                assert_eq!(delete_in(&state, "c2", NOW, &never, &never), refused);
+                assert_eq!(set_roster_flag(&state, NOW, |r| r.toast_on_switch = false), refused);
+                switch(&Parts { state: &state, gear: &gear }, "c2", SwitchWhy::Manual, NOW).unwrap().expect("switched");
+                assert_eq!(state.current_id(), "c2");
+                assert_eq!(roster_view(&state, &gear).current.as_deref(), Some("c2"));
+                assert_eq!(std::fs::read_to_string(w.data.join("characters.json")).unwrap(), before, "never written");
+            }
         }
     }
 }

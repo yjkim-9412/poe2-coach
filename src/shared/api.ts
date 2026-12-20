@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AccountView, BuildEntry, FoundPaths, ChatAi, ChatReply, EvalModeNow, HistoryLine, ItemEval, ItemEvalMode, Marks, PobProposal, Provider, ProgressView,
-  ResolvedPlan, Roadmap, Settings,
+  ResolvedPlan, Roadmap, RosterView, Settings,
 } from "./types";
 
 /** The app's commands (src-tauri/src/commands.rs). Failures reject with a Korean message. */
@@ -58,13 +58,39 @@ export const api = {
   confirmPobFile: (id: string, path: string) => invoke<void>("confirm_pob_file", { id, path }),
   /** [다른 파일]: the open-file dialog in the PoB folder; the picked file's name, or null when it was closed. */
   choosePobFile: (id: string) => invoke<string | null>("choose_pob_file", { id }),
+  /** The character selection screen and settings › 캐릭터; names stay in the app. */
+  listCharacters: () => invoke<RosterView>("list_characters"),
+  /** [이 캐릭터로 시작], [이 캐릭터로], [되돌리기]. Refused for an archived or unknown id, and after a failed move. */
+  switchCharacter: (id: string) => invoke<void>("switch_character", { id }),
+  /** [+ 등록] on a name in '로그에서 본 이름', with the class and level the log showed. Never switches; the new id. */
+  registerCharacter: (name: string) => invoke<string>("register_character", { name }),
+  /** [직접 적어서 등록]: refused while '로그에서 본 이름' lists a name. The new id. */
+  registerManual: (name: string, cls: string, level: number) => invoke<string>("register_manual", { name, class: cls, level }),
+  /** [숨기기] on a name in '로그에서 본 이름'. */
+  hideName: (name: string) => invoke<void>("hide_name", { name }),
+  /** "숨긴 이름 N개 · 다시 보기": listed again when the log next shows them. */
+  showHiddenNames: () => invoke<void>("show_hidden_names"),
+  /** [보관]: refused for the current character. */
+  archiveCharacter: (id: string) => invoke<void>("archive_character", { id }),
+  /** [되살리기]. */
+  unarchiveCharacter: (id: string) => invoke<void>("unarchive_character", { id }),
+  /**
+   * [기록 지우기], after the screen's "되돌릴 수 없어요" confirmation: archived characters only. The folder goes to the
+   * Recycle Bin; a rejection may say the character is off the list but its folder stayed.
+   */
+  deleteCharacter: (id: string) => invoke<void>("delete_character", { id }),
+  /** 자동 전환. */
+  setAutoSwitch: (on: boolean) => invoke<void>("set_auto_switch", { on }),
+  /** 자동으로 바뀔 때 게임 위에 알리기. */
+  setToastOnSwitch: (on: boolean) => invoke<void>("set_toast_on_switch", { on }),
 };
 
 /**
  * Events the app sends: `card`, `item-card`, `item-card-close`, `items-changed`, `chat-delta`, `chat-restart`,
  * `builds-changed`, `progress-changed`, `history-changed` (a card was added to today's history), `ai-accounts`
  * (`AccountView[]`), `character-switched` (`CharacterSwitched`; the switch also sends the changed events of what the
- * tabs show), `characters-changed` (the roster: seen names, levels, last play), `startup-notice` (`StartupNotice`).
+ * tabs show), `characters-changed` (the roster: seen names, levels, last play, a name registered or hidden, a character
+ * archived or deleted, the switch settings; read it again with `listCharacters`), `startup-notice` (`StartupNotice`).
  */
 export function onEvent<T>(name: string, handler: (payload: T) => void): Promise<UnlistenFn> {
   return listen<T>(name, (e) => handler(e.payload));
