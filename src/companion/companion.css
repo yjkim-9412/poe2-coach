@@ -1293,3 +1293,233 @@ button.link {
 .select-status {
   padding: 0 40px 24px;
 }
+
+/* Buttons that answer a question or register: gold outline. */
+button.accent {
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+/* A PoB file as 내 장비 and settings › 캐릭터 show it (spec 6.6). */
+.pob-line {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+
+.pob-found {
+  color: #7fc47f;
+}
+
+.pob-found::before {
+  content: "✓ ";
+}
+
+.pob-missing {
+  color: var(--warn-text);
+}
+
+/* The switch line and the start-up line under the header (spec 6.3, 6.4; canvas "자동 전환과 알림"). */
+.notice-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 16px;
+  padding: 12px 24px;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+
+.notice-line .text {
+  flex: 1 1 300px;
+}
+
+.notice-line.switched {
+  background: #1b2230;
+  color: #d6e8ff;
+}
+
+.notice-line.switched button {
+  min-height: 36px;
+  border-color: var(--info-text);
+  color: #d6e8ff;
+  font-size: 13px;
+}
+
+.notice-line.start {
+  background: #221d12;
+  color: var(--accent-text);
+}
+
+.notice-line.start button {
+  min-height: 36px;
+  border-color: var(--accent);
+  color: var(--accent-text);
+  font-size: 13px;
+}
+
+/* 설정 › 캐릭터 (canvas "설정 › 캐릭터"). */
+.chars {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.chars-intro {
+  margin-top: 4px;
+  color: var(--muted);
+}
+
+.chars-table {
+  min-width: 860px;
+  font-size: 14px;
+}
+
+.chars-table td,
+.chars-table tbody th {
+  padding: 12px 14px;
+  vertical-align: middle;
+}
+
+.chars-table tbody th {
+  white-space: normal;
+  color: var(--text);
+  font-weight: 400;
+}
+
+.chars-table select {
+  width: 100%;
+  min-height: 40px;
+  font-size: 13px;
+}
+
+.chars-table button:not(.link) {
+  min-height: 40px;
+  font-size: 13px;
+}
+
+.chars-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.chars-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px 18px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.chars-box h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.chars-box button:not(.link) {
+  min-height: 40px;
+  font-size: 13px;
+}
+
+.chars-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line-soft);
+}
+
+.chars-item > .grow {
+  flex: 1 1 260px;
+}
+
+.chars-found {
+  min-width: 720px;
+  background: transparent;
+}
+
+.chars-found td,
+.chars-found tbody th {
+  padding: 10px 16px 10px 0;
+  border-bottom: none;
+  border-top: 1px solid var(--line-soft);
+}
+
+.chars-found tbody th {
+  color: var(--text);
+}
+
+.chars-found .path {
+  font-size: 13px;
+  color: var(--text-soft);
+  word-break: break-all;
+}
+
+.found-yes {
+  color: #7fc47f;
+}
+
+.found-no {
+  color: var(--accent-text);
+}
+
+.chars-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  flex-basis: 100%;
+  padding: 10px 14px;
+  border: 1px solid var(--error-line);
+  border-radius: 8px;
+  background: var(--error-bg);
+}
+
+.chars-note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+  padding: 14px 18px;
+  border: 1px dashed #3a3428;
+  border-radius: 10px;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.6;
+}
+
+.chars-manual {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 12px;
+}
+
+.chars-manual label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* Read by screen readers only: the actions column's header. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* [기록 지우기]: the one button that cannot be undone. */
+button.danger {
+  border-color: #a04a3c;
+  color: #f09a8a;
+}

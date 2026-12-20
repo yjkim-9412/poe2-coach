@@ -5,7 +5,8 @@
 use crate::characters::{self, FIRST};
 use crate::commands::{emit_progress, from_record, AppState, Slot, SWITCHING};
 use crate::gear::{self, Gear};
-use crate::store::{now, DeathMark};
+use crate::overlay::{switch_notice, OverlayNotice};
+use crate::store::{now, CardMode, DeathMark};
 use coach_core::gear_sync::Nudge;
 use coach_core::log::{LogEvent, Restored};
 use coach_core::progress::{ActKey, Card, Progress};
@@ -13,6 +14,7 @@ use coach_core::roster::{decide, CharacterRecord, Decision, Roster, UNKNOWN};
 use serde::Serialize;
 use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_notification::NotificationExt;
 
 /// Level and last-played changes reach `characters.json` at most this often (seconds); a switch and the app's exit
 /// write at once.
@@ -46,6 +48,63 @@ pub struct Switched {
 pub struct StartupNotice {
     pub current: String,
     pub count: usize,
+}
+
+/// What the app started with (spec 6.4), for a companion window that was not listening yet: the start-up line, or the
+/// start-up switch with its [되돌리기]. Ids only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Startup {
+    pub notice: Option<StartupNotice>,
+    pub switched: Option<Switched>,
+}
+
+/// Keeps what the app started with until the window reads it. Called before its event is sent, so a window reads it
+/// either way.
+pub(crate) fn keep_startup(state: &AppState, start: Startup) {
+    *state.startup.lock().unwrap() = start;
+}
+
+/// What the app started with, once: it is cleared as it is read.
+pub(crate) fn take_startup(state: &AppState) -> Startup {
+    std::mem::take(&mut *state.startup.lock().unwrap())
+}
+
+/// The notice over the game for `switched` (spec 6.3): only for a switch from the log, with
+/// "바꿀 때 게임 위에 짧게 알리기" on, while the character switched to is still the current one.
+pub(crate) fn notice_for(state: &AppState, switched: &Switched) -> Option<OverlayNotice> {
+    if !matches!(switched.why, SwitchWhy::Log { .. }) {
+        return None;
+    }
+    let name = {
+        let roster = state.roster.lock().unwrap();
+        if !roster.toast_on_switch {
+            return None;
+        }
+        roster.by_id(&switched.id)?.name.clone()?
+    };
+    let build = {
+        let slot = state.slot.lock().unwrap();
+        if slot.id != switched.id {
+            return None;
+        }
+        slot.character.selected_build.clone()
+    };
+    let title = build.map(|b| state.builds.lock().unwrap().name(&b).unwrap_or(b));
+    let key = state.settings.lock().unwrap().hotkey_eval.clone();
+    Some(switch_notice(&name, title.as_deref(), &key))
+}
+
+/// Shows `notice` over the game, or in a Windows notification in toast mode, as the cards are.
+fn show_notice(app: &AppHandle, notice: &OverlayNotice) {
+    let mode = app.state::<AppState>().settings.lock().unwrap().card_mode;
+    match mode {
+        CardMode::Overlay => {
+            let _ = app.emit_to("overlay", "overlay-notice", notice);
+        }
+        CardMode::Toast => {
+            let _ = app.notification().builder().title(&notice.title_ko).body(&notice.body_ko).show();
+        }
+    }
 }
 
 /// When the roster was last written, and whether it has changed since.
@@ -103,12 +162,15 @@ pub fn switch_to(app: &AppHandle, id: &str, why: SwitchWhy) -> Result<(), String
     Ok(())
 }
 
-/// The events of a switch. The tabs reload on the events they already follow. Then, outside the switch, the new
-/// character's confirmed PoB file is read once when it was saved since its last import (spec 6.6), as while another
-/// character was current.
+/// The events of a switch. The tabs reload on the events they already follow; a switch from the log also shows its
+/// notice over the game when the player wants it. Then, outside the switch, the new character's confirmed PoB file is
+/// read once when it was saved since its last import (spec 6.6), as while another character was current.
 pub fn announce(app: &AppHandle, switched: &Switched) {
     emit_progress(app);
     let _ = app.emit("character-switched", switched);
+    if let Some(notice) = notice_for(&app.state::<AppState>(), switched) {
+        show_notice(app, &notice);
+    }
     let _ = app.emit("characters-changed", ());
     let _ = app.emit("builds-changed", ());
     let _ = app.emit("history-changed", ());
@@ -667,7 +729,7 @@ mod tests {
         assert_eq!(a_file.selected_build.as_deref(), Some("a.json"));
         assert_eq!(a_file.deaths.len(), 1);
         // A check made now is B's.
-        crate::commands::mark(&w.state, |m| {
+        crate::commands::mark(&w.state, &w.state.current_id(), |m| {
             m.targets_done.insert("n-b2".into());
         })
         .unwrap();
@@ -696,7 +758,7 @@ mod tests {
     fn a_mark_during_a_switch_lands_in_the_folder_of_the_data_it_came_from() {
         let w = World::build(&[(A, 20), (B, 30)], two_builds);
         let between = |step: Step| {
-            crate::commands::mark(&w.state, |m| {
+            crate::commands::mark(&w.state, &w.state.current_id(), |m| {
                 m.targets_done.insert(format!("n-{step:?}"));
             })
             .unwrap();
@@ -1368,5 +1430,86 @@ Item Level: 20
         assert!(!data.join("characters").exists());
         assert!(!data.join("characters.json").exists());
         assert_eq!(characters::load_character_file(&data).deaths.len(), 1, "the old layout's own character.json");
+    }
+
+    /// A page rendered for A writes nothing into B once B is current (Task 11): each write a page makes carries the
+    /// id it was rendered for and is refused with the switching text, and B stays as it was.
+    #[test]
+    fn a_page_for_a_writes_nothing_into_b_once_b_is_current() {
+        use crate::commands::{import_tree_for, mark, set_level_of, SWITCHING};
+        let w = World::build(&[(A, 20), (B, 30)], two_builds);
+        with_plans(&w);
+        switch(&w.parts(), "c2", SwitchWhy::Manual, 1000).unwrap();
+        let refused = Err(SWITCHING.to_string());
+        assert_eq!(mark(&w.state, "c1", |m| { m.targets_done.insert("n-x".into()); }), refused, "mark_target / mark_gem");
+        assert_eq!(mark(&w.state, "c1", |m| m.character = None), refused, "clear_character_tree");
+        let code = include_str!("../../crates/coach-core/tests/fixtures/pob/solvedexile-monk-empty.txt");
+        assert_eq!(import_tree_for(&w.state, "c1", code, 1001), refused, "import_character_tree");
+        assert_eq!(set_level_of(&w.state, "c1", 77), refused, "set_level");
+        assert_eq!(w.state.gear_settings_of("c1").map(|_| ()), refused, "gear_sync_now");
+        assert_eq!(done(&w.state.selected_marks()), vec!["n-b".to_string()], "B's checks in memory");
+        assert_eq!(saved_done(&w.data, "c2", "b.json"), vec!["n-b".to_string()], "B's checks on disk");
+        assert_eq!(saved_done(&w.data, "c1", "a.json"), vec!["n-a".to_string()], "A's checks on disk");
+        assert!(w.state.selected_marks().character.is_none(), "no tree with B");
+        assert_eq!(w.progress().level, 30, "B's level");
+        // The same writes with B's id go through.
+        mark(&w.state, "c2", |m| { m.targets_done.insert("n-x".into()); }).unwrap();
+        set_level_of(&w.state, "c2", 31).unwrap();
+        assert_eq!(w.progress().level, 31);
+        assert!(w.state.gear_settings_of("c2").is_ok());
+    }
+
+    /// A build picked for a character goes into that character's records only: B's in memory while B is current,
+    /// A's folder while it is not (settings › 캐릭터 picks a build on any row, and a build tab left open for A writes
+    /// A, never B).
+    #[test]
+    fn a_build_picked_for_a_goes_into_a_and_never_into_b() {
+        let w = World::build(&[(A, 20), (B, 30)], two_builds);
+        switch(&w.parts(), "c2", SwitchWhy::Manual, 1000).unwrap();
+        assert_eq!(characters::select_build_in(&w.state, "c1", "x.json"), Ok(false), "A is not current");
+        assert_eq!(w.selected_build().as_deref(), Some("b.json"), "B keeps its build");
+        assert_eq!(characters::load_character_file(&char_dir(&w.data, "c2")).selected_build.as_deref(), Some("b.json"));
+        assert_eq!(characters::load_character_file(&char_dir(&w.data, "c1")).selected_build.as_deref(), Some("x.json"));
+        assert_eq!(characters::select_build_in(&w.state, "c2", "y.json"), Ok(true), "B is current");
+        assert_eq!(w.selected_build().as_deref(), Some("y.json"));
+        assert_eq!(characters::load_character_file(&char_dir(&w.data, "c2")).selected_build.as_deref(), Some("y.json"));
+        assert!(characters::select_build_in(&w.state, "c9", "z.json").is_err(), "no such character");
+        switch(&w.parts(), "c1", SwitchWhy::Manual, 1001).unwrap();
+        assert_eq!(w.selected_build().as_deref(), Some("x.json"), "A comes back with the build picked for it");
+    }
+
+    /// The start-up line and switch can be sent before the window listens: they wait to be read once.
+    #[test]
+    fn the_start_up_notice_waits_to_be_read_once() {
+        let w = World::new(&[(A, 20), (B, 30)]);
+        assert_eq!(take_startup(&w.state), Startup::default(), "nothing yet");
+        let notice = StartupNotice { current: "c1".into(), count: 2 };
+        keep_startup(&w.state, Startup { notice: Some(notice.clone()), switched: None });
+        assert_eq!(take_startup(&w.state), Startup { notice: Some(notice), switched: None });
+        assert_eq!(take_startup(&w.state), Startup::default(), "read once");
+        let switched = Switched { id: "c2".into(), from: Some("c1".into()), why: SwitchWhy::Startup };
+        keep_startup(&w.state, Startup { notice: None, switched: Some(switched.clone()) });
+        let json = serde_json::to_value(take_startup(&w.state)).unwrap();
+        assert_eq!(json, serde_json::json!({ "notice": null, "switched": switched }));
+    }
+
+    /// The notice over the game (spec 6.3): only for a switch from the log, only with "바꿀 때 게임 위에 짧게 알리기"
+    /// on; it names the character and its build, and is never a card.
+    #[test]
+    fn the_game_notice_comes_only_for_a_log_switch_with_the_setting_on() {
+        let w = World::build(&[(A, 20), (B, 30)], two_builds);
+        with_plans(&w);
+        let line = w.line(level_up(B, 31), 1000);
+        let switched = line.switched.clone().expect("B's level-up switches to B");
+        let title = w.state.builds.lock().unwrap().name("b.json").expect("b.json is read");
+        let notice = notice_for(&w.state, &switched).expect("a notice");
+        assert_eq!(notice.title_ko, format!("캐릭터: {B}"));
+        assert_eq!(notice.body_ko, format!("F2 평가는 이 캐릭터의 빌드({title})로 해요"));
+        assert!(line.cards.iter().all(|c| !serde_json::to_string(c).unwrap().contains(B)), "not a card");
+        for why in [SwitchWhy::Manual, SwitchWhy::Startup] {
+            assert_eq!(notice_for(&w.state, &Switched { why, ..switched.clone() }), None, "{why:?}");
+        }
+        w.state.roster.lock().unwrap().toast_on_switch = false;
+        assert_eq!(notice_for(&w.state, &switched), None, "the setting is off");
     }
 }

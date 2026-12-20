@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api } from "../shared/api";
+import { api, errorText } from "../shared/api";
 import { gemStatus, nameOf, nextGemLevel, slotLabel, stageProgressText, STRONG_LABEL, timeText } from "../shared/format";
 import type {
   BuildEntry, Issue, ItemEval, Marks, ProgressView, ResolvedKeyItem, ResolvedPlan, ResolvedStage, Roadmap, TargetProgress,
@@ -192,9 +192,19 @@ function Targets({ stage, flags, onMark }: { stage: ResolvedStage; flags: Map<st
   );
 }
 
-/** Pasting a PoB code of the player's own character (spec 6.7.1). */
-function CharacterPaste({ marks, roadmap, onChange }: { marks: Marks; roadmap: Roadmap | null; onChange: () => void }) {
-  const { code, setCode, result, importCode, clearTree } = useCharacterImport(onChange);
+/** Pasting a PoB code of character `id`'s (spec 6.7.1). */
+function CharacterPaste({
+  id,
+  marks,
+  roadmap,
+  onChange,
+}: {
+  id: string | null;
+  marks: Marks;
+  roadmap: Roadmap | null;
+  onChange: () => void;
+}) {
+  const { code, setCode, result, importCode, clearTree } = useCharacterImport(id, onChange);
   const tree = marks.character;
 
   return (
@@ -236,14 +246,20 @@ function CharacterPaste({ marks, roadmap, onChange }: { marks: Marks; roadmap: R
 
 export function BuildTab({ progress }: { progress: ProgressView | null }) {
   const level = progress?.level ?? 0;
-  const { builds, selected, plan, marks, roadmap, refresh, refreshMarks, markTarget, markGem } = useSelectedBuild(level);
+  const { id, builds, selected, plan, marks, roadmap, refresh, refreshMarks, markTarget, markGem } = useSelectedBuild(level);
   const [stageIndex, setStageIndex] = useState<number | null>(null);
   const [sendResult, setSendResult] = useState<Status | null>(null);
 
+  /** For the character shown; refused or not, what is shown is read again. */
   const select = async (file: string) => {
+    if (id === null) return;
     setSendResult(null);
     setStageIndex(null);
-    await api.selectBuild(file);
+    try {
+      await api.selectBuild(id, file);
+    } catch (e) {
+      setSendResult({ ok: false, text: errorText(e) });
+    }
     await refresh();
   };
 
@@ -298,7 +314,7 @@ export function BuildTab({ progress }: { progress: ProgressView | null }) {
           </div>
           <StatusLine status={sendResult} />
 
-          <CharacterPaste marks={marks} roadmap={roadmap} onChange={() => void refreshMarks()} />
+          <CharacterPaste id={id} marks={marks} roadmap={roadmap} onChange={() => void refreshMarks()} />
 
           <KeyItems plan={plan} build={selected} />
 

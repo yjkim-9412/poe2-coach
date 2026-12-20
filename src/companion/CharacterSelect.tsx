@@ -7,8 +7,9 @@ import { activeCharacters, compareRows, selectView, type CardView } from "../sha
 import { ClassArt } from "../shared/ClassArt";
 import { CompassIcon } from "../shared/CompassIcon";
 import { agoText } from "../shared/gear";
-import type { PobProposal, RosterView } from "../shared/types";
+import type { RosterView } from "../shared/types";
 import { StatusLine, type Status } from "./common";
+import { PobQuestion } from "./PobQuestion";
 
 type View = "cards" | "table";
 
@@ -229,77 +230,6 @@ function Preview({
         <span className="small muted">게임에서 이 캐릭터로 레벨업하면 저절로 바뀌기도 해요.</span>
       </div>
     </section>
-  );
-}
-
-/**
- * "이 파일이 맞나요?" (spec 6.6) for the previewed character, when the app found a PoB file it has not asked about.
- * [맞아요] confirms exactly the file shown; either answer reads the question again. Keyed by the character, so an
- * answer or a question never carries over to another card.
- */
-function PobQuestion({ id, stamp }: { id: string; stamp: RosterView }) {
-  const [proposal, setProposal] = useState<PobProposal | null>(null);
-  const [status, setStatus] = useState<Status | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [reads, setReads] = useState(0);
-
-  useEffect(() => {
-    let live = true;
-    api.pobProposal(id).then(
-      (p) => live && setProposal(p),
-      () => live && setProposal(null),
-    );
-    return () => {
-      live = false;
-    };
-  }, [id, stamp, reads]);
-
-  /** `action` resolves to the line to show, or null when nothing changed (the file dialog was closed). */
-  const answer = async (action: Promise<string | null>) => {
-    setBusy(true);
-    try {
-      const text = await action;
-      if (text !== null) setStatus({ ok: true, text });
-    } catch (e) {
-      setStatus({ ok: false, text: errorText(e) });
-    } finally {
-      setBusy(false);
-      setReads((n) => n + 1);
-    }
-  };
-
-  if (!proposal) return <StatusLine status={status} />;
-  const pob = [`PoB ${proposal.className}`, proposal.level !== null && `레벨 ${proposal.level}`].filter(Boolean).join(" · ");
-  return (
-    <div className="pob-ask" role="group" aria-label="PoB 파일 확인">
-      <p className="pob-ask-title">이 파일이 맞나요?</p>
-      <p>
-        <span className="mono">{proposal.fileName}</span>
-        <span className="muted">
-          {" "}
-          · {pob} · {agoText(proposal.savedAt)} 저장
-        </span>
-      </p>
-      {proposal.similar > 0 && <p className="small muted">비슷한 파일 {proposal.similar}개가 더 있어요.</p>}
-      <div className="row">
-        <button
-          type="button"
-          className="accent"
-          disabled={busy}
-          onClick={() => void answer(api.confirmPobFile(id, proposal.path).then(() => "이 파일을 연결했어요."))}
-        >
-          맞아요
-        </button>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void answer(api.choosePobFile(id).then((name) => (name === null ? null : `고른 파일을 연결했어요 · ${name}`)))}
-        >
-          다른 파일
-        </button>
-      </div>
-      <StatusLine status={status} />
-    </div>
   );
 }
 

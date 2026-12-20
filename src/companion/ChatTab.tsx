@@ -63,6 +63,8 @@ export function ChatTab() {
   useEvent<string>("chat-delta", (t) => setLive((l) => (l === null ? null : l + t)));
   useEvent("chat-restart", () => setLive((l) => (l === null ? null : "")));
   useEvent<AccountView[]>("ai-accounts", setAccounts);
+  // The conversation is kept per character (spec 6.2): another character's turns are not this one's.
+  useEvent("character-switched", () => setTurns([{ role: "note", text: "캐릭터가 바뀌어서 이 캐릭터와의 대화로 넘어왔어요." }]));
   useEffect(() => {
     void api.getSettings().then((s) => setAi(s.chat_ai));
     void api.aiAccounts().then(setAccounts);

@@ -329,7 +329,7 @@ fn copy_dir(from: &Path, to: &Path) -> io::Result<()> {
 const NOTHING_TO_CONFIRM: &str = "확인할 PoB 파일이 없어요.";
 /// Said for [맞아요] on a file that is no longer the one asked about.
 const NOT_SHOWN: &str = "물어본 파일이 그사이 바뀌었어요. 다시 확인해 주세요.";
-/// Said for [맞아요] on a file another character already has.
+/// Said for [맞아요] or [다른 파일] on a file another character already has.
 const TAKEN: &str = "이 파일은 다른 캐릭터가 이미 쓰고 있어요.";
 
 /// "이 파일이 맞나요?": a PoB file found for a character, with what the question shows. Paths and file names are
@@ -586,7 +586,7 @@ pub(crate) fn confirm(state: &AppState, gear: &Gear, id: &str, path: &str, now: 
         if !same_file(Path::new(asked), shown) {
             return Err(NOT_SHOWN.into());
         }
-        if others_links(gate, state, id).iter().any(|l| l.confirmed && same_file(Path::new(&l.path), shown)) {
+        if confirmed_elsewhere(gate, state, id, shown) {
             return Err(TAKEN.into());
         }
         Ok(Some(PobLink { confirmed: true, ..PobLink::found(asked.clone()) }))
@@ -594,9 +594,20 @@ pub(crate) fn confirm(state: &AppState, gear: &Gear, id: &str, path: &str, now: 
 }
 
 /// [다른 파일]: `path`, picked by the player, becomes character `id`'s file, which finding files never replaces; read
-/// at once when `id` is the current character.
+/// at once when `id` is the current character. Refused, as [맞아요] is, when another character has it confirmed: one
+/// file is one character's (spec 6.6 #3), and linking it twice would read one character's gear into the other.
 pub(crate) fn choose(state: &AppState, gear: &Gear, id: &str, path: String, now: i64) -> Result<Option<Imported>, String> {
-    link(state, gear, id, now, |_, _| Ok(Some(PobLink::chosen(path))))
+    link(state, gear, id, now, |gate, _| {
+        if confirmed_elsewhere(gate, state, id, Path::new(&path)) {
+            return Err(TAKEN.into());
+        }
+        Ok(Some(PobLink::chosen(path)))
+    })
+}
+
+/// Whether a character other than `id` has `path` as its confirmed file.
+fn confirmed_elsewhere(gate: &Gate, state: &AppState, id: &str, path: &Path) -> bool {
+    others_links(gate, state, id).iter().any(|l| l.confirmed && same_file(Path::new(&l.path), path))
 }
 
 /// Links character `id` to the file `next` gives for its link (`None`: already linked), then reads it when `id` is
@@ -814,6 +825,20 @@ pub async fn choose_pob_file(app: AppHandle, id: String) -> Result<Option<String
     Ok(Some(name))
 }
 
+/// Picks build `file` for character `id` and saves it into that character's records: the ones in memory while it is
+/// current, else its folder's `character.json`, under the switch gate (the lock rule, `AppState`). A page rendered for
+/// `id` before a switch therefore writes `id`, never the character switched to. Whether `id` is the current character.
+/// Refused for an unknown id.
+pub(crate) fn select_build_in(state: &AppState, id: &str, file: &str) -> Result<bool, String> {
+    let gate = state.gate();
+    if !state.has_character(id) {
+        return Err(UNKNOWN.into());
+    }
+    let at = Folder::of(&gate, state, id);
+    at.change(state, |c| c.selected_build = Some(file.to_string()))?;
+    Ok(at.current)
+}
+
 /// After a link changed: the gear (read at once, or only its settings and sync line) and the character list.
 fn linked(app: &AppHandle, id: &str, imported: Option<Imported>) {
     if let Some(imported) = imported {
@@ -888,6 +913,10 @@ pub struct CharacterCard {
     /// Unix seconds.
     pub last_played: Option<i64>,
     pub archived: bool,
+    /// The selected build's file: settings › 캐릭터 picks with it.
+    pub build_file: Option<String>,
+    /// The PoB file part of settings › 캐릭터 (as the 내 장비 sync line has it). Shown in the app only.
+    pub pob: PobLine,
     /// [taken, all] targets: the roadmap tab's "목표 노드". `None` without a build.
     pub roadmap: Option<[usize; 2]>,
     /// [equipped, all] gems: the gem view's "젬". `None` without a build.
@@ -945,10 +974,12 @@ fn card(state: &AppState, record: CharacterRecord) -> CharacterCard {
         class: record.class,
         level: progress.level,
         act: progress.act,
-        build_title: build.map(|b| state.builds.lock().unwrap().name(&b).unwrap_or(b)),
+        build_title: build.clone().map(|b| state.builds.lock().unwrap().name(&b).unwrap_or(b)),
+        build_file: build,
         next_target: next.map(|t| t.name_ko.clone().unwrap_or_else(|| t.name_en.clone())),
         last_played: record.last_played,
         archived: record.archived,
+        pob: pob_line(&file, &gear_store.settings),
         roadmap: road.as_ref().map(Roadmap::targets_taken),
         gems: road.as_ref().map(|r| r.gems),
         gear_fit: plan.as_ref().and_then(|p| gear_view(&gear_store, Some(p))).map(|v| v.fit_count()),
@@ -997,6 +1028,13 @@ pub async fn list_characters(app: AppHandle) -> Result<RosterView, String> {
 #[tauri::command]
 pub async fn switch_character(app: AppHandle, id: String) -> Result<(), String> {
     blocking(app, move |app| switch::switch_to(app, &id, SwitchWhy::Manual)).await
+}
+
+/// What the app started with (spec 6.4): the start-up line or switch, for a companion window that opened after it was
+/// sent. Cleared as it is read.
+#[tauri::command]
+pub fn take_startup_notice(state: tauri::State<'_, AppState>) -> switch::Startup {
+    switch::take_startup(&state)
 }
 
 /// [숨기기] on a name in '로그에서 본 이름'.
@@ -2152,6 +2190,25 @@ mod tests {
             assert_eq!(w.disk_gear("c2").settings, GearSettings::default());
         }
 
+        /// [다른 파일] on a file another character has confirmed is refused as [맞아요] is (spec 6.6 #3: one file, one
+        /// character): nothing is linked or read into the character it was picked for.
+        #[test]
+        fn choosing_a_file_another_character_has_confirmed_is_refused() {
+            let w = World::new(&[("번개몽크", "몽크", 44), ("둘째몽크", "몽크", 40)]);
+            let a = w.write("monk45.xml", MONK_XML, T1);
+            choose(&w.state, &w.gear, "c1", a.clone(), 1000).unwrap().expect("read at once");
+            let before = w.link("c2");
+            assert_eq!(choose(&w.state, &w.gear, "c2", a.clone(), 2000), Err(TAKEN.to_string()));
+            assert_eq!(w.link("c2"), before, "B's link stays");
+            assert_eq!(w.disk_gear("c2").settings, GearSettings::default(), "B does not watch it");
+            assert_eq!(w.link("c1").map(|l| l.path), Some(a.clone()), "A keeps it");
+            // A file only asked about elsewhere can still be picked.
+            let b = w.write("monk40.xml", MONK_XML, T1);
+            assert_eq!(w.auto("c1"), None, "A has its file");
+            choose(&w.state, &w.gear, "c2", b.clone(), 3000).expect("a free file is linked");
+            assert_eq!(w.link("c2").map(|l| l.path), Some(b));
+        }
+
         /// Finding 3: a tree that does not fit the build is kept out, said on the sync line, and read again only when
         /// the file changes.
         #[test]
@@ -2284,14 +2341,19 @@ mod tests {
                 let tempest = plan.stages[0].skills[1].game_id.clone();
                 // A, current: level 5 from the log, a target and a gem checked, gear synced, deaths in two stages.
                 w.state.tracking.lock().unwrap().progress.switch_character(Some("번개몽크".into()), 5, None);
-                mark(&w.state, |m| {
+                mark(&w.state, "c1", |m| {
                     m.targets_done.insert(rod.clone());
                     m.gems_done.insert(tempest.clone());
                 })
                 .unwrap();
                 w.state.set_gear(synced());
                 synced().save(&char_dir(&w.data, "c1")).unwrap();
-                w.state.change_character(|f| f.deaths = vec![DeathMark { level: 5, at: 1 }, DeathMark { level: 35, at: 2 }]).unwrap();
+                w.state
+                    .change_character_of("c1", |f| {
+                        f.deaths = vec![DeathMark { level: 5, at: 1 }, DeathMark { level: 35, at: 2 }];
+                        Ok(())
+                    })
+                    .unwrap();
                 // B, not current: its folder alone.
                 let b = char_dir(&w.data, "c2");
                 let b_marks = Marks { targets_done: [first.clone(), rod.clone()].into(), ..Marks::default() };

@@ -11,6 +11,7 @@ import { Priorities, ResistTable } from "./gear/ResistTable";
 import { SidePanel } from "./gear/SidePanel";
 import { SlotGrid } from "./gear/SlotGrid";
 import { SyncBar } from "./gear/SyncBar";
+import { PobFileLine } from "./PobQuestion";
 import "./gear/gear.css";
 
 /** The slot to open first: a changed one, else one to replace, else the weapon. */
@@ -49,13 +50,15 @@ export function GearTab({ onOpenSettings }: { onOpenSettings: () => void }) {
     return error ? <p className="message error">{error}</p> : <p className="muted">불러오는 중…</p>;
   }
 
+  // Each write carries the character this tab shows (`state.id`); refused once another is current, it reads again.
   const sync = async () => {
     setSyncing(true);
     setError(null);
     try {
-      take(await gearApi.syncNow());
+      take(await gearApi.syncNow(state.id));
     } catch (e) {
       setError(errorText(e));
+      load(take);
     } finally {
       setSyncing(false);
     }
@@ -68,7 +71,7 @@ export function GearTab({ onOpenSettings }: { onOpenSettings: () => void }) {
   const ask = async (slot: GearSlot, again: boolean) => {
     setAsks((a) => ({ ...a, [slot]: "asking" }));
     try {
-      const review = await gearApi.review(slot, again);
+      const review = await gearApi.review(state.id, slot, again);
       setState((s) => (s ? { ...s, reviews: { ...s.reviews, [slot]: review } } : s));
       setAsks((a) => ({ ...a, [slot]: undefined }));
     } catch (e) {
@@ -98,7 +101,9 @@ export function GearTab({ onOpenSettings }: { onOpenSettings: () => void }) {
         auto={autoLine(state.settings)}
         onButton={() => (bar.button.action === "showChanges" ? showChanges() : void sync())}
         onOpenSettings={onOpenSettings}
-      />
+      >
+        <PobFileLine id={state.id} pob={state.pob} stamp={state} search />
+      </SyncBar>
       {error && (
         <p className="message error" role="alert">
           {error}

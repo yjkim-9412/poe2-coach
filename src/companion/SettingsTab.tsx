@@ -3,6 +3,7 @@ import { api } from "../shared/api";
 import { modeLabel, ODDS_SOURCE, quickLabel } from "../shared/format";
 import type { CardMode, Corner, ItemEvalMode, ProgressView, Settings } from "../shared/types";
 import { AccountsPanel } from "./AccountsPanel";
+import { CharactersSettings } from "./CharactersSettings";
 import { statusOf, StatusLine, useEvalModeNow, type Status } from "./common";
 import { GearSyncSettings } from "./gear/GearSyncSettings";
 
@@ -133,13 +134,14 @@ export function SettingsTab({ progress }: { progress: ProgressView | null }) {
           <div className="row">
             <input id="level" type="number" min={1} max={100} value={level} placeholder={String(progress?.level || "")}
               onChange={(e) => setLevel(e.target.value)} />
-            <button type="button" onClick={() => void run(api.setLevel(Number(level)), `레벨을 ${level}레벨로 바꿨어요.`)}>
+            <button type="button" disabled={!progress} onClick={() => progress && void run(api.setLevel(progress.id, Number(level)), `레벨을 ${level}레벨로 바꿨어요.`)}>
               바꾸기
             </button>
           </div>
         </div>
         <StatusLine status={message} />
       </section>
+      <CharactersSettings />
       <GearSyncSettings />
     </>
   );

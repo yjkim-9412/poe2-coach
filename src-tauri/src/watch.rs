@@ -9,7 +9,7 @@ use coach_core::log::{parse_line, restore, LogEvent, LogTail, RESTORE_BYTES};
 use coach_core::plan::{load_plan, validate, Issue, ResolvedPlan};
 use crate::ai;
 use coach_core::judge::NO_SHORT_ORB;
-use crate::switch::{self, SwitchWhy};
+use crate::switch::{self, Startup, SwitchWhy};
 use coach_core::progress::{nearest_stage, ActKey, AiPart, Card, ItemCard};
 use coach_core::prompts::{death_advice_request, Fit, NO_ORB};
 use notify::{RecursiveMode, Watcher};
@@ -210,13 +210,18 @@ pub fn run_log(app: AppHandle) {
         let _ = app.emit("characters-changed", ());
         emit_progress(&app);
         if !std::mem::replace(&mut started, true) {
+            // Kept before each event is sent: the companion window may not listen yet, and reads it when it opens.
             match (start.switch_to, start.notice) {
-                (Some(id), _) => {
-                    if let Err(e) = switch::switch_to(&app, &id, SwitchWhy::Startup) {
-                        eprintln!("지난번에 한 캐릭터로 바꾸지 못했어요: {e}");
+                (Some(id), _) => match switch::switch(&switch::Parts::of(&app), &id, SwitchWhy::Startup, store::now()) {
+                    Ok(Some(switched)) => {
+                        switch::keep_startup(&state, Startup { notice: None, switched: Some(switched.clone()) });
+                        switch::announce(&app, &switched);
                     }
-                }
+                    Ok(None) => {}
+                    Err(e) => eprintln!("지난번에 한 캐릭터로 바꾸지 못했어요: {e}"),
+                },
                 (None, Some(notice)) => {
+                    switch::keep_startup(&state, Startup { notice: Some(notice.clone()), switched: None });
                     let _ = app.emit("startup-notice", notice);
                 }
                 (None, None) => {}

@@ -2,25 +2,35 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   AccountView, BuildEntry, FoundPaths, ChatAi, ChatReply, EvalModeNow, HistoryLine, ItemEval, ItemEvalMode, Marks, PobProposal, Provider, ProgressView,
-  ResolvedPlan, Roadmap, RosterView, Settings,
+  ResolvedPlan, Roadmap, RosterView, Settings, Startup,
 } from "./types";
 
-/** The app's commands (src-tauri/src/commands.rs). Failures reject with a Korean message. */
+/**
+ * The app's commands (src-tauri/src/commands.rs). Failures reject with a Korean message. A command that writes a
+ * character's records takes the id of the character the page was rendered for (`id`): one from before a switch is
+ * refused with "캐릭터가 바뀌는 중이었어요…", and the page reads again.
+ */
 export const api = {
   listBuilds: () => invoke<BuildEntry[]>("list_builds"),
-  selectBuild: (file: string) => invoke<void>("select_build", { file }),
+  /** Into character `id`'s records, whether or not it is current (settings › 캐릭터 picks on any row). */
+  selectBuild: (id: string, file: string) => invoke<void>("select_build", { id, file }),
+  /** The current character's id, for pages that write its records. */
+  currentCharacter: () => invoke<string>("current_character"),
   getPlan: () => invoke<ResolvedPlan | null>("get_plan"),
   sendToGame: () => invoke<string>("send_to_game"),
   getProgress: () => invoke<ProgressView>("get_progress"),
   foundPaths: () => invoke<FoundPaths>("found_paths"),
   refindLog: () => invoke<FoundPaths>("refind_log"),
-  setLevel: (level: number) => invoke<void>("set_level", { level }),
+  /** [직접 고르기] on the game log: the open-file dialog; the picked path (now the log followed), or null. */
+  chooseLogFile: () => invoke<string | null>("choose_log_file"),
+  /** `id`: `ProgressView.id`. */
+  setLevel: (id: string, level: number) => invoke<void>("set_level", { id, level }),
   getMarks: () => invoke<Marks>("get_marks"),
-  markTarget: (nodeId: string, done: boolean) => invoke<void>("mark_target", { nodeId, done }),
-  markGem: (gameId: string, done: boolean) => invoke<void>("mark_gem", { gameId, done }),
+  markTarget: (id: string, nodeId: string, done: boolean) => invoke<void>("mark_target", { id, nodeId, done }),
+  markGem: (id: string, gameId: string, done: boolean) => invoke<void>("mark_gem", { id, gameId, done }),
   /** A PoB code of the player's character; refused with the reason when it does not fit the build. */
-  importCharacterTree: (code: string) => invoke<void>("import_character_tree", { code }),
-  clearCharacterTree: () => invoke<void>("clear_character_tree"),
+  importCharacterTree: (id: string, code: string) => invoke<void>("import_character_tree", { id, code }),
+  clearCharacterTree: (id: string) => invoke<void>("clear_character_tree", { id }),
   getRoadmap: () => invoke<Roadmap | null>("get_roadmap"),
   /** Copies the selected build's PoB code and opens Solved Exile in the browser. */
   openInSolvedExile: () => invoke<void>("open_in_solved_exile"),
@@ -83,6 +93,8 @@ export const api = {
   setAutoSwitch: (on: boolean) => invoke<void>("set_auto_switch", { on }),
   /** 자동으로 바뀔 때 게임 위에 알리기. */
   setToastOnSwitch: (on: boolean) => invoke<void>("set_toast_on_switch", { on }),
+  /** The start-up line or switch (spec 6.4), sent maybe before the window listened; cleared once read. */
+  takeStartupNotice: () => invoke<Startup>("take_startup_notice"),
 };
 
 /**
@@ -90,7 +102,8 @@ export const api = {
  * `builds-changed`, `progress-changed`, `history-changed` (a card was added to today's history), `ai-accounts`
  * (`AccountView[]`), `character-switched` (`CharacterSwitched`; the switch also sends the changed events of what the
  * tabs show), `characters-changed` (the roster: seen names, levels, last play, a name registered or hidden, a character
- * archived or deleted, the switch settings; read it again with `listCharacters`), `startup-notice` (`StartupNotice`).
+ * archived or deleted, the switch settings; read it again with `listCharacters`), `startup-notice` (`StartupNotice`),
+ * `overlay-notice` (`OverlayNotice`, to the overlay only).
  */
 export function onEvent<T>(name: string, handler: (payload: T) => void): Promise<UnlistenFn> {
   return listen<T>(name, (e) => handler(e.payload));

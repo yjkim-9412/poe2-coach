@@ -290,7 +290,7 @@ pub(crate) fn announce_sync(app: &AppHandle, id: &str, outcome: Option<SyncOutco
             for &slot in slots {
                 let (app, id) = (app.clone(), id.to_string());
                 tauri::async_runtime::spawn(async move {
-                    if let Err(e) = review_slot(&app, slot, false, Some(&id)).await {
+                    if let Err(e) = review_slot(&app, slot, false, &id).await {
                         eprintln!("{} AI 리뷰를 받지 못했어요: {e}", slot.label_ko());
                     }
                     emit_changed(&app);
@@ -335,9 +335,9 @@ pub(crate) fn read_pob_file(path: &Path) -> Result<String, GearError> {
     })
 }
 
-/// Asks the AI about one slot, or gives back the saved answer to the same question. `for_id`: only for that
-/// character, refused once another is in place (a review started by a sync).
-async fn review_slot(app: &AppHandle, slot: GearSlot, again: bool, for_id: Option<&str>) -> Result<Review, String> {
+/// Asks the AI about one of character `id`'s slots, or gives back the saved answer to the same question: refused once
+/// another character is in place (a review started by a sync, or asked on a tab from before a switch).
+async fn review_slot(app: &AppHandle, slot: GearSlot, again: bool, id: &str) -> Result<Review, String> {
     let state = app.state::<AppState>();
     // Where the answer is kept, read when asking with the gear asked about: a switch while the AI answers does not
     // move it (spec 6.3).
@@ -346,7 +346,7 @@ async fn review_slot(app: &AppHandle, slot: GearSlot, again: bool, for_id: Optio
         (slot.origin(), slot.gear.clone())
     };
     let (build, plan) = origin.plan(&state).ok_or("빌드를 먼저 골라 주세요. 코치 창의 빌드 가이드에서 고를 수 있어요.")?;
-    if for_id.is_some_and(|id| id != origin.id) {
+    if id != origin.id {
         return Err(SWITCHING.into());
     }
     let ask = review_request(&store, &plan, slot).ok_or("이 부위에는 리뷰할 장비가 없거나, 지금 레벨의 빌드 단계가 없어요.")?;
@@ -383,12 +383,13 @@ pub fn get_gear(app: AppHandle) -> GearPayload {
     payload(&app)
 }
 
-/// "지금 동기화": the chosen file with ② (with the tree in it, when it is the character's confirmed file), else the
-/// clipboard, read once.
+/// "지금 동기화" on character `id`'s tab: the chosen file with ② (with the tree in it, when it is the character's
+/// confirmed file), else the clipboard, read once. Refused when another character is current by then, so a click on a
+/// tab left from before a switch never syncs into the new character.
 #[tauri::command]
-pub fn gear_sync_now(app: AppHandle) -> GearPayload {
-    let (id, settings) = app.state::<AppState>().gear_settings();
-    match settings.method {
+pub fn gear_sync_now(app: AppHandle, id: String) -> Result<GearPayload, String> {
+    let settings = app.state::<AppState>().gear_settings_of(&id)?;
+    Ok(match settings.method {
         SyncSource::File => match characters::import_pob(&app.state::<AppState>(), &app.state::<Gear>(), &id, true, now()) {
             Some(imported) => announce_import(&app, &id, imported),
             None => {
@@ -400,12 +401,13 @@ pub fn gear_sync_now(app: AppHandle) -> GearPayload {
             let text = app.clipboard().read_text().unwrap_or_default();
             sync(&app, &id, SyncSource::Code, Ok(&text))
         }
-    }
+    })
 }
 
+/// "이 장비 AI 리뷰 받기" on character `id`'s tab; refused once another character is current.
 #[tauri::command]
-pub async fn gear_review(app: AppHandle, slot: GearSlot, again: bool) -> Result<Review, String> {
-    review_slot(&app, slot, again, None).await
+pub async fn gear_review(app: AppHandle, id: String, slot: GearSlot, again: bool) -> Result<Review, String> {
+    review_slot(&app, slot, again, &id).await
 }
 
 /// Saves the sync settings of the gear in place. A file or "빌드 코드" picked here is the player's own choice for that

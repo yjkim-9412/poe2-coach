@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { api } from "../shared/api";
-import { newestOnly } from "../shared/characters";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, errorText } from "../shared/api";
+import { newestOnly, shouldShowStartLine, startLine, switchLine, SWITCH_LINE_SECONDS, undoLabel } from "../shared/characters";
 import { CompassIcon } from "../shared/CompassIcon";
 import { useEvent } from "../shared/useEvent";
 import { actLabel } from "../shared/format";
-import type { ProgressView, RosterView } from "../shared/types";
+import type { CharacterSwitched, ProgressView, RosterView, StartupNotice } from "../shared/types";
 import { BuildTab } from "./BuildTab";
 import { CharacterSelect } from "./CharacterSelect";
 import { ChatTab } from "./ChatTab";
@@ -34,6 +34,28 @@ export function App() {
   useEvent("characters-changed", readRoster);
   useEvent("character-switched", readRoster);
 
+  // The line under the header after a switch the player did not make, or at start-up (spec 6.3, 6.4). Ids only:
+  // the names come from the roster as it is now, so a re-read after the event still shows them.
+  const [line, setLine] = useState<Line | null>(null);
+  const lineTimer = useRef<number | undefined>(undefined);
+  const showSwitch = useCallback((s: CharacterSwitched) => {
+    window.clearTimeout(lineTimer.current);
+    if (s.why.kind === "manual") return setLine(null);
+    setLine({ kind: "switched", switched: s });
+    lineTimer.current = window.setTimeout(() => setLine(null), SWITCH_LINE_SECONDS * 1000);
+  }, []);
+  const showStart = useCallback((n: StartupNotice) => setLine({ kind: "start", notice: n }), []);
+  useEvent("character-switched", showSwitch);
+  useEvent("startup-notice", showStart);
+  // Either may have been sent before this window listened.
+  useEffect(() => {
+    void api.takeStartupNotice().then((s) => {
+      if (s.switched) showSwitch(s.switched);
+      else if (s.notice) showStart(s.notice);
+    });
+    return () => window.clearTimeout(lineTimer.current);
+  }, [showSwitch, showStart]);
+
   const where = progress && [progress.level ? `Lv. ${progress.level}` : "레벨 미확인", progress.act && actLabel(progress.act)].filter(Boolean).join(" · ");
 
   return (
@@ -49,6 +71,9 @@ export function App() {
           {where && <span className="chip">{where}</span>}
         </div>
       </header>
+      {line && roster && (
+        <NoticeLine line={line} roster={roster} onSelect={() => setSelecting(true)} onDone={() => setLine(null)} />
+      )}
       {/* Under the selection screen nothing can be reached by Tab. */}
       <div className="layout" inert={selecting}>
         <nav className="nav" aria-label="메뉴">
@@ -105,5 +130,41 @@ function CharacterButton({ roster, onOpen }: { roster: RosterView; onOpen: () =>
         </>
       )}
     </button>
+  );
+}
+
+type Line = { kind: "switched"; switched: CharacterSwitched } | { kind: "start"; notice: StartupNotice };
+
+/**
+ * "얼음워리어로 바꿨어요. …" with [번개몽크로 되돌리기] for ten seconds (spec 6.3), or the start-up line with [지금 바꾸기]
+ * (spec 6.4 #5). [되돌리기] is a switch by hand: the left character's line in the log switches back again.
+ */
+function NoticeLine({ line, roster, onSelect, onDone }: { line: Line; roster: RosterView; onSelect: () => void; onDone: () => void }) {
+  const [problem, setProblem] = useState<string | null>(null);
+  const nameOf = (id: string | null) => roster.characters.find((c) => c.id === id)?.name ?? null;
+  if (line.kind === "start") {
+    const name = nameOf(line.notice.current);
+    if (!name || !shouldShowStartLine(roster)) return null;
+    return (
+      <div className="notice-line start" role="status">
+        <span className="text">{startLine(name)}</span>
+        <button type="button" onClick={() => { onDone(); onSelect(); }}>지금 바꾸기</button>
+      </div>
+    );
+  }
+  const { id, from, why } = line.switched;
+  const name = nameOf(id);
+  if (!name || why.kind === "manual") return null;
+  const left = nameOf(from);
+  return (
+    <div className="notice-line switched" role="status">
+      <span className="text">{switchLine(name, why.kind, why.kind === "log" ? why.level : null)}</span>
+      {left && from && (
+        <button type="button" onClick={() => api.switchCharacter(from).then(onDone, (e) => setProblem(errorText(e)))}>
+          {undoLabel(left)}
+        </button>
+      )}
+      {problem && <span className="message error">{problem}</span>}
+    </div>
   );
 }

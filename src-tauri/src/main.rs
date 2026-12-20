@@ -96,6 +96,8 @@ fn main() {
             commands::get_progress,
             commands::found_paths,
             commands::refind_log,
+            commands::choose_log_file,
+            commands::current_character,
             commands::set_level,
             commands::get_marks,
             commands::mark_target,
@@ -136,6 +138,7 @@ fn main() {
             characters::delete_character,
             characters::set_auto_switch,
             characters::set_toast_on_switch,
+            characters::take_startup_notice,
         ])
         .setup(|app| {
             let handle = app.handle().clone();

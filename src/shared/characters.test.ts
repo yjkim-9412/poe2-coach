@@ -1,5 +1,7 @@
 import { describe, expect, test } from "vitest";
-import { compareRows, josaRo, newestOnly, selectView } from "./characters";
+import {
+  compareRows, josaReul, josaRo, newestOnly, pobCell, selectView, shouldShowStartLine, startLine, switchLine, undoLabel,
+} from "./characters";
 import type { CharacterCard, RosterView } from "./types";
 
 const NOW = Date.UTC(2026, 11, 20, 12, 0, 0);
@@ -21,6 +23,8 @@ const card = (id: string, over: Partial<CharacterCard> = {}): CharacterCard => (
   gearFit: null,
   deathsThisStage: null,
   gearMethod: "code",
+  buildFile: null,
+  pob: { state: "none", fileName: null, textKo: "PoB 파일 없음 · 빌드 코드로 동기화", treeKo: null },
   ...over,
 });
 
@@ -148,4 +152,61 @@ test("newestOnly drops a reply that comes back after a newer read", async () => 
   expect(applied).toEqual(["after the switch"]);
   await read(Promise.resolve("next"));
   expect(applied).toEqual(["after the switch", "next"]);
+});
+
+describe("switch notices (spec 6.3, 6.4)", () => {
+  test("switchLine words a switch from the log with the level that was seen", () => {
+    expect(switchLine("얼음워리어", "log", 23)).toBe("얼음워리어로 바꿨어요. 로그에 이 캐릭터의 레벨업(23)이 보였어요.");
+    expect(switchLine("검", "log", 5)).toBe("검으로 바꿨어요. 로그에 이 캐릭터의 레벨업(5)이 보였어요.");
+  });
+
+  test("switchLine says a death line when the log showed no level", () => {
+    expect(switchLine("번개몽크", "log", null)).toBe("번개몽크로 바꿨어요. 로그에 이 캐릭터의 죽음이 보였어요.");
+  });
+
+  test("switchLine at start-up says the log's last character", () => {
+    expect(switchLine("번개몽크", "startup", null)).toBe("로그를 보니 마지막으로 번개몽크를 했어요. 번개몽크로 바꿨어요.");
+    expect(switchLine("검", "startup", 12)).toBe("로그를 보니 마지막으로 검을 했어요. 검으로 바꿨어요.");
+  });
+
+  test("startLine follows the name's last syllable", () => {
+    expect(startLine("번개몽크")).toBe("지난번 캐릭터 번개몽크로 시작했어요. 다른 캐릭터로 접속했다면 첫 레벨업 때 저절로 바뀌어요.");
+    expect(startLine("검")).toBe("지난번 캐릭터 검으로 시작했어요. 다른 캐릭터로 접속했다면 첫 레벨업 때 저절로 바뀌어요.");
+  });
+
+  test("shouldShowStartLine only with two or more characters not archived", () => {
+    expect(shouldShowStartLine(roster("c1"))).toBe(true);
+    expect(shouldShowStartLine(roster("c1", [monk, old]))).toBe(false);
+    expect(shouldShowStartLine(roster("c1", [monk]))).toBe(false);
+    expect(shouldShowStartLine(roster(null, []))).toBe(false);
+  });
+
+  test("undoLabel names the character left", () => {
+    expect(undoLabel("번개몽크")).toBe("번개몽크로 되돌리기");
+    expect(undoLabel("검")).toBe("검으로 되돌리기");
+  });
+
+  test("josaReul follows the last syllable", () => {
+    expect(josaReul("번개몽크")).toBe("를");
+    expect(josaReul("검")).toBe("을");
+    expect(josaReul("TestChar")).toBe("(을)를");
+  });
+});
+
+describe("pobCell (settings › 캐릭터 PoB 칸)", () => {
+  test("a linked file found by the app says so, with its name", () => {
+    const cell = pobCell({ state: "linked", fileName: "monk-lightning.xml", textKo: "자동으로 찾음", treeKo: null });
+    expect(cell).toEqual({ kind: "linked", head: "자동으로 찾음", fileName: "monk-lightning.xml", action: "바꾸기", note: null });
+  });
+
+  test("no file offers to pick one", () => {
+    const cell = pobCell(card("c9").pob);
+    expect(cell).toEqual({ kind: "none", head: "PoB 파일 없음 · 빌드 코드로 동기화", fileName: null, action: "파일 고르기", note: null });
+  });
+
+  test("a file asked about is the question; a missing one says so", () => {
+    expect(pobCell({ state: "asking", fileName: "a.xml", textKo: "이 파일이 맞나요?", treeKo: null }).kind).toBe("asking");
+    const gone = pobCell({ state: "notFound", fileName: "a.xml", textKo: "파일을 못 찾았어요", treeKo: "패시브 트리는 가져오지 못했어요 · x" });
+    expect(gone).toEqual({ kind: "notFound", head: "파일을 못 찾았어요", fileName: "a.xml", action: "다른 파일", note: "패시브 트리는 가져오지 못했어요 · x" });
+  });
 });

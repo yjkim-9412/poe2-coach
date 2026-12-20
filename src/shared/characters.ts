@@ -4,7 +4,7 @@
 import { actLabel } from "./format";
 import { agoText } from "./gear";
 import type { SyncSource } from "./gear";
-import type { CharacterCard, ClassArt, RosterView } from "./types";
+import type { CharacterCard, ClassArt, PobLine, RosterView } from "./types";
 
 export interface BarView {
   label: string;
@@ -68,7 +68,8 @@ function bars(c: CharacterCard): BarView[] {
   });
 }
 
-function lastPlayedText(c: CharacterCard, current: boolean, nowMs: number): string {
+/** "지금" for the current character, else how long ago it was last played. */
+export function lastPlayedText(c: CharacterCard, current: boolean, nowMs: number): string {
   if (current) return "지금";
   return c.lastPlayed === null ? "기록 없음" : agoText(c.lastPlayed, nowMs);
 }
@@ -179,4 +180,75 @@ export function newestOnly<T>(apply: (value: T) => void): (read: Promise<T>) => 
       // Keep what is shown.
     }
   };
+}
+
+
+function lastCode(name: string): number | null {
+  const code = [...name].pop()?.codePointAt(0) ?? 0;
+  return code >= 0xac00 && code <= 0xd7a3 ? (code - 0xac00) % 28 : null;
+}
+
+/** The object particle after `name`: "를" after a vowel, "을" after a final consonant, "(을)를" for anything else. */
+export function josaReul(name: string): "을" | "를" | "(을)를" {
+  const final = lastCode(name);
+  if (final === null) return "(을)를";
+  return final === 0 ? "를" : "을";
+}
+
+/**
+ * The 보조창 line of a switch the player did not make (spec 6.3, 6.4 #4); `level` is the level-up the log showed, null
+ * for a death line. A switch by hand has no line.
+ */
+export function switchLine(name: string, why: "log" | "startup", level: number | null): string {
+  const to = `${name}${josaRo(name)} 바꿨어요.`;
+  if (why === "startup") return `로그를 보니 마지막으로 ${name}${josaReul(name)} 했어요. ${to}`;
+  const seen = level === null ? "죽음" : `레벨업(${level})`;
+  return `${to} 로그에 이 캐릭터의 ${seen}이 보였어요.`;
+}
+
+/** The start-up line (spec 6.4 #5), shown only when [`shouldShowStartLine`]. */
+export function startLine(name: string): string {
+  return `지난번 캐릭터 ${name}${josaRo(name)} 시작했어요. 다른 캐릭터로 접속했다면 첫 레벨업 때 저절로 바뀌어요.`;
+}
+
+/** The start-up line is for two or more characters not archived: with one there is nothing to switch to. */
+export function shouldShowStartLine(roster: RosterView): boolean {
+  return activeCharacters(roster).length >= 2;
+}
+
+/** [{떠난 이름}(으)로 되돌리기] on the switch line. */
+export function undoLabel(name: string): string {
+  return `${name}${josaRo(name)} 되돌리기`;
+}
+
+/** Seconds the switch line stays (spec 6.3). */
+export const SWITCH_LINE_SECONDS = 10;
+
+/** What a 자동 전환 setting does, under its check boxes (settings › 캐릭터). */
+export function autoNote(auto: boolean): string {
+  return auto
+    ? "다른 캐릭터로 접속하면 첫 레벨업이나 죽음 때 바뀌어요. 그 전에는 상단에서 직접 바꿔요."
+    : "상단에서 직접 바꿀 때만 캐릭터가 바뀌어요. 다른 캐릭터의 레벨업 줄은 진행 기록에 쌓지 않아요.";
+}
+
+/** The PoB 칸 of a row in settings › 캐릭터 (spec 6.6). `asking` is the "이 파일이 맞나요?" question itself. */
+export interface PobCell {
+  kind: PobLine["state"];
+  head: string;
+  fileName: string | null;
+  /** The link that opens the file dialog ([다른 파일]); none while asking, where the question has its own. */
+  action: "바꾸기" | "파일 고르기" | "다른 파일" | null;
+  /** Why the file's passive tree was not kept. */
+  note: string | null;
+}
+
+const POB_ACTION: Record<PobLine["state"], PobCell["action"]> = {
+  linked: "바꾸기",
+  none: "파일 고르기",
+  notFound: "다른 파일",
+  asking: null,
+};
+
+export function pobCell(pob: PobLine): PobCell {
+  return { kind: pob.state, head: pob.textKo, fileName: pob.fileName, action: POB_ACTION[pob.state], note: pob.treeKo };
 }

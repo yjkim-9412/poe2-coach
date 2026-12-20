@@ -1,18 +1,24 @@
+import type { ReactNode } from "react";
 import type { SyncBar as Bar } from "../../shared/gear";
 
-/** The line at the top of 내 장비: the sync state and its one button (SyncStates canvas). */
+/**
+ * The line at the top of 내 장비: the sync state and its one button (SyncStates canvas), and under them `children`: the
+ * character's PoB file with its "이 파일이 맞나요?" (spec 6.6).
+ */
 export function SyncBar({
   bar,
   source,
   auto,
   onButton,
   onOpenSettings,
+  children,
 }: {
   bar: Bar;
   source: string | null;
   auto: string;
   onButton: () => void;
   onOpenSettings: () => void;
+  children?: ReactNode;
 }) {
   return (
     <section className={`panel gr-bar ${bar.tone}`} aria-label="장비 동기화">
@@ -33,6 +39,7 @@ export function SyncBar({
       <button type="button" className={bar.button.primary ? "primary" : undefined} disabled={bar.button.disabled} onClick={onButton}>
         {bar.button.label}
       </button>
+      {children && <div className="gr-bar-pob">{children}</div>}
     </section>
   );
 }

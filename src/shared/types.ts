@@ -261,6 +261,8 @@ export interface ItemEval {
 }
 
 export interface ProgressView {
+  /** The character the progress belongs to: what a page that changes it (the level) passes back. */
+  id: string;
   logPath: string | null;
   character: string | null;
   /** 0 while unknown. */
@@ -284,6 +286,18 @@ export interface CharacterSwitched {
 export interface StartupNotice {
   current: string;
   count: number;
+}
+
+/** What the app started with, for a window that opened after its event (`takeStartupNotice`). */
+export interface Startup {
+  notice: StartupNotice | null;
+  switched: CharacterSwitched | null;
+}
+
+/** `overlay-notice` (spec 6.3): four seconds over the game after a switch from the log, nothing to press. */
+export interface OverlayNotice {
+  titleKo: string;
+  bodyKo: string;
 }
 
 export type Corner = "top_right" | "middle_right" | "top_left";
@@ -418,6 +432,10 @@ export interface CharacterCard {
   /** Unix seconds. */
   lastPlayed: number | null;
   archived: boolean;
+  /** The selected build's file. */
+  buildFile: string | null;
+  /** The PoB file part of settings › 캐릭터, as the 내 장비 sync line has it. */
+  pob: PobLine;
   /** [taken, all] targets: the roadmap tab's "목표 노드". */
   roadmap: [number, number] | null;
   /** [equipped, all] gems: the gem view's "젬". */

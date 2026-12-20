@@ -4,7 +4,7 @@ use crate::paths::{self, FoundPaths};
 use crate::hotkeys::EvalModeNow;
 use crate::characters::{self, Records, FIRST};
 use crate::store::{self, CharacterFile, ItemEvalMode, Settings, State as Stored};
-use crate::switch::RosterWrites;
+use crate::switch::{RosterWrites, Startup};
 use crate::watch::{BuildEntry, Catalog};
 use coach_core::buildfile::{build_planner_dir, to_build_file, write_build};
 use coach_core::gear::{GearSettings, GearStore};
@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 
 /// Where the player is, as the log shows it.
@@ -123,6 +124,9 @@ pub struct AppState {
     pub roster_writes: Mutex<RosterWrites>,
     /// Held by a switch from its start to its end (see the lock rule above).
     pub switch_gate: Mutex<()>,
+    /// The start-up line or switch (spec 6.4), kept until the companion window reads it: it may be sent before the
+    /// window listens.
+    pub startup: Mutex<Startup>,
 }
 
 impl AppState {
@@ -148,6 +152,7 @@ impl AppState {
             tracking: Mutex::new(Tracking { id: id.clone(), ..Tracking::default() }),
             roster_writes: Mutex::new(RosterWrites::default()),
             switch_gate: Mutex::new(()),
+            startup: Mutex::new(Startup::default()),
             data_dir,
             builds_dir,
         }
@@ -184,6 +189,15 @@ impl AppState {
     pub(crate) fn gear_settings(&self) -> (String, GearSettings) {
         let slot = self.slot.lock().unwrap();
         (slot.id.clone(), slot.gear.settings.clone())
+    }
+
+    /// Character `id`'s gear sync settings while it is the current character; refused once another is in place.
+    pub(crate) fn gear_settings_of(&self, id: &str) -> Result<GearSettings, String> {
+        let (held, settings) = self.gear_settings();
+        if held != id {
+            return Err(SWITCHING.into());
+        }
+        Ok(settings)
     }
 
     /// What `read` takes from character `id`'s gear, while `id` is the current character.
@@ -270,17 +284,6 @@ impl AppState {
     /// Puts another character's records in place and gives back the ones that were.
     pub(crate) fn take_slot(&self, slot: Slot) -> Slot {
         std::mem::replace(&mut *self.slot.lock().unwrap(), slot)
-    }
-
-    /// Changes the current character's `character.json` and saves it into the folder it came from, under one lock.
-    /// Nothing changes when it cannot be saved.
-    pub(crate) fn change_character(&self, change: impl FnOnce(&mut CharacterFile)) -> std::io::Result<()> {
-        let mut slot = self.slot.lock().unwrap();
-        let mut next = slot.character.clone();
-        change(&mut next);
-        characters::save_character_file(&slot.dir, &next)?;
-        slot.character = next;
-        Ok(())
     }
 
     /// Changes character `id`'s `character.json` in place and saves it, under one lock, when `id` is the current
@@ -375,6 +378,7 @@ impl AppState {
         let plan = self.selected_plan();
         let t = self.tracking.lock().unwrap();
         ProgressView {
+            id: t.id.clone(),
             log_path: t.log_path.as_ref().map(|p| p.display().to_string()),
             character: t.progress.character.clone(),
             level: t.progress.level,
@@ -404,6 +408,8 @@ pub(crate) fn from_record(progress: &mut Progress, record: CharacterRecord) {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProgressView {
+    /// The character the progress belongs to: what a page that changes it (the level) passes back.
+    pub id: String,
     /// `None` while no log file is found.
     pub log_path: Option<String>,
     pub character: Option<String>,
@@ -425,17 +431,28 @@ pub fn list_builds(state: State<'_, AppState>) -> Vec<BuildEntry> {
     state.builds.lock().unwrap().entries()
 }
 
+/// Picks build `file` for character `id`: the build tabs of that character, or its row in settings › 캐릭터. It goes
+/// into that character's records only, whichever character is current by then (see
+/// [`characters::select_build_in`]).
 #[tauri::command]
-pub fn select_build(app: AppHandle, state: State<'_, AppState>, file: String) -> Result<(), String> {
-    state.change_character(|c| c.selected_build = Some(file)).map_err(|e| format!("고른 빌드를 저장하지 못했어요: {e}"))?;
-    // The new build takes the tree of the character's confirmed PoB file, unless it has a newer one; the sync line says
-    // when it does not fit the new build.
-    if characters::tree_from_link(&state) {
-        let _ = app.emit("builds-changed", ());
+pub fn select_build(app: AppHandle, state: State<'_, AppState>, id: String, file: String) -> Result<(), String> {
+    if characters::select_build_in(&state, &id, &file)? {
+        // The new build takes the tree of the character's confirmed PoB file, unless it has a newer one; the sync line
+        // says when it does not fit the new build.
+        if characters::tree_from_link(&state) {
+            let _ = app.emit("builds-changed", ());
+        }
+        crate::gear::emit_changed(&app);
+        emit_progress(&app);
     }
-    crate::gear::emit_changed(&app);
-    emit_progress(&app);
+    let _ = app.emit("characters-changed", ());
     Ok(())
+}
+
+/// The current character's id: what the pages pass back with a write, so one rendered before a switch is refused.
+#[tauri::command]
+pub fn current_character(state: State<'_, AppState>) -> String {
+    state.current_id()
 }
 
 /// The current character's selected build file name.
@@ -473,6 +490,22 @@ pub async fn found_paths(app: AppHandle) -> Result<FoundPaths, String> {
     .await
 }
 
+/// [직접 고르기] on the game log in settings › 캐릭터: the system's open-file dialog; the picked file becomes the
+/// log to follow (the log reader moves to it). Its path comes back, shown in the app only; `None` when the dialog is
+/// closed.
+#[tauri::command]
+pub async fn choose_log_file(app: AppHandle) -> Result<Option<String>, String> {
+    let dialog = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        dialog.dialog().file().set_title("게임 로그 파일 (Client.txt 또는 KakaoClient.txt)").add_filter("게임 로그", &["txt"]).blocking_pick_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(path) = picked.and_then(|p| p.into_path().ok()) else { return Ok(None) };
+    app.state::<AppState>().update_settings(|s| s.log_path = path.clone())?;
+    Ok(Some(path.display().to_string()))
+}
+
 /// [다시 찾기]: looks again at the game window and the install folders, ignoring the stored path, which stays
 /// as it is unless nothing is found. The caller shows the result; the player's choice is never overwritten here.
 #[tauri::command]
@@ -491,20 +524,38 @@ pub fn get_progress(state: State<'_, AppState>) -> ProgressView {
     state.progress_view()
 }
 
-/// For when the log has no level-up lines (spec 4.3 #2).
+/// For when the log has no level-up lines (spec 4.3 #2). `id`: the character the settings tab showed the level of.
 #[tauri::command]
-pub fn set_level(app: AppHandle, state: State<'_, AppState>, level: u8) -> Result<(), String> {
-    if !(1..=100).contains(&level) {
-        return Err("레벨은 1부터 100까지예요.".into());
-    }
-    state.tracking.lock().unwrap().progress.level = level;
+pub fn set_level(app: AppHandle, state: State<'_, AppState>, id: String, level: u8) -> Result<(), String> {
+    set_level_of(&state, &id, level)?;
     emit_progress(&app);
     Ok(())
 }
 
-/// Changes the selected build's checks and saves them into the folder they came from, under one lock.
-pub(crate) fn mark(state: &AppState, edit: impl FnOnce(&mut Marks)) -> Result<(), String> {
-    try_mark(state, None, edit).map_err(MarkError::message)
+/// Sets the level of character `id` while the progress is its: refused once another character's is in place.
+pub(crate) fn set_level_of(state: &AppState, id: &str, level: u8) -> Result<(), String> {
+    if !(1..=100).contains(&level) {
+        return Err("레벨은 1부터 100까지예요.".into());
+    }
+    let mut t = state.tracking.lock().unwrap();
+    if t.id != id {
+        return Err(SWITCHING.into());
+    }
+    t.progress.level = level;
+    Ok(())
+}
+
+/// Changes character `id`'s checks of its selected build and saves them into the folder they came from, under one
+/// lock: refused when `id` is no longer the current character.
+pub(crate) fn mark(state: &AppState, id: &str, edit: impl FnOnce(&mut Marks)) -> Result<(), String> {
+    try_mark(state, Asked { id, build: None }, edit).map_err(MarkError::message)
+}
+
+/// Who a change to the marks is for: the character, and the build it was read with when that must still be the one
+/// selected (a tree read with that build's rules).
+struct Asked<'a> {
+    id: &'a str,
+    build: Option<&'a Option<String>>,
 }
 
 /// Why a change to the marks was not kept.
@@ -525,12 +576,12 @@ impl MarkError {
     }
 }
 
-/// [`mark`], refused when `asked` is given and its character and build are no longer the ones in place: the check
-/// and the write are under the same guard. The marks in memory change only once `state.json` is saved.
-fn try_mark(state: &AppState, asked: Option<&Origin>, edit: impl FnOnce(&mut Marks)) -> Result<(), MarkError> {
+/// [`mark`], refused when the character `asked` for, or the build it was read with, is no longer the one in place: the
+/// check and the write are under the same guard. The marks in memory change only once `state.json` is saved.
+fn try_mark(state: &AppState, asked: Asked, edit: impl FnOnce(&mut Marks)) -> Result<(), MarkError> {
     let mut slot = state.slot.lock().unwrap();
     let Slot { id, dir, character, stored, .. } = &mut *slot;
-    if asked.is_some_and(|a| a.id != *id || a.build != character.selected_build) {
+    if asked.id != *id || asked.build.is_some_and(|b| *b != character.selected_build) {
         return Err(MarkError::Moved);
     }
     let file = character.selected_build.clone().ok_or(MarkError::NoBuild)?;
@@ -556,13 +607,13 @@ pub fn get_marks(state: State<'_, AppState>) -> Marks {
 }
 
 #[tauri::command]
-pub fn mark_target(state: State<'_, AppState>, node_id: String, done: bool) -> Result<(), String> {
-    mark(&state, |m| set_done(&mut m.targets_done, node_id, done))
+pub fn mark_target(state: State<'_, AppState>, id: String, node_id: String, done: bool) -> Result<(), String> {
+    mark(&state, &id, |m| set_done(&mut m.targets_done, node_id, done))
 }
 
 #[tauri::command]
-pub fn mark_gem(state: State<'_, AppState>, game_id: String, done: bool) -> Result<(), String> {
-    mark(&state, |m| set_done(&mut m.gems_done, game_id, done))
+pub fn mark_gem(state: State<'_, AppState>, id: String, game_id: String, done: bool) -> Result<(), String> {
+    mark(&state, &id, |m| set_done(&mut m.gems_done, game_id, done))
 }
 
 /// Where "Solved Exile에서 열기" goes; its Import → Paste code or link takes the copied code.
@@ -591,9 +642,17 @@ pub fn open_in_solved_exile(app: AppHandle, state: State<'_, AppState>) -> Resul
 /// Keeps the tree of a pasted PoB code of the player's character with the selected build (spec 6.7.1).
 /// The code itself is not kept and never goes to the AI.
 #[tauri::command]
-pub fn import_character_tree(state: State<'_, AppState>, code: String) -> Result<(), String> {
+pub fn import_character_tree(state: State<'_, AppState>, id: String, code: String) -> Result<(), String> {
+    import_tree_for(&state, &id, &code, now_ms())
+}
+
+/// [`import_tree`] for a paste on character `id`'s page: refused when another character is current by then.
+pub(crate) fn import_tree_for(state: &AppState, id: &str, code: &str, at: i64) -> Result<(), String> {
     let asked = state.origin();
-    import_tree(&state, &asked, &code, now_ms())
+    if asked.id != id {
+        return Err(SWITCHING.into());
+    }
+    import_tree(state, &asked, code, at)
 }
 
 /// Now, Unix milliseconds: the time a pasted tree is kept with.
@@ -607,7 +666,7 @@ pub(crate) fn now_ms() -> i64 {
 pub(crate) fn import_tree(state: &AppState, asked: &Origin, code: &str, at: i64) -> Result<(), String> {
     let (_, plan) = asked.plan(state).ok_or("빌드를 먼저 골라 주세요.")?;
     let tree = CharacterTree { at: Some(at), ..character_tree(code, &plan, GameData::bundled())? };
-    try_mark(state, Some(asked), |m| m.character = Some(tree)).map_err(MarkError::message)
+    try_mark(state, Asked { id: &asked.id, build: Some(&asked.build) }, |m| m.character = Some(tree)).map_err(MarkError::message)
 }
 
 /// Why the tree in a character's PoB file was not kept.
@@ -629,7 +688,7 @@ pub(crate) fn import_file_tree(state: &AppState, asked: &Origin, xml: &str, save
     let Some((_, plan)) = asked.plan(state) else { return Err(TreeFailure::Skipped) };
     let tree = CharacterTree { at: Some(saved), ..character_tree(xml, &plan, GameData::bundled()).map_err(TreeFailure::Unfit)? };
     let mut kept = false;
-    let marked = try_mark(state, Some(asked), |m| {
+    let marked = try_mark(state, Asked { id: &asked.id, build: Some(&asked.build) }, |m| {
         // A tree kept before times were known counts as the oldest.
         if m.character.as_ref().and_then(|t| t.at).is_none_or(|at| at <= saved) {
             m.character = Some(tree);
@@ -644,8 +703,8 @@ pub(crate) fn import_file_tree(state: &AppState, asked: &Origin, xml: &str, save
 }
 
 #[tauri::command]
-pub fn clear_character_tree(state: State<'_, AppState>) -> Result<(), String> {
-    mark(&state, |m| m.character = None)
+pub fn clear_character_tree(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    mark(&state, &id, |m| m.character = None)
 }
 
 /// How far the selected build has come, by the checks, the pasted tree and the level the log shows.
