@@ -3,6 +3,7 @@
 //! effort. When one is missing, signed out, out of quota, refuses or runs out of time, the next one
 //! answers. Each runs in an empty folder without file tools and reads its question from stdin.
 
+use crate::accounts::Reason;
 use coach_core::prompts::{
     parse_verdict, sanitize_verdict, ChatRequest, ItemEvalRequest, ItemVerdict, TextRequest, WEB_SEARCH_DOMAINS,
 };
@@ -281,6 +282,40 @@ impl Runner for Cli {
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// API-key variables that would make a tool bill an API account instead of the player's sign-in
+/// (spec 2026-12-20 5.3). The tools' own sign-in, such as CLAUDE_CODE_OAUTH_TOKEN, stays.
+pub const BLOCKED_ENV: [&str; 10] = [
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_PROFILE",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "OPENAI_API_KEY",
+    "CODEX_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+];
+
+pub fn without_api_keys(cmd: &mut std::process::Command) {
+    for key in BLOCKED_ENV {
+        cmd.env_remove(key);
+    }
+}
+
+/// An AI tool started without a window, in `dir`, without the API-key variables. Stdio is the
+/// caller's to set.
+pub fn tool_command(exe: &Path, args: &[String], dir: &Path) -> tokio::process::Command {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(args).current_dir(dir);
+    without_api_keys(&mut cmd);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, CREATE_NO_WINDOW);
+    let mut cmd = tokio::process::Command::from(cmd);
+    cmd.kill_on_drop(true);
+    cmd
+}
+
 /// Ends a tool and whatever it started.
 async fn stop_tree(pid: Option<u32>) {
     let Some(pid) = pid else { return };
@@ -308,15 +343,8 @@ async fn run_process<F: FnMut(&str) + Send>(
     read: impl Fn(&str) -> Option<Piece>,
     mut on_text: F,
 ) -> Result<String, String> {
-    let mut cmd = tokio::process::Command::new(exe);
-    cmd.args(args)
-        .current_dir(dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
+    let mut cmd = tool_command(exe, args, dir);
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("실행하지 못했어요: {e}"))?;
     let pid = child.id();
     let mut stdin = child.stdin.take().expect("stdin is piped");
@@ -403,17 +431,65 @@ pub enum ChatDelta<'a> {
     Restart,
 }
 
-/// Asks the tools in order until one gives an answer that `accept` takes.
+/// An AI that was not asked, or did not answer, and why.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Skip {
+    pub provider: Provider,
+    pub label: &'static str,
+    pub reason: Reason,
+}
+
+impl Skip {
+    fn new(provider: Provider, reason: Reason) -> Skip {
+        Skip { provider, label: provider.label(), reason }
+    }
+}
+
+/// Which AIs to ask, in order, and the ones left out (spec 2026-12-20 5.6). A chosen AI is the only
+/// one asked, or none when it is known to be unusable; it is never swapped. On auto, unusable AIs
+/// are left out, unless all look unusable: then the states may be old, so all are tried.
+pub fn order(choice: Option<Provider>, unavailable: impl Fn(Provider) -> Option<Reason>) -> (Vec<Provider>, Vec<Skip>) {
+    let candidates = match choice {
+        Some(p) => vec![p],
+        None => CHAIN.to_vec(),
+    };
+    let (mut ask, mut skips) = (Vec::new(), Vec::new());
+    for p in candidates {
+        match unavailable(p) {
+            Some(reason) => skips.push(Skip::new(p, reason)),
+            None => ask.push(p),
+        }
+    }
+    if choice.is_none() && ask.is_empty() {
+        return (CHAIN.to_vec(), Vec::new());
+    }
+    (ask, skips)
+}
+
+/// The AI to ask again after `p` could not answer: the next usable one in the chain, wrapping round.
+pub fn retry_after(p: Provider, unavailable: impl Fn(Provider) -> Option<Reason>) -> Option<Provider> {
+    let at = CHAIN.iter().position(|c| *c == p)?;
+    (1..CHAIN.len()).map(|i| CHAIN[(at + i) % CHAIN.len()]).find(|c| unavailable(*c).is_none())
+}
+
+/// Asks the tools in `order` until one gives an answer that `accept` takes. The ones passed over
+/// come back as skips, in order.
 async fn ask_chain<R: Runner, T>(
     runner: &R,
     ask: &Ask,
     limits: Limits,
+    order: &[Provider],
     mut on: impl FnMut(ChatDelta<'_>) + Send,
     accept: impl Fn(&str) -> Result<T, String>,
-) -> Result<(T, Provider), CoachError> {
+) -> Result<(T, Provider, Vec<Skip>), CoachError> {
     let mut tried = Vec::new();
-    for p in CHAIN {
-        let Some(exe) = runner.find(p) else { continue };
+    let mut skips = Vec::new();
+    for &p in order {
+        let Some(exe) = runner.find(p) else {
+            skips.push(Skip::new(p, Reason::NotInstalled));
+            continue;
+        };
         let mut streamed = false;
         let answer = runner
             .run(p, &exe, ask, limits, |t: &str| {
@@ -422,12 +498,13 @@ async fn ask_chain<R: Runner, T>(
             })
             .await;
         match answer.and_then(|text| accept(&text)) {
-            Ok(v) => return Ok((v, p)),
+            Ok(v) => return Ok((v, p, skips)),
             Err(why) => {
                 eprintln!("{}이(가) 답하지 못했어요: {why}", p.label());
                 if streamed {
                     on(ChatDelta::Restart);
                 }
+                skips.push(Skip::new(p, Reason::Failed { message: why.clone() }));
                 tried.push((p, why));
             }
         }
@@ -442,12 +519,15 @@ pub struct Source {
     pub url: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ChatAnswer {
     pub text: String,
     pub sources: Vec<Source>,
-    /// Which tool answered.
+    /// Which tool answered, as the screens show it.
     pub model: &'static str,
+    pub provider: Provider,
+    /// The AIs passed over before this one answered.
+    pub skips: Vec<Skip>,
 }
 
 /// Whether a link may be opened: https on one of the sites the chat may search.
@@ -475,33 +555,42 @@ fn sources_in(text: &str) -> Vec<Source> {
     out
 }
 
-async fn evaluate_item_with<R: Runner>(runner: &R, r: ItemEvalRequest) -> Result<(ItemVerdict, Provider), CoachError> {
+async fn evaluate_item_with<R: Runner>(
+    runner: &R,
+    r: ItemEvalRequest,
+    order: &[Provider],
+) -> Result<(ItemVerdict, Provider), CoachError> {
     let accept = |text: &str| parse_verdict(text).map(|v| sanitize_verdict(v, &r.allowed_orbs));
-    ask_chain(runner, &Ask::item(&r), QUICK, |_| {}, accept).await
+    ask_chain(runner, &Ask::item(&r), QUICK, order, |_| {}, accept).await.map(|(v, p, _)| (v, p))
 }
 
 async fn chat_with<R: Runner>(
     runner: &R,
     r: ChatRequest,
+    order: &[Provider],
     on: impl FnMut(ChatDelta<'_>) + Send,
 ) -> Result<ChatAnswer, CoachError> {
-    let (text, p) = ask_chain(runner, &Ask::chat(&r), CHAT, on, |t| Ok(t.trim().to_string())).await?;
-    Ok(ChatAnswer { sources: sources_in(&text), text, model: p.label() })
+    let (text, p, skips) = ask_chain(runner, &Ask::chat(&r), CHAT, order, on, |t| Ok(t.trim().to_string())).await?;
+    Ok(ChatAnswer { sources: sources_in(&text), text, model: p.label(), provider: p, skips })
 }
 
 /// Item evaluation (spec 6.6 #5), with any orb not on the list turned into "없음".
-pub async fn evaluate_item(r: ItemEvalRequest) -> Result<(ItemVerdict, Provider), CoachError> {
-    evaluate_item_with(&Cli, r).await
+pub async fn evaluate_item(r: ItemEvalRequest, order: &[Provider]) -> Result<(ItemVerdict, Provider), CoachError> {
+    evaluate_item_with(&Cli, r, order).await
 }
 
 /// A sentence or two for the repeated-death card (spec 6.5).
-pub async fn death_advice(r: TextRequest) -> Result<String, CoachError> {
-    ask_chain(&Cli, &Ask::text(&r), QUICK, |_| {}, |t| Ok(t.trim().to_string())).await.map(|(t, _)| t)
+pub async fn death_advice(r: TextRequest, order: &[Provider]) -> Result<String, CoachError> {
+    ask_chain(&Cli, &Ask::text(&r), QUICK, order, |_| {}, |t| Ok(t.trim().to_string())).await.map(|(t, _, _)| t)
 }
 
 /// A chat answer (spec 6.7). Text arrives through `on` as it comes.
-pub async fn chat(r: ChatRequest, on: impl FnMut(ChatDelta<'_>) + Send) -> Result<ChatAnswer, CoachError> {
-    chat_with(&Cli, r, on).await
+pub async fn chat(
+    r: ChatRequest,
+    order: &[Provider],
+    on: impl FnMut(ChatDelta<'_>) + Send,
+) -> Result<ChatAnswer, CoachError> {
+    chat_with(&Cli, r, order, on).await
 }
 
 /// Whether a tool is installed, for the settings screen.
@@ -694,13 +783,75 @@ mod tests {
         }
     }
 
+    use crate::accounts::Reason;
+
+    fn used_up() -> Reason {
+        Reason::UsedUp { window: "5시간".into(), resets_at: Some(1_797_754_200) }
+    }
+
+    fn skip(p: Provider, reason: Reason) -> Skip {
+        Skip { provider: p, label: p.label(), reason }
+    }
+
+    #[test]
+    fn api_key_variables_are_removed_for_every_tool() {
+        let cmd = tool_command(Path::new("x.exe"), &[], Path::new("."));
+        let envs: Vec<_> = cmd.as_std().get_envs().map(|(k, v)| (k.to_string_lossy().into_owned(), v.is_none())).collect();
+        for key in BLOCKED_ENV {
+            assert!(envs.contains(&(key.to_string(), true)), "{key} is not removed");
+        }
+        assert!(!envs.iter().any(|(k, _)| k == "CLAUDE_CODE_OAUTH_TOKEN"), "the sign-in token must stay");
+    }
+
+    #[test]
+    fn auto_skips_signed_out_and_used_up() {
+        let unavailable = |p| match p {
+            Provider::Claude => Some(used_up()),
+            Provider::Agy => Some(Reason::SignedOut),
+            Provider::Codex => None,
+        };
+        assert_eq!(
+            order(None, unavailable),
+            (vec![Provider::Codex], vec![skip(Provider::Claude, used_up()), skip(Provider::Agy, Reason::SignedOut)])
+        );
+    }
+
+    #[test]
+    fn auto_tries_all_when_all_look_unavailable() {
+        assert_eq!(order(None, |_| Some(Reason::SignedOut)), (CHAIN.to_vec(), vec![]));
+    }
+
+    #[test]
+    fn a_chosen_ai_is_never_swapped() {
+        let claude_used_up = |p| (p == Provider::Claude).then(used_up);
+        assert_eq!(order(Some(Provider::Claude), claude_used_up), (vec![], vec![skip(Provider::Claude, used_up())]));
+        assert_eq!(order(Some(Provider::Codex), claude_used_up), (vec![Provider::Codex], vec![]));
+    }
+
+    #[test]
+    fn retry_goes_to_the_next_usable_ai() {
+        let agy_out = |p| (p == Provider::Agy).then_some(Reason::SignedOut);
+        assert_eq!(retry_after(Provider::Codex, agy_out), Some(Provider::Claude));
+        assert_eq!(retry_after(Provider::Agy, |_| None), Some(Provider::Claude));
+        assert_eq!(retry_after(Provider::Claude, |p| (p != Provider::Claude).then_some(Reason::SignedOut)), None);
+    }
+
+    #[test]
+    fn only_the_ordered_tools_are_asked() {
+        let script = Script::new(&CHAIN).play(Provider::Claude, &[], Ok("클로드")).play(Provider::Codex, &[], Ok("코덱스"));
+        let (text, p, _) =
+            block_on(ask_chain(&script, &ask(false), QUICK, &[Provider::Codex], |_| {}, |t| Ok(t.to_string()))).unwrap();
+        assert_eq!((text.as_str(), p), ("코덱스", Provider::Codex));
+        assert_eq!(*script.ran.lock().unwrap(), [Provider::Codex]);
+    }
+
     #[test]
     fn the_next_tool_answers_when_one_fails_and_the_screen_starts_over() {
         let script = Script::new(&CHAIN)
             .play(Provider::Claude, &["반쯤 "], Err("Not logged in"))
             .play(Provider::Codex, &["답 ", "끝 https://poe2db.tw/kr/x"], Ok("답 끝 https://poe2db.tw/kr/x"));
         let mut seen = Vec::new();
-        let answer = block_on(chat_with(&script, chat_request(), |d| {
+        let answer = block_on(chat_with(&script, chat_request(), &CHAIN, |d| {
             seen.push(match d {
                 ChatDelta::Text(t) => t.to_string(),
                 ChatDelta::Restart => "<restart>".into(),
@@ -711,15 +862,19 @@ mod tests {
         assert_eq!(answer.model, "Codex gpt-6.3-astra");
         assert_eq!(answer.sources.len(), 1);
         assert_eq!(*script.ran.lock().unwrap(), [Provider::Claude, Provider::Codex]);
+        assert_eq!(answer.provider, Provider::Codex);
+        assert_eq!(answer.skips, [skip(Provider::Claude, Reason::Failed { message: "Not logged in".into() })]);
     }
 
     #[test]
     fn missing_tools_are_skipped_and_no_tool_is_its_own_error() {
         let script = Script::new(&[Provider::Agy]).play(Provider::Agy, &[], Ok("조언"));
-        let (text, p) = block_on(ask_chain(&script, &ask(false), QUICK, |_| {}, |t| Ok(t.to_string()))).unwrap();
+        let (text, p, skips) =
+            block_on(ask_chain(&script, &ask(false), QUICK, &CHAIN, |_| {}, |t| Ok(t.to_string()))).unwrap();
         assert_eq!((text.as_str(), p), ("조언", Provider::Agy));
+        assert_eq!(skips, [skip(Provider::Claude, Reason::NotInstalled), skip(Provider::Codex, Reason::NotInstalled)]);
         let none = Script::new(&[]);
-        let err = block_on(ask_chain(&none, &ask(false), QUICK, |_| {}, |t| Ok(t.to_string()))).unwrap_err();
+        let err = block_on(ask_chain(&none, &ask(false), QUICK, &CHAIN, |_| {}, |t| Ok(t.to_string()))).unwrap_err();
         assert_eq!(err, CoachError::NoTool);
         assert!(err.message_ko().contains("Claude Code, Codex, agy"));
     }
@@ -730,7 +885,7 @@ mod tests {
             .play(Provider::Claude, &[], Err("시간 초과"))
             .play(Provider::Codex, &[], Err("usage limit"))
             .play(Provider::Agy, &[], Err("QUOTA"));
-        let err = block_on(ask_chain(&script, &ask(false), QUICK, |_| {}, |t| Ok(t.to_string()))).unwrap_err();
+        let err = block_on(ask_chain(&script, &ask(false), QUICK, &CHAIN, |_| {}, |t| Ok(t.to_string()))).unwrap_err();
         let msg = err.message_ko();
         assert!(msg.starts_with("AI가 답하지 못했어요"));
         assert!(msg.contains("Claude: 시간 초과") && msg.contains("Codex: usage limit") && msg.contains("agy: QUOTA"));
@@ -750,7 +905,7 @@ mod tests {
             user: "아이템".into(),
             allowed_orbs: vec!["카오스 오브".into()],
         };
-        let (v, p) = block_on(evaluate_item_with(&script, r)).unwrap();
+        let (v, p) = block_on(evaluate_item_with(&script, r, &CHAIN)).unwrap();
         assert_eq!(p, Provider::Codex);
         assert_eq!(v.orb, "없음", "an orb not on the list is dropped");
     }

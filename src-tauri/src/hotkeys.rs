@@ -184,7 +184,7 @@ pub fn on_eval_pressed(app: &AppHandle, overlay_was_hidden: bool) {
     let build = selected.map(|(file, _)| file);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let card = match ai::evaluate_item(request).await {
+        let card = match ai::evaluate_item(request, &ai::CHAIN).await {
             Ok((verdict, by)) => {
                 let record = serde_json::json!({
                     "build": build, "stage": stage_title, "item": item, "openSlots": open_slots, "verdict": verdict,

@@ -283,7 +283,7 @@ fn add_death_advice(app: &AppHandle, area_id: String, count: u32) {
     let request = death_advice_request(&plan, stage, &area_id, count);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        match ai::death_advice(request).await {
+        match ai::death_advice(request, &ai::CHAIN).await {
             Ok(advice) => show_card(&app, &Card::RepeatedDeath { area_id, count, advice: Some(advice) }),
             Err(e) => eprintln!("사망 조언을 받지 못했어요: {e:?}"),
         }

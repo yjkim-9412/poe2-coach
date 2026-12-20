@@ -83,7 +83,7 @@ pub async fn chat_send(app: AppHandle, question: String) -> Result<ChatAnswer, S
         let history = chat.history.lock().unwrap();
         chat_request(plan.as_deref(), &ctx, &history, &question)
     };
-    let answer = ai::chat(request, |d| {
+    let answer = ai::chat(request, &ai::CHAIN, |d| {
         let _ = match d {
             ChatDelta::Text(t) => app.emit_to("companion", "chat-delta", t),
             ChatDelta::Restart => app.emit_to("companion", "chat-restart", ()),
