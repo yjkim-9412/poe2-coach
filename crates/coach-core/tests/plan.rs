@@ -84,3 +84,65 @@ fn gem_name_shared_with_a_unique_item_skill_resolves() {
     let rep = with(|v| v["stages"][0]["skills"][0]["gem"] = "Spark".into());
     assert!(rep.errors.is_empty(), "{:?}", rep.errors);
 }
+
+fn error_at<'a>(rep: &'a Report, path: &str) -> &'a coach_core::plan::Issue {
+    rep.errors.iter().find(|e| e.path == path).unwrap_or_else(|| panic!("no error at {path}: {:?}", rep.errors))
+}
+
+#[test]
+fn first_format_files_still_load() {
+    let rep = with(|v| {
+        v["format"] = "poe2-coach/build-plan@1".into();
+        v.as_object_mut().unwrap().remove("key_items");
+        for stage in v["stages"].as_array_mut().unwrap() {
+            for slot in stage["slots"].as_array_mut().unwrap() {
+                slot.as_object_mut().unwrap().remove("wanted_stats");
+            }
+        }
+    });
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+}
+
+#[test]
+fn key_items_resolve_to_korean_names() {
+    let (r, rep) = validate(&load_plan(EXAMPLE).unwrap(), GameData::bundled());
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    assert_eq!(r.unwrap().key_items[0].name_ko, "긴 육척봉");
+}
+
+#[test]
+fn wanted_stats_follow_wanted_mods_rank_for_rank() {
+    let rep = with(|v| v["stages"][0]["slots"][0]["wanted_stats"] = json!([{ "stats": [1509134228] }]));
+    assert!(error_at(&rep, "stages[0].slots[0].wanted_stats").message_ko.contains("3개"));
+}
+
+#[test]
+fn unknown_stat_number_is_an_error() {
+    let rep = with(|v| v["stages"][0]["slots"][1]["wanted_stats"][0]["stats"] = json!([12345]));
+    assert!(error_at(&rep, "stages[0].slots[1].wanted_stats[0].stats[0]").message_ko.contains("find stat"));
+}
+
+#[test]
+fn stat_on_both_sides_needs_an_affix_and_a_wrong_affix_is_an_error() {
+    // Accuracy rolls as a prefix and, in a hybrid, as a suffix.
+    let rep = with(|v| v["stages"][0]["slots"][0]["wanted_stats"][0] = json!({ "stats": [803737631] }));
+    error_at(&rep, "stages[0].slots[0].wanted_stats[0].affix");
+    let rep = with(|v| v["stages"][0]["slots"][0]["wanted_stats"][0] = json!({ "stats": [803737631], "affix": "prefix" }));
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+    // Life is only ever a prefix.
+    let rep = with(|v| v["stages"][0]["slots"][1]["wanted_stats"][0] = json!({ "stats": [3299347043u32], "affix": "suffix" }));
+    assert!(error_at(&rep, "stages[0].slots[1].wanted_stats[0].affix").message_ko.contains("접미"));
+}
+
+#[test]
+fn key_item_checks() {
+    let rep = with(|v| v["key_items"][0]["ref"] = "Long Quarterstaf".into());
+    let e = error_at(&rep, "key_items[0].ref");
+    assert!(e.candidates.contains(&"Long Quarterstaff".to_string()), "{:?}", e.candidates);
+
+    let rep = with(|v| v["key_items"][0]["kind"] = "unique".into());
+    assert!(error_at(&rep, "key_items[0].kind").message_ko.contains("\"base\""));
+
+    let rep = with(|v| v["key_items"][0]["from_stage"] = 3.into());
+    error_at(&rep, "key_items[0].from_stage");
+}

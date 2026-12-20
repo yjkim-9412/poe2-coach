@@ -42,12 +42,17 @@ fn event_line(line: &serde_json::Value) -> Option<String> {
     }
 }
 
-/// One line for a stored item evaluation, such as "Suede Bracers: 애매 — 생명력은 좋아요".
+/// One line for a stored item evaluation, such as "Suede Bracers: 애매함 — 생명력은 좋아요". A quick evaluation
+/// has no AI answer and goes by the app's verdict.
 fn eval_line(eval: &serde_json::Value) -> Option<String> {
     let item = &eval["item"];
     let name = item["name"].as_str().or(item["base"].as_str())?;
-    let fit: Fit = serde_json::from_value(eval["verdict"]["verdict"].clone()).ok()?;
-    Some(format!("{name}: {} — {}", fit_label(fit), eval["verdict"]["summary"].as_str().unwrap_or_default()))
+    let (fit, summary) = match &eval["verdict"] {
+        serde_json::Value::Null => (&eval["app"]["fit"], &eval["app"]["lineKo"]),
+        verdict => (&verdict["verdict"], &verdict["summary"]),
+    };
+    let fit: Fit = serde_json::from_value(fit.clone()).ok()?;
+    Some(format!("{name}: {} — {}", fit_label(fit), summary.as_str().unwrap_or_default()))
 }
 
 /// The situation the next question is asked in. The character name stays out.
@@ -75,7 +80,7 @@ pub async fn chat_send(app: AppHandle, question: String) -> Result<ChatAnswer, S
     }
     let chat = app.state::<ChatState>();
     if chat.busy.swap(true, Ordering::SeqCst) {
-        return Err("앞 질문에 답하는 중이에요. 답이 끝나면 다시 물어 주세요.".into());
+        return Err("이전 질문에 답변하는 중이에요. 답변이 끝나면 다시 질문해 주세요.".into());
     }
     let _busy = Busy(&chat.busy);
     let request = {
@@ -132,7 +137,10 @@ mod tests {
 
         let eval = serde_json::json!({ "item": { "name": null, "base": "Suede Bracers" },
             "verdict": { "verdict": "maybe", "summary": "생명력은 좋아요" } });
-        assert_eq!(eval_line(&eval).as_deref(), Some("Suede Bracers: 애매 — 생명력은 좋아요"));
+        assert_eq!(eval_line(&eval).as_deref(), Some("Suede Bracers: 애매함 — 생명력은 좋아요"));
+        let quick = serde_json::json!({ "item": { "name": null, "base": "Suede Bracers" }, "verdict": null,
+            "app": { "fit": "fit", "lineKo": "원하는 옵션이 붙어 있어요: 생명력" } });
+        assert_eq!(eval_line(&quick).as_deref(), Some("Suede Bracers: 맞음 — 원하는 옵션이 붙어 있어요: 생명력"));
         assert_eq!(eval_line(&serde_json::json!({})), None);
     }
 

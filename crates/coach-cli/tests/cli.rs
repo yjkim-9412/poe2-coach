@@ -38,9 +38,25 @@ fn find_prints_ids() {
 }
 
 #[test]
+fn find_stat_prints_numbers_and_sides() {
+    cli()
+        .args(["find", "stat", "maximum Life"])
+        .assert()
+        .success()
+        .stdout(contains("3299347043\tprefix\t# to maximum Life\t생명력 최대치 #"));
+    cli().args(["find", "stat", "냉기 저항"]).assert().success().stdout(contains("4220027924\tsuffix"));
+}
+
+#[test]
+fn find_item_prints_english_names() {
+    cli().args(["find", "item", "긴 육척봉"]).assert().success().stdout(contains("Long Quarterstaff\tbase\t긴 육척봉"));
+    cli().args(["find", "item", "no such thing"]).assert().failure().code(1);
+}
+
+#[test]
 fn export_writes_prefixed_file() {
     let dir = tempfile::tempdir().unwrap();
-    cli().args(["export", EXAMPLE_PATH, "--dir"]).arg(dir.path()).assert().success();
+    cli().args(["export", EXAMPLE_PATH, "--dir"]).arg(dir.path()).assert().success().stdout(contains("게임 가이드를 생성했어요:"));
     let names: Vec<String> = std::fs::read_dir(dir.path())
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())

@@ -4,6 +4,7 @@ mod ai;
 mod chat;
 mod commands;
 mod gamewin;
+mod gear;
 mod hotkeys;
 mod overlay;
 mod store;
@@ -43,7 +44,7 @@ fn gate_hotkeys(app: &AppHandle, game_in_front: bool) {
     let Some(live) = gate.update(game_in_front) else { return };
     let shortcuts = app.global_shortcut();
     let toggle = *app.state::<OverlayState>().toggle.lock().unwrap();
-    for key in [toggle, hotkeys::eval_key(app)].into_iter().flatten() {
+    for key in std::iter::once(toggle).chain(hotkeys::eval_keys(app)).flatten() {
         if live {
             if let Err(e) = shortcuts.register(key) {
                 eprintln!("단축키를 등록하지 못했어요: {e}");
@@ -63,6 +64,7 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_companion(app)))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
@@ -73,10 +75,10 @@ fn main() {
                     let toggle = *app.state::<OverlayState>().toggle.lock().unwrap();
                     if toggle == Some(*shortcut) {
                         toggle_overlay(app);
-                    } else if hotkeys::is_eval_key(app, shortcut) {
+                    } else if let Some(detailed) = hotkeys::eval_key_detailed(app, shortcut) {
                         // The player asked for a card: bring back an overlay they hid with the toggle key.
                         let was_hidden = app.state::<OverlayState>().user_hidden.swap(false, Ordering::Relaxed);
-                        hotkeys::on_eval_pressed(app, was_hidden);
+                        hotkeys::on_eval_pressed(app, was_hidden, detailed);
                     }
                 })
                 .build(),
@@ -100,10 +102,17 @@ fn main() {
             commands::save_settings,
             commands::list_events,
             commands::list_item_evals,
+            commands::eval_mode_now,
             commands::ai_status,
             chat::chat_send,
             chat::chat_clear,
             chat::open_link,
+            gear::get_gear,
+            gear::gear_sync_now,
+            gear::gear_review,
+            gear::gear_save_settings,
+            gear::gear_pick_file,
+            gear::gear_save_evaluated,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -112,11 +121,12 @@ fn main() {
                 // The checker ships next to the app (bundle.externalBin).
                 let cli = std::env::current_exe()?.with_file_name("poe2-coach-cli.exe");
                 if let Err(e) = coach_core::agents::write_agent_files(dir, &cli) {
-                    eprintln!("에이전트 안내를 쓰지 못했어요({}): {e}", dir.display());
+                    eprintln!("에이전트 안내 파일을 생성하지 못했어요({}): {e}", dir.display());
                 }
             }
             let state = AppState::new(app.path().app_data_dir()?, agent_dir.map(|d| d.join("builds")));
             let settings = state.settings.lock().unwrap().clone();
+            app.manage(gear::Gear::load(&state.data_dir));
             app.manage(state);
             app.manage(OverlayState {
                 user_hidden: AtomicBool::new(false),
@@ -129,7 +139,7 @@ fn main() {
             if let Err(e) = set_toggle_hotkey(&handle, &settings.hotkey_toggle) {
                 eprintln!("{e}");
             }
-            if let Err(e) = hotkeys::set_eval_hotkey(&handle, &settings.hotkey_eval) {
+            if let Err(e) = hotkeys::set_eval_hotkeys(&handle, &settings.hotkey_eval, &settings.hotkey_eval_detailed) {
                 eprintln!("{e}");
             }
 
@@ -137,10 +147,14 @@ fn main() {
             // Clicks go through to the game; cards are handled with shortcuts only.
             overlay.set_ignore_cursor_events(true)?;
             build_tray(&handle)?;
-            for run in [follow_game, watch::run_builds, watch::run_log] {
+            for run in [follow_game, watch::run_builds, watch::run_log, gear::run_watch] {
                 let handle = handle.clone();
                 std::thread::spawn(move || run(handle));
             }
+            // The modifier data (about 1 MB of JSON) is read before the first evaluation key press needs it.
+            std::thread::spawn(|| {
+                coach_core::mods::ModData::bundled();
+            });
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -157,7 +171,7 @@ fn main() {
 }
 
 fn build_tray(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "보조 창 열기", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "코치 창 열기", true, None::<&str>)?;
     let toggle = MenuItem::with_id(app, "toggle", "오버레이 보이기/숨기기", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "종료", true, None::<&str>)?;
     let mut tray = TrayIconBuilder::with_id("main")

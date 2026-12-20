@@ -1,10 +1,11 @@
 //! The player's own passive tree against the plan (spec 6.7.1): a pasted PoB code of the character,
-//! and how far each stage has come.
+//! and how far each stage has come. Both the 빌드 가이드 and the 패시브 로드맵 tab show these figures; the
+//! roadmap screen only adds what needs the tree's shape (routes it draws, points still needed).
 
 use crate::gamedata::GameData;
 use crate::plan::ResolvedPlan;
 use crate::pob::decode;
-use crate::progress::Marks;
+use crate::progress::{current_stage, next_target, Marks};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashSet};
 
@@ -51,14 +52,34 @@ pub struct StageProgress {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Roadmap {
-    pub stages: Vec<StageProgress>,
-    /// Taken nodes that no stage's path or targets name. Only with a pasted tree and a plan that has a
-    /// path in some stage: without paths every small node would look off-plan.
-    pub off_plan: Option<usize>,
+pub struct TargetProgress {
+    pub node_id: String,
+    /// Checked by hand or in the pasted tree.
+    pub taken: bool,
+    /// In the pasted tree, so a check box cannot undo it.
+    pub in_tree: bool,
 }
 
-pub fn roadmap(plan: &ResolvedPlan, marks: &Marks) -> Roadmap {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Roadmap {
+    pub stages: Vec<StageProgress>,
+    /// Every target of the plan, stage by stage in plan order.
+    pub targets: Vec<TargetProgress>,
+    /// Taken nodes that no stage's path or targets name, sorted. Only with a pasted tree and a plan that has a
+    /// path in some stage: without paths every small node would look off-plan.
+    pub off_plan: Option<Vec<String>>,
+    /// The character's level the next fields are for; 0 while unknown.
+    pub level: u8,
+    /// The stage whose level range holds the level.
+    pub current_stage: Option<usize>,
+    /// The target the level-up card names at this level (spec 6.5).
+    pub next_target: Option<String>,
+    /// The target the card will name at the next level-up; none while the level is unknown.
+    pub next_at_level_up: Option<String>,
+}
+
+pub fn roadmap(plan: &ResolvedPlan, marks: &Marks, level: u8) -> Roadmap {
     let stages = plan
         .stages
         .iter()
@@ -76,7 +97,26 @@ pub fn roadmap(plan: &ResolvedPlan, marks: &Marks) -> Roadmap {
             .iter()
             .flat_map(|s| s.tree_nodes.iter().map(String::as_str).chain(s.targets.iter().map(|t| t.node_id.as_str())))
             .collect();
-        tree.nodes.iter().filter(|n| !planned.contains(n.as_str())).count()
+        tree.nodes.iter().filter(|n| !planned.contains(n.as_str())).cloned().collect()
     });
-    Roadmap { stages, off_plan }
+    let targets = plan
+        .stages
+        .iter()
+        .flat_map(|s| &s.targets)
+        .map(|t| TargetProgress {
+            node_id: t.node_id.clone(),
+            taken: marks.target_done(&t.node_id),
+            in_tree: marks.in_pasted_tree(&t.node_id),
+        })
+        .collect();
+    let next_at = |level: u8| next_target(plan, level, marks).map(|t| t.node_id.clone());
+    Roadmap {
+        stages,
+        targets,
+        off_plan,
+        level,
+        current_stage: current_stage(plan, level),
+        next_target: next_at(level),
+        next_at_level_up: (level > 0).then(|| next_at(level.saturating_add(1))).flatten(),
+    }
 }

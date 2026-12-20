@@ -99,3 +99,29 @@ fn the_xml_a_code_packs_reads_like_the_code() {
     // With a byte order mark and blank lines around it, as a saved file may have.
     assert_eq!(decode(&format!("\u{feff}\n  {xml}\n")).unwrap(), decode(code).unwrap());
 }
+
+/// A code saved to a file may start with a byte order mark too.
+#[test]
+fn a_code_with_a_byte_order_mark_reads_like_the_code() {
+    let code = include_str!("fixtures/pob/monk.txt");
+    assert_eq!(decode(&format!("\u{feff}{code}")).unwrap(), decode(code).unwrap());
+}
+
+/// One rule for every place that takes a code: base64 loses its line breaks, XML keeps the spaces it needs.
+#[test]
+fn a_code_is_cleaned_the_same_way_everywhere() {
+    use coach_core::pob::clean_code;
+    assert_eq!(clean_code("\u{feff}  abc\r\ndef \n"), "abcdef");
+    assert_eq!(clean_code("\u{feff}\n <A b=\"1\">\n <C/></A>\n"), "<A b=\"1\">\n <C/></A>");
+    assert_eq!(clean_code(" \n "), "");
+}
+
+/// The XML a code packs, for readers that need more than the build header (the gear sync reads `<Items>`).
+#[test]
+fn a_code_and_its_xml_give_the_same_xml() {
+    use coach_core::pob::{xml_of, PobError};
+    let xml = xml_of(&encode_for_test(XML)).unwrap();
+    assert_eq!(xml, XML);
+    assert_eq!(xml_of(&format!("\u{feff}\n {XML}\n")).unwrap(), XML);
+    assert_eq!(xml_of("!!!"), Err(PobError::Base64));
+}

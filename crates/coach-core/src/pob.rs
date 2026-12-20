@@ -36,7 +36,7 @@ impl fmt::Display for PobError {
         match self {
             PobError::Base64 => write!(f, "PoB 코드가 base64 형식이 아니에요."),
             PobError::Inflate => write!(f, "PoB 코드의 압축을 풀지 못했어요."),
-            PobError::Xml(e) => write!(f, "PoB 코드 안의 XML을 읽지 못했어요: {e}"),
+            PobError::Xml(e) => write!(f, "PoB XML을 읽지 못했어요: {e}"),
             PobError::NoBuild => write!(f, "PoB 코드에 Build 정보가 없어요."),
         }
     }
@@ -53,15 +53,30 @@ const BASE64: base64::engine::GeneralPurpose = base64::engine::GeneralPurpose::n
     base64::engine::GeneralPurposeConfig::new().with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent),
 );
 
-pub fn decode(code: &str) -> Result<PobBuild, PobError> {
+/// A pasted or saved code as every reader and exporter takes it: without a byte order mark or blanks around
+/// it, and for base64 without the line breaks forums wrap it in. XML keeps its inner spaces.
+pub fn clean_code(code: &str) -> String {
     let text = code.trim_start_matches('\u{feff}').trim();
     if text.starts_with('<') {
-        return read_xml(text);
+        text.to_string()
+    } else {
+        text.split_whitespace().collect()
     }
-    // Codes pasted from forums may wrap lines or use the standard alphabet.
-    let cleaned: String = code
+}
+
+pub fn decode(code: &str) -> Result<PobBuild, PobError> {
+    read_xml(&xml_of(code)?)
+}
+
+/// The XML a code packs, or the pasted XML itself, cleaned like every code.
+pub fn xml_of(code: &str) -> Result<String, PobError> {
+    let text = clean_code(code);
+    if text.starts_with('<') {
+        return Ok(text);
+    }
+    // Some sites use the standard base64 alphabet.
+    let cleaned: String = text
         .chars()
-        .filter(|c| !c.is_whitespace())
         .map(|c| match c {
             '+' => '-',
             '/' => '_',
@@ -73,7 +88,7 @@ pub fn decode(code: &str) -> Result<PobBuild, PobError> {
     flate2::read::ZlibDecoder::new(bytes.as_slice())
         .read_to_string(&mut xml)
         .map_err(|_| PobError::Inflate)?;
-    read_xml(&xml)
+    Ok(xml)
 }
 
 fn read_xml(xml: &str) -> Result<PobBuild, PobError> {

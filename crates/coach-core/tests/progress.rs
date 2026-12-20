@@ -151,19 +151,45 @@ fn cards_serialize_for_the_screen() {
 
 #[test]
 fn item_cards_serialize_for_the_overlay() {
-    use coach_core::item::OpenSlots;
-    use coach_core::prompts::ItemVerdict;
+    use coach_core::item::{parse_item, OpenSlots};
+    use coach_core::judge::AppEval;
+    use coach_core::progress::{AiPart, ItemCard};
+    use coach_core::prompts::{Fit, ItemVerdict};
     let verdict: ItemVerdict = serde_json::from_value(serde_json::json!({
         "verdict": "fit", "good_mods": [], "weak_mods": [], "orb": "없음", "orb_reason": "", "summary": "좋아요"
     }))
     .unwrap();
-    let slots = OpenSlots { prefix: Some(1), suffix: None, any: None };
-    let json = serde_json::to_value(Card::ItemResult { verdict, open_slots: slots, reused: true }).unwrap();
+    let app = AppEval {
+        strong: None,
+        fit: Fit::Maybe,
+        key_numbers: Vec::new(),
+        line_ko: "줄".into(),
+        orb_odds: Vec::new(),
+        high_tier_ko: String::new(),
+        short_orb: None,
+        notes_ko: Vec::new(),
+    };
+    let card = |ai| {
+        Card::ItemResult(Box::new(ItemCard {
+            item: parse_item("Item Class: Rings\nRarity: Normal\nRuby Ring\n").unwrap(),
+            stage_title: "1~3막".into(),
+            app: app.clone(),
+            mods: Vec::new(),
+            open_slots: OpenSlots { prefix: Some(1), suffix: None, any: None },
+            ai,
+        }))
+    };
+    let json = serde_json::to_value(card(AiPart::Answered { verdict, reused: true })).unwrap();
     assert_eq!(json["kind"], "itemResult");
-    assert_eq!(json["reused"], true);
-    assert_eq!(json["verdict"]["summary"], "좋아요");
+    assert_eq!(json["stageTitle"], "1~3막");
+    assert_eq!(json["app"]["fit"], "maybe");
+    assert_eq!(json["ai"]["state"], "answered");
+    assert_eq!(json["ai"]["reused"], true);
+    assert_eq!(json["ai"]["verdict"]["summary"], "좋아요");
     assert_eq!(json["openSlots"]["prefix"], 1);
-    assert_eq!(serde_json::to_value(Card::ItemPending).unwrap(), serde_json::json!({ "kind": "itemPending" }));
+    assert_eq!(serde_json::to_value(card(AiPart::Off)).unwrap()["ai"], serde_json::json!({ "state": "off" }));
+    let failed = serde_json::to_value(card(AiPart::Failed { message_ko: "앗".into() })).unwrap();
+    assert_eq!(failed["ai"], serde_json::json!({ "state": "failed", "messageKo": "앗" }));
     assert_eq!(serde_json::to_value(Card::NoItem).unwrap(), serde_json::json!({ "kind": "noItem" }));
     let error = serde_json::to_value(Card::Error { message_ko: "앗".into() }).unwrap();
     assert_eq!(error, serde_json::json!({ "kind": "error", "messageKo": "앗" }));

@@ -1,27 +1,17 @@
-// Regenerates crates/coach-core/data/{passives,gems,ascendancies}.json and SOURCES.md.
+// Regenerates crates/coach-core/data/{passives,gems,ascendancies}.json and its part of SOURCES.md.
 // Sources: GGG's official passive tree export and PoB2's gem table (gameId = id used in .build files).
 // Run: node tools/gen-data.mjs
 import fs from "node:fs";
 import path from "node:path";
+import { commitOf, raw, text, writeSourcesSection } from "./lib.mjs";
 
 const OUT = path.join(import.meta.dirname, "..", "crates", "coach-core", "data");
-const UA = { "User-Agent": "poe2-coach-gen-data" };
 const SOURCES = [
   { repo: "grindinggear/poe2-skilltree-export", file: "data.json" },
   { repo: "PathOfBuildingCommunity/PathOfBuilding-PoE2", file: "src/Data/Gems.lua" },
 ];
 
-async function text(url) {
-  const r = await fetch(url, { headers: UA });
-  if (!r.ok) throw new Error(`${r.status} ${url}`);
-  return r.text();
-}
-async function commitOf({ repo, file }) {
-  const j = JSON.parse(await text(`https://api.github.com/repos/${repo}/commits?path=${encodeURIComponent(file)}&per_page=1`));
-  return { sha: j[0].sha, date: j[0].commit.committer.date };
-}
-// Fetch the exact commit SOURCES.md names, not whatever HEAD is by then.
-const raw = (s, sha) => `https://raw.githubusercontent.com/${s.repo}/${sha}/${s.file}`;
+const fileAt = (s, sha) => raw(s.repo, sha, s.file);
 
 function nodeKind(n) {
   if (n.isKeystone) return "keystone";
@@ -73,9 +63,9 @@ function assertUnique(list, key, what) {
 }
 
 const [treeSrc, gemSrc] = SOURCES;
-const [treeCommit, gemCommit] = [await commitOf(treeSrc), await commitOf(gemSrc)];
-const tree = JSON.parse(await text(raw(treeSrc, treeCommit.sha)));
-const lua = await text(raw(gemSrc, gemCommit.sha));
+const [treeCommit, gemCommit] = await Promise.all([commitOf(treeSrc.repo, treeSrc.file), commitOf(gemSrc.repo, gemSrc.file)]);
+const [treeText, lua] = await Promise.all([text(fileAt(treeSrc, treeCommit.sha)), text(fileAt(gemSrc, gemCommit.sha))]);
+const tree = JSON.parse(treeText);
 const p = passives(tree), a = ascendancies(tree), g = gems(lua);
 if (p.length < 1000 || g.length < 300 || a.length < 10) throw new Error(`suspicious counts: ${p.length} ${g.length} ${a.length}`);
 assertUnique(p, "id", "passive");
@@ -87,8 +77,9 @@ fs.writeFileSync(path.join(OUT, "gems.json"), JSON.stringify(g));
 fs.writeFileSync(path.join(OUT, "ascendancies.json"), JSON.stringify(a, null, 1));
 const lines = ["# 게임 데이터 출처", "", "`node tools/gen-data.mjs`로 만든다. 직접 고치지 않는다.", ""];
 for (const [s, c] of [[treeSrc, treeCommit], [gemSrc, gemCommit]]) {
-  lines.push(`- ${raw(s, c.sha)}`, `  - 커밋 날짜 ${c.date}`);
+  lines.push(`- ${fileAt(s, c.sha)}`, `  - 커밋 날짜 ${c.date}`);
 }
 lines.push("", `생성: ${new Date().toISOString()} · 패시브 ${p.length}개, 젬 ${g.length}개, 전직 ${a.length}개`, "");
-fs.writeFileSync(path.join(OUT, "SOURCES.md"), lines.join("\n"));
+// Only this script's part: the other sections (gen-mods.mjs, the hand-written orb table) stay.
+writeSourcesSection(path.join(OUT, "SOURCES.md"), lines[0], lines.join("\n"));
 console.log(`passives ${p.length}, gems ${g.length}, ascendancies ${a.length}`);

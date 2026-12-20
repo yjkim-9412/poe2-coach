@@ -1,6 +1,9 @@
 import { expect, test } from "vitest";
-import { actLabel, cardTitle, fitLabel, gemStatus, nameOf, nextGemLevel, openSlotsText, slotLabel, modItems, stageProgressText, targetTaken } from "./format";
-import type { ItemVerdict, Marks } from "./types";
+import {
+  actLabel, bestOrb, cardTitle, fitLabel, fitOf, gemStatus, itemTone, nameOf, nextGemLevel, oddsLines, openSlotsText, pctText, rankOf,
+  slotLabel, modItems, stageProgressText, tierText, verdictOrbText, withoutRanges, itemMeta,
+} from "./format";
+import type { AiPart, AppEval, ItemCard, ItemVerdict, OrbOdds } from "./types";
 
 const verdict = (fit: ItemVerdict["verdict"]): ItemVerdict => ({
   verdict: fit, good_mods: [], weak_mods: [], orb: "없음", orb_reason: "", summary: "",
@@ -31,25 +34,63 @@ test("card titles are Korean", () => {
 
 test("labels and names", () => {
   expect(actLabel({ act: 3 })).toBe("3막");
+  expect(slotLabel("boots")).toBe("장화");
   expect(slotLabel("ring2")).toBe("반지 2");
   expect(nameOf({ nameKo: "신비한 자세", nameEn: "Mystic Stance" })).toBe("신비한 자세");
   expect(nameOf({ nameKo: null, nameEn: "Mystic Stance" })).toBe("Mystic Stance");
 });
 
+const app = (fit: AppEval["fit"], strong: AppEval["strong"] = null): AppEval => ({
+  strong, fit, keyNumbers: [{ labelKo: "생명력", line: "생명력 최대치 +60", affix: "prefix", tier: 2, bestTier: 1 }],
+  lineKo: "", orbOdds: [], highTierKo: "상위 등급(1~2등급)", shortOrb: null, notesKo: [],
+});
+
+const itemCard = (a: AppEval, ai: AiPart): { kind: "itemResult" } & ItemCard => ({
+  kind: "itemResult",
+  item: {
+    itemClass: "반지", rarity: "rare", name: null, base: "사파이어 반지", itemLevel: 60, quality: null, corrupted: false,
+    implicits: [], explicits: [], advanced: true,
+  },
+  stageTitle: "1~3막", app: a, mods: [], openSlots: { prefix: 1, suffix: 0, any: 1 }, ai,
+});
+
 test("item card titles", () => {
-  expect(cardTitle({ kind: "itemPending" })).toBe("아이템 평가 중");
-  expect(cardTitle({ kind: "itemResult", verdict: verdict("maybe"), openSlots: { prefix: 1, suffix: 0, any: 1 }, reused: false })).toBe(
-    "아이템 평가: 애매",
-  );
+  expect(cardTitle(itemCard(app("fit"), { state: "off" }))).toBe("✓ 쓸 만해요");
+  expect(cardTitle(itemCard(app("poor"), { state: "off" }))).toBe("✕ 패스해요");
+  expect(cardTitle(itemCard(app("fit"), { state: "waiting" }))).toBe("AI 분석 중…");
+  expect(cardTitle(itemCard(app("fit"), { state: "answered", verdict: verdict("maybe"), reused: false }))).toBe("△ 애매함");
+  expect(cardTitle(itemCard(app("maybe"), { state: "failed", messageKo: "앗" }))).toBe("△ 애매해요");
+  expect(cardTitle(itemCard(app("fit", { kind: "highTier" }), { state: "waiting" }))).toBe("★ 강력 추천");
   expect(cardTitle({ kind: "noItem" })).toBe("복사된 아이템이 없어요");
   expect(cardTitle({ kind: "error", messageKo: "앗" })).toBe("코치가 답하지 못했어요");
   expect(fitLabel("fit")).toBe("맞음");
   expect(fitLabel("poor")).toBe("안 맞음");
 });
 
+test("cards and records go by one verdict, colour and orb line", () => {
+  expect(fitOf(undefined, null)).toBe("maybe");
+  expect(fitOf(app("poor"), verdict("fit"))).toBe("fit");
+  expect(itemTone(app("fit", { kind: "highTier" }), null, true)).toBe("strong");
+  expect(itemTone(app("fit"), null, true)).toBe("waiting");
+  expect(itemTone(app("maybe"), null)).toBe("maybe");
+  expect(verdictOrbText(verdict("fit"))).toBe("쓸 만한 오브가 없어요.");
+  expect(verdictOrbText({ ...verdict("fit"), orb: "엑잘티드 오브", orb_reason: "빈자리 1" })).toBe("추천 오브: 엑잘티드 오브 — 빈자리 1");
+});
+
+test("the quick card's numbers drop the copy's roll ranges; the head line names the base", () => {
+  expect(withoutRanges("생명력 최대치 +15(10-19)")).toBe("생명력 최대치 +15");
+  expect(withoutRanges("2(1-2)~3(3-4) 물리 가시 피해")).toBe("2~3 물리 가시 피해");
+  expect(withoutRanges("1초마다 생명력 2.8(2.1-3) 재생")).toBe("1초마다 생명력 2.8 재생");
+  const item = itemCard(app("fit"), { state: "off" }).item;
+  expect(itemMeta(item, "1~3막")).toBe("아이템 레벨 60 · 1~3막 기준");
+  expect(itemMeta({ ...item, name: "경악의 겉옷", base: "깃털 로브", itemLevel: 5 }, "1~3막")).toBe("깃털 로브 · 아이템 레벨 5 · 1~3막 기준");
+});
+
 test("open slots say what is free, or how to see it", () => {
-  expect(openSlotsText({ prefix: 1, suffix: 0, any: 1 })).toBe("빈 접두어 1 · 빈 접미어 0");
-  expect(openSlotsText({ prefix: null, suffix: null, any: null })).toBe("빈 칸: 모름 (Ctrl+Alt+C로 복사하면 보여요)");
+  expect(openSlotsText({ prefix: 1, suffix: 0, any: 1 })).toBe("접두 1자리 · 접미 0자리 남음");
+  expect(openSlotsText({ prefix: 0, suffix: 1, any: 1 }, "rare")).toBe("접두 ■■■ 가득 참 · 접미 ■■□ 1자리 남음");
+  expect(openSlotsText({ prefix: 1, suffix: 0, any: 1 }, "magic")).toBe("접두 □ 1자리 남음 · 접미 ■ 가득 참");
+  expect(openSlotsText({ prefix: null, suffix: null, any: null })).toBe("빈 옵션 자리: 확인 불가 (Ctrl+Alt+C로 다시 복사해 보세요.)");
 });
 
 test("modItems shows weak options, which come as plain text, by their own text", () => {
@@ -62,15 +103,32 @@ test("modItems shows weak options, which come as plain text, by their own text",
     ]);
 });
 
-test("a target is taken when checked by hand or in the pasted tree", () => {
-  const marks: Marks = { targets_done: ["a"], gems_done: [], character: { nodes: ["b"], level: 20, unknown: 0 } };
-  expect(targetTaken(marks, "a")).toBe(true);
-  expect(targetTaken(marks, "b")).toBe(true);
-  expect(targetTaken(marks, "c")).toBe(false);
-  expect(targetTaken({ ...marks, character: null }, "b")).toBe(false);
-});
-
 test("stage progress says the targets, and the path only when the stage has one", () => {
   expect(stageProgressText({ targetsDone: 2, targetsTotal: 3, pathTaken: 0, pathTotal: 0 })).toBe("목표 2/3");
   expect(stageProgressText({ targetsDone: 3, targetsTotal: 3, pathTaken: 30, pathTotal: 48 })).toBe("목표 3/3 · 경로 30/48");
+});
+
+test("orb odds read as the card writes them", () => {
+  const odds = (orbId: string, wanted: number | null, loseGood: number | null): OrbOdds => ({
+    orbId, nameKo: orbId, wanted, highTier: wanted === null ? null : wanted / 10, ranks: [], loseGood,
+  });
+  expect(pctText(0.153)).toBe("15");
+  expect(pctText(0.004)).toBe("0.4");
+  expect(oddsLines(odds("exalted", 0.2, null), "상위 등급(3~4등급)")).toEqual([
+    "원하는 옵션이 붙을 확률 20% (추정)",
+    "상위 등급(3~4등급)으로 붙을 확률 2% (추정)",
+  ]);
+  expect(oddsLines({ ...odds("exalted", 0.5, null), highTier: 0.5 }, "상위 등급")).toEqual(["원하는 옵션이 붙을 확률 50% (추정)"]);
+  expect(oddsLines(odds("annulment", null, 0.5), "")).toEqual(["좋은 옵션이 제거될 확률 50%"]);
+  expect(oddsLines(odds("exalted", null, null), "")).toEqual(["남은 자리를 확인할 수 없어 확률을 계산하지 못했어요."]);
+  expect(bestOrb([odds("annulment", null, 0.5), odds("exalted", 0.2, null), odds("regal", 0.1, null)])?.orbId).toBe("exalted");
+  expect(bestOrb([])).toBeNull();
+});
+
+test("modifier rows show their tier against the best and the build rank", () => {
+  expect(tierText(2, 1)).toBe("2 / 최고 1");
+  expect(tierText(null, 1)).toBe("확인 불가 / 최고 1");
+  const mod = { text: "생명력 최대치 +60", affix: "prefix" as const, tier: 2, bestTier: 1, known: true };
+  expect(rankOf(app("fit"), mod)).toBe("1순위");
+  expect(rankOf(app("fit"), { ...mod, text: "마나 최대치 +20" })).toBeNull();
 });

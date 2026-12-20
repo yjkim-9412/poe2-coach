@@ -1,0 +1,180 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<PathOfBuilding2>
+	<Build level="45" targetVersion="0_1" className="Monk" ascendClassName="Acolyte of Chayula" mainSocketGroup="1" viewMode="ITEMS" characterLevelAutoMode="false">
+		<PlayerStat stat="Life" value="812"/>
+		<PlayerStat stat="FireResist" value="68"/>
+		<PlayerStat stat="FireResistOverCap" value="0"/>
+		<PlayerStat stat="ColdResist" value="41"/>
+		<PlayerStat stat="ColdResistOverCap" value="0"/>
+		<PlayerStat stat="LightningResist" value="75"/>
+		<PlayerStat stat="LightningResistOverCap" value="12"/>
+		<PlayerStat stat="ChaosResist" value="0"/>
+		<PlayerStat stat="ChaosResistOverCap" value="0"/>
+	</Build>
+	<Items activeItemSet="2" useSecondWeaponSet="false" showStatDifferences="true">
+		<Item id="1">
+			Rarity: UNIQUE
+Matsya
+Long Quarterstaff
+Unique ID: 0a1b2c
+Item Level: 44
+Quality: 0
+LevelReq: 33
+Implicits: 0
+Adds 12 to 148 Lightning Damage
+14% increased Attack Speed
+25% chance to Shock
+		</Item>
+		<Item id="2">
+			Rarity: RARE
+Storm Visage
+Shabby Hood
+Unique ID: 0a1b2d
+Item Level: 41
+Quality: 0
+LevelReq: 30
+Implicits: 0
+{tags:life}+42 to maximum Life
++38 to Evasion Rating
++12 to Dexterity
+		</Item>
+		<Item id="3">
+			Rarity: MAGIC
+Precise Amber Amulet of the Brute
+Unique ID: 0a1b2e
+Item Level: 33
+LevelReq: 25
+Implicits: 1
++10 to Strength
++40 to Accuracy Rating
++14 to Strength
+		</Item>
+		<Item id="4">
+			Rarity: RARE
+Hollow Shell
+Leather Vest
+Unique ID: 0a1b2f
+Item Level: 44
+Quality: 20
+Sockets: S
+Evasion: 210
+LevelReq: 33
+Implicits: 0
+{rune}+10% to Fire Resistance
++61 to maximum Life
+31% increased Evasion Rating
++24% to Cold Resistance
++29% to Lightning Resistance
+		</Item>
+		<Item id="5">
+			Rarity: RARE
+Doom Loop
+Sapphire Ring
+Unique ID: 0a1b30
+Item Level: 43
+LevelReq: 32
+Implicits: 1
++25% to Cold Resistance
++58 to maximum Life
++38% to Lightning Resistance
++22% to Fire Resistance
+		</Item>
+		<Item id="6">
+			Rarity: RARE
+Rune Band
+Sapphire Ring
+Unique ID: 0a1b31
+Item Level: 40
+LevelReq: 30
+Implicits: 1
++20% to Cold Resistance
++41 to maximum Mana
++54 to Accuracy Rating
++30% to Lightning Resistance
+		</Item>
+		<Item id="7">
+			Rarity: RARE
+Grim Grasp
+Linen Wraps
+Unique ID: 0a1b32
+Item Level: 16
+LevelReq: 12
+Implicits: 0
++20 to Accuracy Rating
++7 to Dexterity
+		</Item>
+		<Item id="8">
+			Rarity: RARE
+Wyrm Cord
+Rawhide Belt
+Unique ID: 0a1b33
+Item Level: 38
+LevelReq: 28
+Implicits: 0
++45 to maximum Life
++30% to Fire Resistance
+		</Item>
+		<Item id="9">
+			Rarity: MAGIC
+Rawhide Boots of Speed
+Unique ID: 0a1b34
+Item Level: 14
+LevelReq: 10
+Implicits: 0
+10% increased Movement Speed
+		</Item>
+		<Item id="10">
+			Rarity: MAGIC
+Substantial Life Flask of the Surgeon
+Unique ID: 0a1b35
+Item Level: 30
+Implicits: 0
+		</Item>
+		<Item id="11">
+			Rarity: NORMAL
+Lesser Mana Flask
+Unique ID: 0a1b36
+Item Level: 5
+Implicits: 0
+		</Item>
+		<Item id="12">
+			Rarity: NORMAL
+Thawing Charm
+Unique ID: 0a1b37
+Item Level: 20
+Implicits: 0
+		</Item>
+		<Item id="13">
+			Rarity: MAGIC
+Wrapped Quarterstaff of Skill
+Unique ID: 0a1b38
+Item Level: 6
+Implicits: 0
+8% increased Attack Speed
+		</Item>
+		<ItemSet id="1" title="Old" useSecondWeaponSet="false">
+			<Slot itemId="13" itemPbURL="" name="Weapon 1"/>
+		</ItemSet>
+		<ItemSet id="2" title="Now" useSecondWeaponSet="false">
+			<Slot itemId="1" itemPbURL="" name="Weapon 1"/>
+			<Slot itemId="13" itemPbURL="" name="Weapon 1 Swap"/>
+			<Slot itemId="0" itemPbURL="" name="Weapon 2"/>
+			<Slot itemId="0" itemPbURL="" name="Weapon 2 Swap"/>
+			<Slot itemId="2" itemPbURL="" name="Helmet"/>
+			<Slot itemId="4" itemPbURL="" name="Body Armour"/>
+			<Slot itemId="7" itemPbURL="" name="Gloves"/>
+			<Slot itemId="9" itemPbURL="" name="Boots"/>
+			<Slot itemId="3" itemPbURL="" name="Amulet"/>
+			<Slot itemId="5" itemPbURL="" name="Ring 1"/>
+			<Slot itemId="6" itemPbURL="" name="Ring 2"/>
+			<Slot itemId="8" itemPbURL="" name="Belt"/>
+			<Slot itemId="12" itemPbURL="" name="Charm 1"/>
+			<Slot itemId="0" itemPbURL="" name="Charm 2"/>
+			<Slot itemId="10" itemPbURL="" name="Flask 1"/>
+			<Slot itemId="11" itemPbURL="" name="Flask 2"/>
+		</ItemSet>
+	</Items>
+	<Tree activeSpec="1">
+		<Spec title="Act 3" nodes="63064" classId="2" ascendClassId="2"/>
+	</Tree>
+</PathOfBuilding2>

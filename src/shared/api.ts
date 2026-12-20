@@ -1,7 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
-  BuildEntry, ChatAnswer, HistoryLine, ItemEval, Marks, ProgressView, ResolvedPlan, Roadmap, Settings, ToolStatus,
+  BuildEntry, ChatAnswer, EvalModeNow, HistoryLine, ItemEval, ItemEvalMode, Marks, ProgressView, ResolvedPlan, Roadmap,
+  Settings, ToolStatus,
 } from "./types";
 
 /** The app's commands (src-tauri/src/commands.rs). Failures reject with a Korean message. */
@@ -27,6 +28,8 @@ export const api = {
   listEvents: (day: string) => invoke<HistoryLine[]>("list_events", { day }),
   /** Newest first. */
   listItemEvals: () => invoke<ItemEval[]>("list_item_evals"),
+  /** With the settings tab's unsaved choice, or the saved one when left out. */
+  evalModeNow: (mode?: ItemEvalMode, evalLevel?: number) => invoke<EvalModeNow>("eval_mode_now", { mode, evalLevel }),
   /** Which AI tools are installed, in the order they are asked. Sends nothing. */
   aiStatus: () => invoke<ToolStatus[]>("ai_status"),
   /** Streams `chat-delta` / `chat-restart` while it waits for the whole answer. */

@@ -1,39 +1,41 @@
 {
-  "format": "poe2-coach/build-plan@1",
+  "format": "poe2-coach/build-plan@2",
   "name": "차율라 몽크 번개 레벨링 (예시)",
   "researched_by": "예시",
   "sources": ["https://maxroll.gg/poe2/build-guides/"],
   "patch": "0.4",
   "ascendancy": "Acolyte of Chayula",
-  "summary_ko": "번개 내려치기로 사냥하는 몽크 예시 빌드입니다. 실제 추천 빌드가 아니라 파일 형식을 보여주는 예시입니다.",
+  "summary_ko": "낙뢰로 사냥하는 몽크 빌드예요. 파일 형식을 보여 주기 위한 예시로, 실제 추천 빌드는 아니에요.",
   "stages": [
     {
       "title_ko": "1~3막",
       "levels": [1, 30],
       "passives": [
-        { "node": "Mystic Stance", "name_ko": "신비한 자세", "note_ko": "에너지 보호막 회복이 빨라집니다." },
-        { "node": "Lightning Quick", "name_ko": "번개 같은 속도", "note_ko": "공격 속도를 올립니다." },
-        { "node": "Order of the Keepers", "name_ko": "수호자의 질서", "note_ko": "첫 전직 노드입니다." }
+        { "node": "Mystic Stance", "name_ko": "신비한 자세", "note_ko": "에너지 보호막 회복이 빨라져요." },
+        { "node": "Lightning Quick", "name_ko": "번개 같은 속도", "note_ko": "공격 속도를 높여 줘요." },
+        { "node": "Order of the Keepers", "name_ko": "수호자의 질서", "note_ko": "첫 전직 노드예요." }
       ],
       "skills": [
-        { "gem": "Falling Thunder", "supports": ["Momentum"], "from_level": 1, "name_ko": "낙뢰", "note_ko": "주력 사냥 스킬입니다." },
-        { "gem": "Tempest Flurry", "supports": ["Concentrated Area"], "from_level": 8, "name_ko": "폭풍 연타", "note_ko": "보스에게 씁니다." }
+        { "gem": "Falling Thunder", "supports": ["Momentum"], "from_level": 1, "name_ko": "낙뢰", "note_ko": "주력 사냥 스킬이에요." },
+        { "gem": "Tempest Flurry", "supports": ["Concentrated Area"], "from_level": 8, "name_ko": "폭풍 연타", "note_ko": "보스와 싸울 때 사용해요." }
       ],
       "slots": [
         {
           "slot": "weapon",
           "base_types_ko": ["육척봉"],
           "wanted_mods_ko": ["물리 피해 증가", "번개 피해 추가", "공격 속도 증가"],
+          "wanted_stats": [{ "stats": [1509134228] }, { "stats": [3336890334] }, { "stats": [210067635] }],
           "avoid_ko": ["주문 피해"],
-          "note_ko": "피해가 가장 높은 육척봉으로 자주 바꿉니다."
+          "note_ko": "피해가 가장 높은 육척봉으로 자주 바꿔 주세요."
         },
         {
           "slot": "body",
           "base_types_ko": ["회피/에너지 보호막 갑옷"],
-          "wanted_mods_ko": ["최대 생명력", "원소 저항"]
+          "wanted_mods_ko": ["최대 생명력", "원소 저항"],
+          "wanted_stats": [{ "stats": [3299347043] }, { "stats": [3372524247, 4220027924, 1671376347] }]
         }
       ],
-      "tips_ko": ["3막 전에 원소 저항을 확인하세요."]
+      "tips_ko": ["3막 전에 원소 저항을 확인해 주세요."]
     },
     {
       "title_ko": "4막~끝",
@@ -49,9 +51,13 @@
         {
           "slot": "weapon",
           "base_types_ko": ["육척봉"],
-          "wanted_mods_ko": ["번개 피해 추가", "공격 속도 증가", "치명타 확률"]
+          "wanted_mods_ko": ["번개 피해 추가", "공격 속도 증가", "치명타 확률"],
+          "wanted_stats": [{ "stats": [3336890334] }, { "stats": [210067635] }, { "stats": [2375316951] }]
         }
       ]
     }
+  ],
+  "key_items": [
+    { "slot": "weapon", "kind": "base", "ref": "Long Quarterstaff", "why_ko": "공격 속도가 빨라 레벨링 내내 쓰기 좋은 베이스예요.", "from_stage": 2, "min_item_level": 30 }
   ]
 }
