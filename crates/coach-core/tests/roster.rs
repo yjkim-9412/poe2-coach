@@ -89,14 +89,23 @@ fn area_line_always_applies() {
     }
 }
 
+/// Spec 6.4 #6: until the first name is registered the app works as before, following the log, and the names it sees
+/// are listed for registering.
 #[test]
-fn unnamed_current_does_not_take_unregistered_level_ups() {
-    let r = Roster {
-        current: Some("c1".into()),
-        characters: vec![record("c1", None, false)],
-        ..Default::default()
-    };
-    assert_eq!(decide(&r, &level_up("처음보는이름")), Decision::Seen);
+fn unnamed_current_applies_unregistered_names_and_notes_them() {
+    let mut r = roster();
+    r.characters[0].name = None;
+    for auto in [true, false] {
+        r.auto_switch = auto;
+        assert_eq!(decide(&r, &level_up("처음보는이름")), Decision::ApplyAndNote);
+        assert_eq!(decide(&r, &death("처음보는이름")), Decision::ApplyAndNote);
+        assert_eq!(decide(&r, &level_up("숨김")), Decision::Ignore, "a hidden name stays ignored");
+        assert_eq!(decide(&r, &level_up("옛날캐")), Decision::UpdateOnly("c3".into()));
+    }
+    r.auto_switch = true;
+    assert_eq!(decide(&r, &level_up("얼음워리어")), Decision::SwitchTo("c2".into()), "registered names keep their rule");
+    r.characters[0].name = Some("번개몽크".into());
+    assert_eq!(decide(&r, &level_up("처음보는이름")), Decision::Seen, "once named, other names are only seen");
 }
 
 #[test]

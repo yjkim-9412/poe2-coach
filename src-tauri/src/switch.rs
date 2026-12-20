@@ -79,6 +79,8 @@ pub(crate) struct Line {
     pub cards: Vec<Card>,
     pub nudge: Option<Nudge>,
     pub switched: Option<Switched>,
+    /// Something the character list shows changed (a seen name, a level, an act), or the roster was written, which
+    /// shows the last plays held back: `characters-changed`. A switch sends its own.
     pub roster_changed: bool,
 }
 
@@ -208,31 +210,32 @@ fn leave(old: &mut CharacterRecord, why: SwitchWhy, level: u8, act: Option<ActKe
 }
 
 /// One log line (spec 6.3): applied to the current character, switching first when it is another registered one's;
-/// only a level and last-played time for a character not switched to; a new name noted; a hidden name ignored. A
-/// card, a death mark and a gear reminder come only from lines applied, never from a party member's.
+/// only a level and last-played time for a character not switched to; a new name noted (and, while the current
+/// character has no name, also applied as before characters, spec 6.4 #6); a hidden name ignored. A card, a death
+/// mark and a gear reminder come only from lines the progress takes, never from a party member's once the character
+/// is known.
 pub(crate) fn on_line(p: &Parts, event: &LogEvent, now: i64, game_running: &dyn Fn() -> bool) -> Line {
     let state = p.state;
     let mut line = Line::default();
     let decision = if state.old_layout() { old_layout_decision(state, event) } else { decide(&state.roster.lock().unwrap(), event) };
     match decision {
         Decision::Apply => {}
+        // The current character has no name yet: the app follows the log as before, and lists the name (spec 6.4 #6).
+        Decision::ApplyAndNote => line.roster_changed = note_seen(state, event, now),
         Decision::SwitchTo(id) => match switch(p, &id, SwitchWhy::Log { level: level_of(event) }, now) {
             Ok(switched) => line.switched = switched,
             Err(e) => {
                 eprintln!("캐릭터를 바꾸지 못했어요: {e}");
-                update_only(state, &id, event, now);
-                line.roster_changed = true;
+                line.roster_changed = update_only(state, &id, event, now);
                 return line;
             }
         },
         Decision::UpdateOnly(id) => {
-            update_only(state, &id, event, now);
-            line.roster_changed = true;
+            line.roster_changed = update_only(state, &id, event, now);
             return line;
         }
         Decision::Seen => {
-            note_seen(state, event, now);
-            line.roster_changed = true;
+            line.roster_changed = note_seen(state, event, now);
             return line;
         }
         Decision::Ignore => return line,
@@ -244,6 +247,13 @@ fn level_of(event: &LogEvent) -> Option<u8> {
     match event {
         LogEvent::LevelUp { level, .. } => Some(*level),
         _ => None,
+    }
+}
+
+fn name_of(event: &LogEvent) -> Option<&str> {
+    match event {
+        LogEvent::LevelUp { character, .. } | LogEvent::Death { character } => Some(character),
+        LogEvent::AreaEntered { .. } => None,
     }
 }
 
@@ -262,60 +272,78 @@ fn old_layout_decision(state: &AppState, event: &LogEvent) -> Decision {
     }
 }
 
-fn update_only(state: &AppState, id: &str, event: &LogEvent, now: i64) {
-    {
+/// Another character's level and last play. Whether the character list shows something new: the level, or the last
+/// plays once written.
+fn update_only(state: &AppState, id: &str, event: &LogEvent, now: i64) -> bool {
+    let shown = {
         let mut roster = state.roster.lock().unwrap();
-        if let Some(c) = roster.characters.iter_mut().find(|c| c.id == id) {
+        roster.characters.iter_mut().find(|c| c.id == id).is_some_and(|c| {
+            let before = c.level;
             if let Some(level) = level_of(event) {
                 c.level = level;
             }
             c.last_played = Some(now);
-        }
-    }
-    touched(state, now);
+            c.level != before
+        })
+    };
+    let written = touched(state, now);
+    shown || written
 }
 
-fn note_seen(state: &AppState, event: &LogEvent, now: i64) {
-    {
+/// An unregistered name for '로그에서 본 이름'. Whether the list shows something new: the name, its class or level, or
+/// the last plays once written.
+fn note_seen(state: &AppState, event: &LogEvent, now: i64) -> bool {
+    let listed = |roster: &Roster| roster.seen.iter().map(|s| (s.name.clone(), s.class.clone(), s.level)).collect::<Vec<_>>();
+    let shown = {
         let mut roster = state.roster.lock().unwrap();
+        let before = listed(&roster);
         match event {
             LogEvent::LevelUp { character, class, level } => roster.note_seen(character, Some(class), Some(*level), now),
             LogEvent::Death { character } => roster.note_seen(character, None, None, now),
             LogEvent::AreaEntered { .. } => {}
         }
-    }
-    touched(state, now);
+        listed(&roster) != before
+    };
+    let written = touched(state, now);
+    shown || written
 }
 
-/// Feeds a line of the current character into the progress, and keeps its record, deaths and gear reminder.
+/// Feeds a line of the current character into the progress, and keeps its record, deaths and gear reminder. A named
+/// line the progress does not take (another name once an unnamed character's log name is known) leaves no death
+/// mark and no reminder.
 fn apply(p: &Parts, event: &LogEvent, now: i64, game_running: &dyn Fn() -> bool, mut line: Line) -> Line {
     let state = p.state;
     let dir = state.char_dir();
     let id = state.current_id();
     let plan = state.selected_plan().map(|(_, plan)| plan);
     let marks = state.selected_marks();
-    let (cards, level, act, area) = {
+    let (cards, level, act, area, taken) = {
         let mut t = state.tracking.lock().unwrap();
+        // As the progress decides it: a named line is its character's, or anyone's until a character is known.
+        let taken = name_of(event).is_none_or(|n| t.progress.character.as_deref().is_none_or(|c| c == n));
         let cards = t.progress.apply(event, plan.as_deref(), &marks);
-        (cards, t.progress.level, t.progress.act, t.progress.area_id.clone())
+        (cards, t.progress.level, t.progress.act, t.progress.area_id.clone(), taken)
     };
-    let named = !matches!(event, LogEvent::AreaEntered { .. });
-    let kept = {
+    let named = name_of(event).is_some();
+    let shown = {
         let mut roster = state.roster.lock().unwrap();
-        let record = current_mut(&mut roster);
-        if let Some(c) = record {
+        current_mut(&mut roster).map(|c| {
+            let before = (c.level, c.act);
             keep(c, level, act, area.clone());
             c.last_played = Some(now);
-            if named {
+            if named && taken {
                 c.named_act = act;
                 c.named_area_id = area;
             }
-        }
-        roster.current.is_some()
+            (c.level, c.act) != before
+        })
     };
-    if kept {
-        touched(state, now);
-        line.roster_changed = true;
+    if let Some(shown) = shown {
+        let written = touched(state, now);
+        line.roster_changed |= shown || written;
+    }
+    if !taken {
+        return line;
     }
     if let LogEvent::Death { .. } = event {
         let file = {
@@ -341,7 +369,7 @@ pub(crate) fn on_restore(state: &AppState, restored: &Restored, now: i64) -> Sta
         state.tracking.lock().unwrap().progress = Progress::from_restored(restored, followed.as_deref());
         return Start::default();
     }
-    let (name, level, start) = {
+    let (name, level, follow_log, start) = {
         let mut roster = state.roster.lock().unwrap();
         // Oldest first, so the latest name ends last in `seen`.
         for seen in restored.names.iter().rev() {
@@ -355,6 +383,10 @@ pub(crate) fn on_restore(state: &AppState, restored: &Restored, now: i64) -> Sta
             }
         }
         let (name, level) = current_mut(&mut roster).map(|c| (c.name.clone(), c.level)).unwrap_or_default();
+        // An unnamed character follows the log's last character, as before characters (spec 6.4 #6), unless that
+        // one is registered or hidden.
+        let follow_log = name.is_none()
+            && restored.character.as_deref().is_none_or(|n| roster.by_name(n).is_none() && !roster.hidden.iter().any(|h| h == n));
         let current = roster.current.clone();
         let last = restored.last_named.as_deref().and_then(|n| roster.by_name(n));
         let switch_to = last
@@ -365,10 +397,14 @@ pub(crate) fn on_restore(state: &AppState, restored: &Restored, now: i64) -> Sta
             (None, Some(current)) if count >= 2 => Some(StartupNotice { current, count }),
             _ => None,
         };
-        (name, level, Start { switch_to, notice })
+        (name, level, follow_log, Start { switch_to, notice })
     };
     let mut progress = Progress::from_restored(restored, None);
-    progress.switch_character(name, level, None);
+    if !follow_log {
+        progress.switch_character(name, level, None);
+    } else if progress.level == 0 {
+        progress.level = level;
+    }
     state.tracking.lock().unwrap().progress = progress;
     touched(state, now);
     start
@@ -397,40 +433,42 @@ fn keep(c: &mut CharacterRecord, level: u8, act: Option<ActKey>, area: Option<St
     }
 }
 
-/// The roster changed: written now when the last write is a minute old, else later.
-fn touched(state: &AppState, now: i64) {
+/// The roster changed: written now when the last write is a minute old, else later. Whether it was written now.
+fn touched(state: &AppState, now: i64) -> bool {
     let due = {
         let mut writes = state.roster_writes.lock().unwrap();
         writes.dirty = true;
         writes.due(now)
     };
-    if due {
-        write_now(state, now);
-    }
+    due && write_now(state, now)
 }
 
-/// Writes the roster with every change waiting for the minute. A failed write waits for the next minute.
-fn write_now(state: &AppState, now: i64) {
+/// Writes the roster with every change waiting for the minute. A failed write waits for the next minute. Whether it
+/// was written (a read-only roster counts: it is as written as it can be).
+fn write_now(state: &AppState, now: i64) -> bool {
     {
         let mut writes = state.roster_writes.lock().unwrap();
         writes.dirty = false;
         writes.last = Some(now);
     }
-    if let Err(e) = state.save_roster() {
-        eprintln!("{e}");
-        state.roster_writes.lock().unwrap().dirty = true;
+    match state.save_roster() {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("{e}");
+            state.roster_writes.lock().unwrap().dirty = true;
+            false
+        }
     }
 }
 
-/// Writes waiting changes once their minute is up; called as the log is read.
-pub(crate) fn flush_due(state: &AppState, now: i64) {
+/// Writes waiting changes once their minute is up; called as the log is read. Whether it wrote: the last plays held
+/// back are then shown (`characters-changed`).
+pub(crate) fn flush_due(state: &AppState, now: i64) -> bool {
     let due = {
         let writes = state.roster_writes.lock().unwrap();
         writes.dirty && writes.due(now)
     };
-    if due {
-        write_now(state, now);
-    }
+    due && write_now(state, now)
 }
 
 /// The app's exit: the current character's record takes the progress (a level set by hand too) and is written now.
@@ -642,16 +680,7 @@ mod tests {
     #[test]
     fn party_member_level_up_does_not_nudge_gear() {
         let w = World::new(&[(A, 12)]);
-        let snapshot = GearSnapshot {
-            source: SyncSource::Code,
-            synced_at: 1000,
-            level: Some(10),
-            items: Default::default(),
-            flasks: Vec::new(),
-            charms: Vec::new(),
-            pob: None,
-        };
-        w.gear.set_store(GearStore { current: Some(snapshot), ..GearStore::default() });
+        w.gear.set_store(synced_at_level(10));
         let friend = w.line(level_up("TestChar", 40), 5000);
         assert!(friend.nudge.is_none(), "{:?}", friend.nudge);
         assert_eq!(w.progress().level, 12);
@@ -660,6 +689,78 @@ mod tests {
         // The character's own level-up still counts: 5 levels since the sync at 10.
         let mine = w.line(level_up(A, 15), 5001);
         assert!(matches!(mine.nudge, Some(Nudge { why: NudgeWhy::Level { gained: 5 }, .. })), "{:?}", mine.nudge);
+    }
+
+    /// Gear synced at t=1000 at `level`.
+    fn synced_at_level(level: u8) -> GearStore {
+        let snapshot = GearSnapshot {
+            source: SyncSource::Code,
+            synced_at: 1000,
+            level: Some(level),
+            items: Default::default(),
+            flasks: Vec::new(),
+            charms: Vec::new(),
+            pob: None,
+        };
+        GearStore { current: Some(snapshot), ..GearStore::default() }
+    }
+
+    /// Spec 6.4 #6: until a name is registered, the unnamed first character follows the log as the app did before
+    /// characters, and the names are listed for registering.
+    #[test]
+    fn unnamed_first_character_follows_the_log_and_notes_the_name() {
+        let w = World::new(&[(A, 1)]);
+        {
+            let mut roster = w.state.roster.lock().unwrap();
+            roster.characters[0].name = None;
+            roster.hidden.push("HiddenChar".into());
+        }
+        let start = on_restore(&w.state, &restored("TestChar", 12, "G1_4", &[("TestChar", 12)], "TestChar"), 1000);
+        assert_eq!(start, Start::default());
+        let p = w.progress();
+        assert_eq!((p.character.as_deref(), p.level), (Some("TestChar"), 12), "the log's character, as before");
+        w.gear.set_store(synced_at_level(5));
+        let line = w.line(level_up("TestChar", 13), 2000);
+        assert!(!line.cards.is_empty(), "the level-up card");
+        assert!(matches!(line.nudge, Some(Nudge { why: NudgeWhy::Level { gained: 8 }, .. })), "{:?}", line.nudge);
+        assert!(line.roster_changed);
+        assert_eq!(w.progress().level, 13);
+        let c1 = w.record("c1");
+        assert_eq!((c1.name, c1.level), (None, 13), "the records still go to c1, which keeps no name until registered");
+        let seen = |name: &str| w.state.roster.lock().unwrap().seen.iter().find(|s| s.name == name).map(|s| s.level);
+        assert_eq!(seen("TestChar"), Some(13), "listed in '로그에서 본 이름'");
+        w.line(death("TestChar"), 2001);
+        assert_eq!(w.state.character.lock().unwrap().deaths.len(), 1);
+        // Hidden names stay ignored.
+        w.line(level_up("HiddenChar", 40), 2002);
+        assert_eq!((w.progress().level, seen("HiddenChar")), (13, None));
+        // Another name once the log's character is known: listed, but the progress keeps following TestChar, so it
+        // makes no reminder and no death mark.
+        let friend = w.line(level_up("Friend", 50), 2003);
+        assert!(friend.nudge.is_none(), "{:?}", friend.nudge);
+        w.line(death("Friend"), 2004);
+        assert_eq!((w.progress().level, seen("Friend")), (13, Some(50)));
+        assert_eq!(w.state.character.lock().unwrap().deaths.len(), 1);
+    }
+
+    /// `characters-changed` is sent for what the character list shows; a last play only once it is written.
+    #[test]
+    fn characters_changed_only_when_the_list_shows_something_new() {
+        let w = World::new(&[(A, 10), (B, 20)]);
+        w.state.roster.lock().unwrap().auto_switch = false;
+        let shown = |event: LogEvent, now: i64| w.line(event, now).roster_changed;
+        assert!(shown(area("G1_1"), 1000), "an act, and the first write of the last play");
+        assert!(!shown(area("G1_2"), 1010), "a last play held back is not shown yet");
+        assert!(!shown(death(A), 1015));
+        assert!(shown(level_up(A, 11), 1020), "a level");
+        assert!(shown(area("G2_1"), 1025), "an act");
+        assert!(shown(level_up("TestChar", 5), 1030), "a newly seen name");
+        assert!(!shown(level_up("TestChar", 5), 1031), "the same name and level again");
+        assert!(shown(level_up(B, 21), 1035), "another character's level");
+        assert!(!shown(death(B), 1036), "another character's last play, held back");
+        assert!(!flush_due(&w.state, 1059));
+        assert!(flush_due(&w.state, 1060), "the held-back write shows the last plays");
+        assert!(!flush_due(&w.state, 1061), "nothing left to write");
     }
 
     fn answer(text: &str) -> ChatAnswer {

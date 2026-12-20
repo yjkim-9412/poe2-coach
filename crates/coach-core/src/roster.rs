@@ -65,6 +65,9 @@ impl Default for Roster {
 pub enum Decision {
     /// Feed the line into the progress as usual.
     Apply,
+    /// The current character has no name yet (spec 6.4 #6) and this name is not registered: feed the line into the
+    /// progress as before characters were registered, and record the name with `note_seen` so it can be registered.
+    ApplyAndNote,
     /// Make this character current, then apply the line.
     SwitchTo(String),
     /// Only update this character's level and last-played time.
@@ -90,7 +93,11 @@ pub fn decide(roster: &Roster, event: &LogEvent) -> Decision {
         return Decision::SwitchTo(record.id.clone());
     }
     if roster.hidden.iter().any(|h| h == name) {
-        Decision::Ignore
+        return Decision::Ignore;
+    }
+    let current = roster.current.as_deref().and_then(|id| roster.characters.iter().find(|c| c.id == id));
+    if current.is_none_or(|c| c.name.is_none()) {
+        Decision::ApplyAndNote
     } else {
         Decision::Seen
     }

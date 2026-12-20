@@ -225,7 +225,9 @@ pub fn run_log(app: AppHandle) {
         };
         loop {
             std::thread::sleep(LOG_POLL_EVERY);
-            switch::flush_due(&state, switch::now());
+            if switch::flush_due(&state, switch::now()) {
+                let _ = app.emit("characters-changed", ());
+            }
             if state.settings.lock().unwrap().log_path != path {
                 break; // The player chose another log.
             }
