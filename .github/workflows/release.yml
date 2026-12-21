@@ -1,0 +1,57 @@
+name: Windows release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check the release tag against the app and CLI versions
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw "Unexpected release tag $tag" }
+          $versions = @(
+            (Get-Content -Raw package.json | ConvertFrom-Json).version
+            (Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json).version
+            (cargo metadata --no-deps --locked --format-version 1 | ConvertFrom-Json).packages.version
+          )
+          foreach ($version in $versions) {
+            if ("v$version" -ne $tag) { throw "Version $version does not match $tag" }
+          }
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: Swatinem/rust-cache@v2
+
+      - run: npm ci
+      - run: npm test
+      - run: cargo test --locked --workspace
+      # Builds the CLI sidecar and runs the frontend build before packaging the app.
+      - run: npm run bundle
+
+      - name: Attach the x64 NSIS installer to a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $version = $tag.Substring(1)
+          $installers = @(Get-ChildItem target/release/bundle/nsis -Filter "*_${version}_x64-setup.exe" -File)
+          if ($installers.Count -ne 1) { throw "Expected one x64 installer for $tag" }
+          $asset = "POE2-AI-Coach_${version}_x64-setup.exe"
+          Copy-Item -LiteralPath $installers[0].FullName -Destination $asset
+          $hash = (Get-FileHash -Algorithm SHA256 $asset).Hash.ToLowerInvariant()
+          Write-Output "$hash  $asset"
+          gh release create $tag $asset --repo $env:GITHUB_REPOSITORY --verify-tag --draft --title "POE2 AI 코치 $tag" --notes "SHA-256 $hash"

@@ -59,6 +59,10 @@ node tools/gen-icons.mjs
 
 Verify that the corresponding `SOURCES.md` files are updated and that `cargo test --workspace` and `npm test` pass after refreshing data.
 
+## Windows releases
+
+Keep the version in the npm package, Tauri configuration, Rust workspace crates and lockfiles in sync. After CI passes, push a matching tag such as `v0.1.1`. The Windows release workflow runs the tests, bundles the app and CLI, and attaches the x64 installer to a GitHub release draft. Verify the installer and its SHA-256 checksum, then add release notes in Korean and English before publishing.
+
 ## Pull Request Checklist
 
 - Keep changes focused and add regression tests for bug fixes or new behavior.
