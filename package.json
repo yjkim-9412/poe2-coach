@@ -1,7 +1,7 @@
 {
   "name": "poe2-coach",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Bilingual (English / Korean) desktop companion and click-through in-game overlay for Path of Exile 2",
   "license": "MIT",
   "repository": {

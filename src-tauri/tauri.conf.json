@@ -2,7 +2,7 @@
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "POE2 AI 코치",
   "mainBinaryName": "poe2-coach",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "identifier": "com.poe2coach.app",
   "build": {
     "beforeDevCommand": "npm run dev",

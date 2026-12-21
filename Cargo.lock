@@ -579,7 +579,7 @@ dependencies = [
 
 [[package]]
 name = "coach-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "assert_cmd",
  "coach-core",
@@ -590,7 +590,7 @@ dependencies = [
 
 [[package]]
 name = "coach-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "dirs 6.0.0",
@@ -3024,7 +3024,7 @@ dependencies = [
 
 [[package]]
 name = "poe2-coach"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chrono",
  "coach-core",
