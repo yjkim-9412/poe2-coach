@@ -387,6 +387,10 @@ fn show(app: &AppHandle, card: Card, generation: u64, source: Option<&Followup>,
         reference_key: settings.hotkey_reference.trim(),
         eval_key: settings.hotkey_eval.trim(), detailed_key: settings.hotkey_eval_detailed.trim(),
     };
+    let mut payload = serde_json::to_value(payload).expect("overlay card serializes");
+    if settings.language == coach_core::Lang::En {
+        coach_core::item_display::english_evaluation(&mut payload);
+    }
     let _ = app.emit_to("overlay", "item-card", &payload);
     drop(display);
     if !waiting {
@@ -648,7 +652,9 @@ pub async fn quick_clipboard_eval(app: AppHandle) -> Result<String, String> {
     let origin = app.state::<AppState>().origin();
     let (build, _, eval) = read_clipboard(&app, &origin, false, None).map_err(|card| crate::watch::card_text(&card).1)?;
     record(&app, &origin.dir, &build, &eval.card, "app", None, None)?;
-    Ok(tr_format!("{} · 빠른 평가를 내역에 추가했어요.", "{} · Added quick evaluation to history.", eval.card.item.base))
+    let item = &eval.card.item;
+    let base = tr!(item.base.as_str(), coach_core::item_display::english_base(&item.base, item.rarity));
+    Ok(tr_format!("{base} · 빠른 평가를 내역에 추가했어요.", "{base} · Added quick evaluation to history."))
 }
 
 /// `text` is the clipboard already read for this press, if any.

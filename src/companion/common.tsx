@@ -1,4 +1,4 @@
-import { tx } from "../shared/i18n";
+import { tx, useLanguage } from "../shared/i18n";
 // Pieces several companion tabs share: the selected build's data, the line an action leaves under its button, and
 // pasting the player's own PoB code.
 
@@ -102,9 +102,11 @@ export function useSelectedBuild(level: number) {
 
 /** The saved item evaluations, newest first, kept current as the evaluation key adds them. `null` until loaded. */
 export function useItemEvals(): ItemEval[] | null {
+  const language = useLanguage();
   const [evals, setEvals] = useState<ItemEval[] | null>(null);
-  const refresh = useCallback(() => void api.listItemEvals().then(setEvals), []);
-  useEffect(refresh, [refresh]);
+  const show = useMemo(() => newestOnly<ItemEval[]>(setEvals), []);
+  const refresh = useCallback(() => void show(api.listItemEvals()), [show]);
+  useEffect(refresh, [refresh, language]);
   useEvent("items-changed", refresh);
   return evals;
 }
@@ -114,9 +116,11 @@ export function useItemEvals(): ItemEval[] | null {
  * saved yet; else by the saved ones.
  */
 export function useEvalModeNow(mode?: ItemEvalMode, level?: number): EvalModeNow | null {
+  const language = useLanguage();
   const [now, setNow] = useState<EvalModeNow | null>(null);
-  const refresh = useCallback(() => void api.evalModeNow(mode, level).then(setNow), [mode, level]);
-  useEffect(refresh, [refresh]);
+  const show = useMemo(() => newestOnly<EvalModeNow>(setNow), []);
+  const refresh = useCallback(() => void show(api.evalModeNow(mode, level)), [mode, level, show]);
+  useEffect(refresh, [refresh, language]);
   useEvent("progress-changed", refresh);
   return now;
 }

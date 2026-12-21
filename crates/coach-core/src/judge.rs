@@ -3,6 +3,7 @@
 
 use crate::Lang;
 use crate::item::{AffixKind, ParsedItem, Rarity};
+use crate::item_display::english_label;
 use crate::mods::{ModData, Pool, ROLL};
 use crate::odds::{orb_odds, OrbOdds, WantedRank, HIGH_ROLL_SLACK};
 use crate::orbs::OrbRule;
@@ -122,9 +123,14 @@ pub fn guess_ranks(data: &ModData, pool: Option<&Pool>, wanted_ko: &[String]) ->
                 }))
                 .map(|s| s.hash)
                 .collect();
-            WantedRank { label_ko: wish.clone(), stats, affix: None, exact: false }
+            WantedRank { label_ko: display_wish(wish), stats, affix: None, exact: false }
         })
         .collect()
+}
+
+// Translate the label after matching. Older plans rely on the original text to infer stats.
+fn display_wish(label: &str) -> String {
+    Lang::current().pick(label, english_label(label)).to_owned()
 }
 
 /// A slot's wanted ranks: from `wanted_stats` when the build file has them, else guessed from the words.
@@ -135,7 +141,7 @@ pub fn wanted_ranks(data: &ModData, pool: Option<&Pool>, slot: &SlotPlan) -> Vec
     slot.wanted_mods_ko
         .iter()
         .zip(&slot.wanted_stats)
-        .map(|(label, w)| WantedRank { label_ko: label.clone(), stats: w.stats.clone(), affix: w.affix, exact: true })
+        .map(|(label, w)| WantedRank { label_ko: display_wish(label), stats: w.stats.clone(), affix: w.affix, exact: true })
         .collect()
 }
 

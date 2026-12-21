@@ -5,6 +5,7 @@ use coach_core::comparison::{compare, slot_for, Comparison};
 use coach_core::gamedata::GameData;
 use coach_core::gear::{line_resists, Element, GearItem};
 use coach_core::item::AffixKind;
+use coach_core::item_display::english_evaluation;
 use coach_core::judge::{app_eval, guess_ranks};
 use coach_core::mods::ModData;
 use coach_core::orbs::applicable_orbs;
@@ -77,6 +78,101 @@ fn english_wishes_match_item_stats_and_yield_localized_odds() {
 }
 
 #[test]
+fn korean_history_translates_the_display_copy_and_keeps_mod_and_orb_links() {
+    let (item, reading) = read(include_str!("fixtures/items/ko-rare-ring-advanced.constructed.txt"));
+    let wanted = guess_ranks(ModData::bundled(), reading.pool.as_ref(), &["최대 생명력".into(), "화염 저항".into()]);
+    let orbs = applicable_orbs(&item, &reading.slots);
+    let app = app_eval(&item, &reading, &wanted, &[], &orbs);
+    let saved = serde_json::json!({
+        "stage": "1~3막", "item": item, "mods": reading.mods, "app": app,
+        "verdict": { "orb": "카오스 오브", "orb_calls": [{"orb": "카오스 오브"}], "summary": "보존할 원문" }
+    });
+    let mut view = saved.clone();
+    english_evaluation(&mut view);
+    assert_eq!(view["stage"], "Acts 1–3");
+    assert_eq!(view["item"]["itemClass"], "Rings");
+    assert_eq!(view["item"]["base"], "Ruby Ring");
+    assert_eq!(view["item"]["name"], "음산한 고리");
+    assert_eq!(view["item"]["implicits"][0], "+25% to Fire Resistance");
+    assert_eq!(view["mods"][0]["text"], "+60(60-69) to maximum Life");
+    assert_eq!(view["mods"][1]["text"], "+28(26-30)% to Fire Resistance");
+    assert_eq!(view["mods"][0]["tier"], 6);
+    assert_eq!(view["item"]["explicits"][0]["text"], view["mods"][0]["text"]);
+    assert_eq!(view["app"]["keyNumbers"][0]["line"], view["mods"][0]["text"]);
+    assert_eq!(view["app"]["keyNumbers"][0]["labelKo"], "Maximum Life");
+    assert!(view["app"]["lineKo"].as_str().unwrap().contains("Maximum Life, Fire Resistance"));
+    assert_eq!(view["verdict"]["orb"], "Chaos Orb");
+    assert_eq!(view["verdict"]["orb_calls"][0]["orb"], "Chaos Orb");
+    assert!(view["app"]["orbOdds"].as_array().unwrap().iter().any(|o| o["nameKo"] == "Chaos Orb"));
+    assert_eq!(view["verdict"]["summary"], "보존할 원문");
+    assert_eq!(saved["item"]["base"], "루비 반지");
+    let once = view.clone();
+    english_evaluation(&mut view);
+    assert_eq!(view, once);
+    view["verdict"]["orb"] = serde_json::json!("없음");
+    view["app"]["shortOrb"] = serde_json::json!({
+        "nameKo": "확장의 오브",
+        "lineKo": "확장의 오브를 사용해 보세요 — 원하는 옵션이 붙을 확률 12% (추정)"
+    });
+    english_evaluation(&mut view);
+    assert_eq!(view["verdict"]["orb"], "None");
+    assert_eq!(view["app"]["shortOrb"]["lineKo"], "Try Orb of Augmentation — 12% chance to hit a wanted mod (est.)");
+}
+
+#[test]
+fn english_overlay_and_prompt_preserve_korean_client_rolls_and_directions() {
+    Lang::En.with(|| {
+        let (item, reading) = read(include_str!("fixtures/items/ko-magic-bow-advanced.txt"));
+        let orbs = applicable_orbs(&item, &reading.slots);
+        let app = app_eval(&item, &reading, &[], &[], &orbs);
+        let plan = plan::check(EXAMPLE_PLAN_EN, GameData::bundled()).0.unwrap();
+        let request = prompts::item_eval_request_detailed(&plan, 0, &item, &reading, &app, &orbs);
+        assert!(request.user.contains("Base: Crude Bow"));
+        assert!(request.user.contains("Adds 1(1-2) to 5(3-5) Fire Damage"));
+        assert!(request.user.contains("13(10-16)% increased Critical Hit Chance"));
+        assert!(!request.user.chars().any(|c| ('가'..='힣').contains(&c)), "{}", request.user);
+        let mut card = serde_json::json!({
+            "stageTitle": "4막~끝", "item": item, "mods": reading.mods, "app": app,
+            "ai": { "state": "answered", "verdict": { "orb": "카오스 오브" } }
+        });
+        card["item"]["implicits"] = serde_json::json!([
+            "공격 속도 10% 감소", "1초마다 생명력 2.8(2.1-3) 재생", "알 수 없는 문구"
+        ]);
+        english_evaluation(&mut card);
+        assert_eq!(card["stageTitle"], "Act 4–End");
+        assert_eq!(card["ai"]["verdict"]["orb"], "Chaos Orb");
+        assert_eq!(card["item"]["itemClass"], "Bows");
+        assert_eq!(card["item"]["base"], "Crude Bow");
+        assert_eq!(card["item"]["implicits"][0], "10% reduced Attack Speed");
+        assert_eq!(card["item"]["implicits"][1], "2.8(2.1-3) Life Regeneration per second");
+        assert_eq!(card["item"]["implicits"][2], "알 수 없는 문구");
+    });
+}
+
+#[test]
+fn translating_legacy_build_labels_does_not_change_the_stat_search() {
+    let labels = ["최대 생명력".into(), "화염 저항".into()];
+    let original = guess_ranks(ModData::bundled(), None, &labels);
+    Lang::En.with(|| {
+        let ranks = guess_ranks(ModData::bundled(), None, &labels);
+        for (ko, en) in original.iter().zip(&ranks) {
+            assert_eq!(ko.stats, en.stats);
+        }
+        assert_eq!(ranks[0].label_ko, "Maximum Life");
+        let mut resolved = plan::check(agents::EXAMPLE_PLAN, GameData::bundled()).0.unwrap();
+        resolved.stages[0].slots[0].wanted_stats.clear();
+        let view = serde_json::json!(resolved);
+        assert_eq!(resolved.stages[0].title_ko, "Acts 1–3");
+        assert_eq!(view["stages"][0]["slots"][0]["base_types_ko"][0], "Quarterstaff");
+        assert_eq!(view["stages"][0]["slots"][0]["wanted_mods_ko"][0], "Increased Physical Damage");
+        assert_eq!(resolved.stages[0].slots[0].wanted_mods_ko[0], "물리 피해 증가");
+        assert_eq!(resolved.plan.stages[0].title_ko, "1~3막");
+        let export = buildfile::to_build_file(&resolved);
+        assert!(export.inventory_slots[0].additional_text.contains("Increased Physical Damage"));
+    });
+}
+
+#[test]
 fn english_comparison_and_prompt_use_an_english_baseline_and_schema() {
     Lang::En.with(|| {
         let (item, reading) = read(RING);
@@ -137,7 +233,9 @@ fn english_plan_agent_files_and_prompts_follow_the_catalog() {
         );
         assert_eq!(file("CLAUDE.md"), "Please follow AGENTS.md in this folder.\n");
         let instructions = file("AGENTS.md");
-        assert!(instructions.contains("coach.exe"));
+        for command in ["validate", "export", "find"] {
+            assert!(instructions.contains(&format!("\"coach.exe\" --lang en {command}")));
+        }
         assert!(!instructions.contains("{cli}"));
         assert!(plan::check(agents::EXAMPLE_PLAN, GameData::bundled()).0.is_some());
     });
@@ -180,6 +278,25 @@ fn switching_languages_keeps_gear_identity_and_reformats_failures() {
     assert!(
         matches!(last.outcome, SyncOutcome::Failed { reason_ko, .. } if reason_ko == "No build code found on clipboard")
     );
+}
+
+#[test]
+fn translated_rolls_round_trip_without_changing_the_equipment_key() {
+    let (item, _) = read(include_str!("fixtures/items/ko-rare-ring-advanced.constructed.txt"));
+    let mut gear = GearItem::from_evaluated(&serde_json::json!(item)).unwrap();
+    gear.implicits = vec![
+        "공격 속도 10% 감소".into(),
+        "주문 피해 5% 감폭".into(),
+        "처치한 적 하나당 생명력 3 상실".into(),
+        "1초마다 생명력 2.8(2.1-3) 재생".into(),
+    ];
+    let english = gear.localized(Lang::En);
+    assert_eq!(english.implicits, [
+        "10% reduced Attack Speed", "5% less Spell Damage", "Lose 3 Life per enemy killed",
+        "2.8(2.1-3) Life Regeneration per second",
+    ]);
+    assert_eq!(english.localized(Lang::Ko).implicits, gear.implicits);
+    assert_eq!(english.key(), gear.key());
 }
 
 #[test]

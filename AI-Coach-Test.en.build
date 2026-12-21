@@ -1,0 +1,82 @@
+{
+    "name": "[Test] AI Coach Integration - Acolyte of Chayula",
+    "author": "AI Exile Coach (Test)",
+    "description": "Use this file to check that guides from AI Coach appear in the game. It is a display test only.",
+    "ascendancy": "Monk3",
+    "passives":
+    [
+        "attack_speed25",
+        {
+            "id": "intelligence3",
+            "additional_text": "<m>{<green>{AI Coach Test}}\nIf you can read this, passive tree guidance is working."
+        },
+        "intelligence4",
+        "intelligence5",
+        {
+            "id": "shadow_monk_notable1",
+            "additional_text": "<m>{<gold>{Top Priority Passive}}\n<grey>{8% increased Skill Speed helps you clear packs faster early on.}"
+        },
+        "evasion_and_energy_shield1",
+        "evasion_and_energy_shield3",
+        "evasion_and_energy_shield2",
+        "evasion_and_energy_shield4",
+        {
+            "id": "shadow_monk_notable2",
+            "level_interval": [1, 30],
+            "additional_text": "<m>{<orange>{Levels 1–30}}\n<grey>{Check that this tip appears only within the specified level range.}"
+        },
+        "AscendancyMonk3Small1",
+        {
+            "id": "AscendancyMonk3Notable1",
+            "additional_text": "<m>{<violet>{Acolyte of Chayula Test}}\nCheck that this tip appears on the Ascendancy tree."
+        }
+    ],
+    "skills":
+    [
+        {
+            "id": "Metadata/Items/Gems/SkillGemFallingThunder",
+            "additional_text": "<m>{<green>{AI Coach Test}}\nIf you can read this in the Gemcutting window, skill guidance is working.",
+            "support_skills":
+            [
+                {
+                    "id": "Metadata/Items/Gems/SupportGemMagnifiedEffect",
+                    "additional_text": "Support Gem Test – Magnified Effect"
+                },
+                "Metadata/Items/Gems/SupportGemLightningMastery"
+            ]
+        },
+        {
+            "id": "Metadata/Items/Gems/SkillGemTempestFlurry",
+            "level_interval": [5, 100],
+            "additional_text": "<grey>{This skill tip should appear starting at level 5.}",
+            "support_skills":
+            [
+                "Metadata/Items/Gems/SupportGemMartialTempoTwo",
+                "Metadata/Items/Gems/SupportGemCloseCombatTwo"
+            ]
+        },
+        {
+            "id": "Metadata/Items/Gems/SkillGemKillingPalm",
+            "additional_text": "<grey>{This tip tests guidance for a secondary skill.}",
+            "support_skills":
+            [
+                "Metadata/Items/Gems/SupportGemMaim"
+            ]
+        }
+    ],
+    "inventory_slots":
+    [
+        {
+            "inventory_id": "Weapon1",
+            "additional_text": "<silver>{Quarterstaff}\n\n<grey>{Priorities\n-------------------\n1. Physical Damage\n2. Attack Speed}\n\n<green>{Gear Guide Test}"
+        },
+        {
+            "inventory_id": "Ring1",
+            "additional_text": "<red>{Replace this ring first if your Cold Resistance is low.}\n\n<grey>{This example shows how AI Coach flags a missing stat.}"
+        },
+        {
+            "inventory_id": "Boots1",
+            "additional_text": "<silver>{Boots}\n\n<grey>{1. Movement Speed\n2. Resistances\n3. Life}"
+        }
+    ]
+}

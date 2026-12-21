@@ -31,7 +31,7 @@
 
 ## Features
 
-- **Instant Language Switching (`English` / `한국어`)** — Toggle languages directly from the top bar (with country flag icons) or Settings. Updates the companion UI, in-game overlay, system tray, AI prompts, and generated agent files live. Supports both global English (`Client.txt`) and Korean Kakao (`KakaoClient.txt`) game clients.
+- **Instant Language Switching (`English` / `Korean`)** — Toggle languages directly from the top bar (with country flag icons) or Settings. Updates the companion UI, in-game overlay, system tray, AI prompts, and generated agent files live. Supports both global English (`Client.txt`) and Korean Kakao (`KakaoClient.txt`) game clients.
 - **Multi-Character Management** — Dedicated **Select Character** screen (Card View with official class artwork & side-by-side Compare Table), per-character builds, gear, PoB `.xml` auto-detection & confirmation, chat history, optional automatic switching from the game log with brief overlay notices, and archive/restore controls.
 - **Build Guide & In-Game `.build` Export** — Validates AI-researched build plan JSON files (`poe2-coach/build-plan@2`) against bundled GGG passive/gem/mod data, exports them straight to `Documents\My Games\Path of Exile 2\BuildPlanner\`, and opens the build's PoB2 code in Solved Exile with one click.
 - **Interactive Passive Roadmap** — Official GGG passive tree canvas with **Compare** (split slider), **Overlay**, **My Tree**, and **Build Tree** views, allocation order badges, **Milestones**, **Skill Gem** unlock track, and live passive allocation tracking from the game log + PoB2 / `.xml` imports.
@@ -77,7 +77,7 @@ In **Auto** mode, the app queries available tools in order (`Claude → Codex �
 
 ## Build Plan Research Workflow & CLI
 
-When the app starts (or when you run `poe2-coach-cli init`), it writes agent instructions, JSON Schema, and an example plan into `%USERPROFILE%\POE2Coach\`:
+When the app starts (or when you run `poe2-coach-cli --lang en init`), it writes agent instructions, JSON Schema, and an example plan into `%USERPROFILE%\POE2Coach\`:
 
 - `AGENTS.md` / `CLAUDE.md` — Instructions for AI coding agents to research builds and write valid plans
 - `build-plan.schema.json` — Build plan JSON schema (`poe2-coach/build-plan@2`)
@@ -85,6 +85,8 @@ When the app starts (or when you run `poe2-coach-cli init`), it writes agent ins
 - `builds\` — Drop validated `*.json` build plans here; the app watches this folder live
 
 ### CLI Commands (`poe2-coach-cli`)
+
+Use `--lang en` before the command for English messages, agent files and Build Planner exports. To check in-game text and formatting, copy the [English test guide](./AI-Coach-Test.en.build) into `Documents\My Games\Path of Exile 2\BuildPlanner\`.
 
 ```bash
 poe2-coach-cli [--lang en|ko] validate <file>              # Validate a build plan (exits 1 on errors)

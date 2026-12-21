@@ -6,6 +6,7 @@ use crate::item::AffixKind;
 use crate::mods::ModData;
 use crate::pob::PobBuild;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
@@ -208,6 +209,7 @@ pub struct ResolvedStage {
     /// Every node of the stage's `pob_tree`, empty without one.
     pub tree_nodes: Vec<String>,
     pub skills: Vec<ResolvedSkill>,
+    #[serde(serialize_with = "serialize_slots")]
     pub slots: Vec<SlotPlan>,
     pub tips_ko: Vec<String>,
 }
@@ -318,6 +320,51 @@ pub fn check(text: &str, data: &GameData) -> (Option<ResolvedPlan>, Report) {
     }
 }
 
+/// Translate conventional campaign headings only. Preserve custom build and PoB titles.
+pub(crate) fn english_stage(title: &str) -> String {
+    let act = |s: &str| s.trim().trim_end_matches('막').parse::<u8>().ok().filter(|n| *n > 0);
+    if title == "엔드게임" {
+        return "Endgame".into();
+    }
+    if let Some((start, end)) = title.split_once('~') {
+        if let Some(start) = act(start) {
+            if end == "끝" {
+                return format!("Act {start}–End");
+            }
+            if let Some(last) = end.strip_suffix('막').and_then(act) {
+                return format!("Acts {start}–{last}");
+            }
+        }
+    } else if let Some(n) = title.strip_suffix('막').and_then(act) {
+        return format!("Act {n}");
+    }
+    title.to_owned()
+}
+
+// Plans without stat IDs rely on the original text for matching. Only localize
+// for the companion, Build Planner export and prompts.
+pub(crate) fn display_slot(slot: &SlotPlan) -> Cow<'_, SlotPlan> {
+    if Lang::current() != Lang::En {
+        return Cow::Borrowed(slot);
+    }
+    let mut view = slot.clone();
+    for base in &mut view.base_types_ko {
+        *base = match base.as_str() {
+            "육척봉" => "Quarterstaff".into(),
+            "회피/에너지 보호막 갑옷" => "Evasion / Energy Shield Body Armour".into(),
+            _ => crate::orbs::english_item_class(base).to_owned(),
+        };
+    }
+    for label in view.avoid_ko.iter_mut().chain(&mut view.wanted_mods_ko) {
+        *label = crate::item_display::english_label(label).to_owned();
+    }
+    Cow::Owned(view)
+}
+
+fn serialize_slots<S: serde::Serializer>(slots: &[SlotPlan], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(slots.iter().map(display_slot))
+}
+
 /// Checks a plan (spec 6.2.3) and resolves it. Returns `Some` only when there are no errors.
 pub fn validate(plan: &BuildPlan, data: &GameData) -> (Option<ResolvedPlan>, Report) {
     let asc = data.ascendancy(&plan.ascendancy).map(|a| a.id.as_str());
@@ -342,7 +389,7 @@ pub fn validate(plan: &BuildPlan, data: &GameData) -> (Option<ResolvedPlan>, Rep
             let skills = c.resolve_skills(&sp, stage);
             c.check_slots(&sp, &stage.slots);
             ResolvedStage {
-                title_ko: stage.title_ko.clone(),
+                title_ko: if Lang::current() == Lang::En { english_stage(&stage.title_ko) } else { stage.title_ko.clone() },
                 levels: stage.levels,
                 targets,
                 tree_nodes,
@@ -369,9 +416,9 @@ fn has_hangul(s: &str) -> bool {
 
 fn not_found(path: &str, what: &str, text: &str) -> Issue {
     let msg = if has_hangul(text) {
-        tr_format!("{what} 검색에는 한국어 이름을 사용할 수 없어요. 영어 이름이나 ID를 입력해 주세요. {FIND_HINT}", "Use English names or IDs to look up {what}. Use `poe2-coach-cli find <name>` to look it up.")
+        tr_format!("{what} 검색에는 한국어 이름을 사용할 수 없어요. 영어 이름이나 ID를 입력해 주세요. {FIND_HINT}", "Use English names or IDs to look up {what}. Use `poe2-coach-cli --lang en find <name>` to look it up.")
     } else {
-        tr_format!("{what} 검색 결과가 없어요('{text}'). 영어 이름이나 ID를 확인해 주세요. {FIND_HINT}", "No {what} found matching '{text}'. Check the English name or ID. Use `poe2-coach-cli find <name>` to look it up.")
+        tr_format!("{what} 검색 결과가 없어요('{text}'). 영어 이름이나 ID를 확인해 주세요. {FIND_HINT}", "No {what} found matching '{text}'. Check the English name or ID. Use `poe2-coach-cli --lang en find <name>` to look it up.")
     };
     Issue::new(path, msg)
 }
@@ -599,7 +646,7 @@ impl<'a> Checker<'a> {
             }
             for (i, hash) in w.stats.iter().enumerate() {
                 if data.stat(*hash).is_none() {
-                    self.err(format!("{wp}.stats[{i}]"), tr_format!("등록되지 않은 옵션 번호예요({hash}). {FIND_STAT_HINT}", "Unrecognized stat hash ({hash}). Use `poe2-coach-cli find stat <mod text>` to look it up."));
+                    self.err(format!("{wp}.stats[{i}]"), tr_format!("등록되지 않은 옵션 번호예요({hash}). {FIND_STAT_HINT}", "Unrecognized stat hash ({hash}). Use `poe2-coach-cli --lang en find stat <mod text>` to look it up."));
                 }
             }
             let sides = data.sides_of(&w.stats);
@@ -645,7 +692,7 @@ impl<'a> Checker<'a> {
                 }
                 None => {
                     let candidates = data.find_items(&item.item_ref, 5).into_iter().map(|h| h.en).collect();
-                    let msg = tr_format!("'{}' 아이템을 찾을 수 없어요. 영어 이름을 확인해 주세요. {FIND_ITEM_HINT}", "Item '{}' not found. Check the English name. Use `poe2-coach-cli find item <name>` to look it up.", item.item_ref);
+                    let msg = tr_format!("'{}' 아이템을 찾을 수 없어요. 영어 이름을 확인해 주세요. {FIND_ITEM_HINT}", "Item '{}' not found. Check the English name. Use `poe2-coach-cli --lang en find item <name>` to look it up.", item.item_ref);
                     self.rep.errors.push(Issue::new(format!("{path}.ref"), msg).with_candidates(candidates));
                 }
             }

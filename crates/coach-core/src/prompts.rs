@@ -2,6 +2,7 @@
 
 use crate::Lang;
 use crate::item::{AffixKind, OpenSlots, ParsedItem, Rarity};
+use crate::item_display::{english_base, english_name};
 use crate::judge::{pct, AppEval, Strong};
 use crate::orbs::{orb_rules, slots_for_item_class, OrbRule};
 use crate::reading::Reading;
@@ -140,6 +141,7 @@ fn joined(items: &[String]) -> String {
 fn slot_lines(slots: &[&SlotPlan]) -> String {
     let mut out = String::new();
     for s in slots {
+        let s = crate::plan::display_slot(s);
         let mut parts = vec![format!("- {}", s.slot.label(Lang::current()))];
         if !s.base_types_ko.is_empty() {
             parts.push(tr_format!("베이스: {}", "Bases: {}", joined(&s.base_types_ko)));
@@ -205,7 +207,8 @@ fn rarity_ko(r: Rarity) -> &'static str {
 fn app_detail(app: &AppEval) -> String {
     let mut out = String::from(tr!("빌드 순위별 옵션:\n", "Wanted Mods by Build Priority:\n"));
     for (i, k) in app.key_numbers.iter().enumerate() {
-        out.push_str(&format!("{}. {}: {}\n", i + 1, k.label_ko, k.line.as_deref().map_or(no_orb(Lang::current()).into(), |l| l.replace('\n', " / "))));
+        let text = k.line.as_deref().map(mod_text).unwrap_or_else(|| no_orb(Lang::current()).into());
+        out.push_str(&format!("{}. {}: {text}\n", i + 1, k.label_ko));
     }
     match &app.strong {
         Some(Strong::KeyItem { why_ko, .. }) => out.push_str(&tr_format!("앱의 판단: 강력 추천(빌드 핵심 아이템: {why_ko})\n", "App Verdict: Strong Pick (Build Key Item: {why_ko})\n")),
@@ -265,14 +268,25 @@ fn mod_tag(affix: Option<AffixKind>, tier: Option<u8>, best_tier: Option<u8>, kn
     if tag.is_empty() { String::new() } else { format!("[{}] ", tag.join(", ")) }
 }
 
+fn mod_text(line: &str) -> String {
+    match Lang::current() {
+        Lang::Ko => line.replace('\n', " / "),
+        Lang::En => crate::gear::localized_line(line, Lang::En).replace('\n', " / "),
+    }
+}
+
 /// The item for the AI. With the app's reading (detailed mode) each modifier also carries the side
 /// and best tier the data gives it.
 fn item_text(item: &ParsedItem, slots: &OpenSlots, reading: Option<&Reading>) -> String {
-    let mut out = tr_format!("아이템 종류: {} ({})\n", "Item Class: {} ({})\n", item.item_class, rarity_ko(item.rarity));
+    let english = Lang::current() == Lang::En;
+    let class = if english { crate::orbs::english_item_class(&item.item_class) } else { &item.item_class };
+    let mut out = tr_format!("아이템 종류: {class} ({})\n", "Item Class: {class} ({})\n", rarity_ko(item.rarity));
     if let Some(name) = &item.name {
+        let name = if english { english_name(name, item.rarity) } else { name };
         out.push_str(&tr_format!("이름: {name}\n", "Name: {name}\n"));
     }
-    out.push_str(&tr_format!("베이스: {}\n", "Base: {}\n", item.base));
+    let base = if english { english_base(&item.base, item.rarity) } else { &item.base };
+    out.push_str(&tr_format!("베이스: {base}\n", "Base: {base}\n"));
     if let Some(l) = item.item_level {
         out.push_str(&tr_format!("아이템 레벨: {l}\n", "Item Level: {l}\n"));
     }
@@ -280,7 +294,7 @@ fn item_text(item: &ParsedItem, slots: &OpenSlots, reading: Option<&Reading>) ->
         out.push_str(&tr_format!("퀄리티: {q}%\n", "Quality: {q}%\n"));
     }
     for i in &item.implicits {
-        out.push_str(&tr_format!("고정 속성: {}\n", "Implicit: {}\n", i.replace('\n', " / ")));
+        out.push_str(&tr_format!("고정 속성: {}\n", "Implicit: {}\n", mod_text(i)));
     }
     out.push_str(tr!("속성:\n", "Modifiers:\n"));
     let mods: Vec<(&str, String)> = match reading {
@@ -288,7 +302,7 @@ fn item_text(item: &ParsedItem, slots: &OpenSlots, reading: Option<&Reading>) ->
         None => item.explicits.iter().map(|m| (m.text.as_str(), mod_tag(m.affix, m.tier, None, true))).collect(),
     };
     for (text, tag) in mods {
-        out.push_str(&format!("- {tag}{}\n", text.replace('\n', " / ")));
+        out.push_str(&format!("- {tag}{}\n", mod_text(text)));
     }
     match (slots.prefix, slots.suffix) {
         (Some(p), Some(s)) => out.push_str(&tr_format!("남은 자리: 접두 {p}자리, 접미 {s}자리\n", "Open Slots: {p} Prefix, {s} Suffix\n")),

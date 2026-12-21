@@ -11,16 +11,16 @@ import { ChatSessions } from "./ChatSessions";
 
 type Turn =
   | { role: "user"; text: string }
-  | { role: "coach"; text: string; sources: Source[]; model: string; provider: Provider; note: string | null }
+  | { role: "coach"; text: string; sources: Source[]; model: string; provider: Provider; skips: Skip[] }
   | { role: "error"; text: string; skips: Skip[]; retryWith: Provider | null; question: string }
-  /** A line only the screen shows, such as "이제부터 Codex가 답해요". */
+  | { role: "providerSwitch"; ai: ChatAi }
   | { role: "note"; text: string }
   | { role: "characterSwitch" };
 
 function restoredTurns(exchanges: ChatExchange[]): Turn[] {
   return exchanges.flatMap<Turn>(({ question, ...answer }) => [
     { role: "user", text: question },
-    { role: "coach", ...answer, note: null },
+    { role: "coach", ...answer, skips: [] },
   ]);
 }
 
@@ -129,10 +129,7 @@ export function ChatTab({ active }: { active: boolean }) {
 
   const choose = (next: ChatAi) => {
     setAi(next);
-    setTurns((t) => [
-      ...t,
-      { role: "note", text: next === "auto" ? tx("chat.switchedAuto") : tx("chat.switchedProvider", { provider: shortName(next) }) },
-    ]);
+    setTurns((t) => [...t, { role: "providerSwitch", ai: next }]);
     api.setChatAi(next).catch((e) => setTurns((t) => [...t, { role: "note", text: errorText(e) }]));
   };
 
@@ -155,7 +152,7 @@ export function ChatTab({ active }: { active: boolean }) {
         if (r.kind === "answer") setIndex(r.index);
         const turn: Turn =
           r.kind === "answer"
-            ? { role: "coach", text: r.text, sources: r.sources, model: r.model, provider: r.provider, note: skipNote(r.skips, r.provider) }
+            ? { role: "coach", text: r.text, sources: r.sources, model: r.model, provider: r.provider, skips: r.skips }
             : { role: "error", text: r.message, skips: r.skips, retryWith: r.retryWith, question: q };
         setTurns((t) => [...t, turn]);
         setLive(null);
@@ -235,7 +232,8 @@ export function ChatTab({ active }: { active: boolean }) {
         )}
         {turns.map((t, i) => {
           switch (t.role) {
-            case "coach":
+            case "coach": {
+              const note = skipNote(t.skips, t.provider);
               return (
                 <div key={i} className="bubble coach">
                   <p>{t.text}</p>
@@ -244,9 +242,10 @@ export function ChatTab({ active }: { active: boolean }) {
                     <AiLogo provider={t.provider} size={12} />
                     {tx("chat.modelLabel", { model: t.model })}
                   </p>
-                  {t.note && <p className="model small muted">{t.note}</p>}
+                  {note && <p className="model small muted">{note}</p>}
                 </div>
               );
+            }
             case "error":
               return (
                 <div key={i} className="bubble error">
@@ -261,6 +260,12 @@ export function ChatTab({ active }: { active: boolean }) {
                     </button>
                   )}
                 </div>
+              );
+            case "providerSwitch":
+              return (
+                <p key={i} className="chat-note small muted">
+                  {t.ai === "auto" ? tx("chat.switchedAuto") : tx("chat.switchedProvider", { provider: shortName(t.ai) })}
+                </p>
               );
             case "characterSwitch":
             case "note":

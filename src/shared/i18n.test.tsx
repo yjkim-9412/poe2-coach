@@ -5,7 +5,7 @@ import characters from "../../docs/i18n/locales/multi-character.frontend.en.json
 import { CharacterSelect } from "../companion/CharacterSelect";
 import { App } from "../companion/App";
 import { Card } from "../overlay/Card";
-import { nameOf, resetText, timeText, verdictOrbText } from "./format";
+import { nameOf, reasonText, resetText, skipNote, timeText, verdictOrbText, windowText } from "./format";
 import { aiWhy } from "./gear";
 import * as bridge from "./api";
 import { applyLanguage, bindWindowLanguage, dateLocale, language, tx } from "./i18n";
@@ -30,6 +30,7 @@ it("bundles the authored English catalog verbatim with a Korean counterpart for 
   }
   flatten(catalog);
   expect(en).toEqual(flat);
+  expect(JSON.stringify(en)).not.toMatch(/[가-힣]/);
   expect(Object.keys(ko).sort()).toEqual([
     ...Object.keys(en), "gear.syncBar.extraFlasks", "gear.syncBar.extraCharms",
     "gear.settings.combinedAtLevel", "gear.settings.combinedEvery5",
@@ -51,7 +52,21 @@ it("switches the selected header flag, tab labels and overlay text", () => {
   expect(group).toContain('aria-pressed="true" title="Switch to English"');
   expect(english).toContain("Build Guide");
   expect(english).toContain("Passive Roadmap");
+  expect(english).not.toMatch(/[가-힣]/);
   expect(renderToStaticMarkup(<Card card={{ kind: "noItem" }} />)).toContain("Hover over an item");
+});
+
+it("translates cached usage windows and fallback notices after a language switch", () => {
+  const limit = { label: "7일 Opus", usedPercent: 25, resetsAt: null };
+  expect(windowText(limit)).toContain("7일 Opus");
+  applyLanguage("en");
+  expect(windowText(limit)).toBe("7d Opus 25% used");
+  expect(reasonText({ kind: "usedUp", window: "주간", resetsAt: null })).toBe("Weekly limit reached");
+  expect(skipNote([{ provider: "claude", reason: { kind: "usedUp", window: "5시간", resetsAt: null } }], "codex"))
+    .toContain("Claude 5h limit reached");
+  expect(limit.label).toBe("7일 Opus");
+  applyLanguage("ko");
+  expect(windowText({ ...limit, label: "7d Opus" })).toBe("7일 Opus 25% 사용");
 });
 
 it("interpolates each English cardinal separately and does not re-interpret player text", () => {

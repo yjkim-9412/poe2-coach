@@ -67,9 +67,11 @@ pub fn applicable_orbs(item: &ParsedItem, slots: &OpenSlots) -> Vec<&'static Orb
         .collect()
 }
 
+type ItemClass = (&'static str, &'static str, &'static [SlotKind]);
+
 /// `Item Class` names, English and Korean (the Korean ones as poe2db.tw/kr shows them; a Kakao copy
 /// may space them differently, so spaces are ignored).
-const ITEM_CLASSES: &[(&str, &str, &[SlotKind])] = &[
+const ITEM_CLASSES: &[ItemClass] = &[
     ("Rings", "반지", &[SlotKind::Ring1, SlotKind::Ring2]),
     ("Amulets", "목걸이", &[SlotKind::Amulet]),
     ("Belts", "허리띠", &[SlotKind::Belt]),
@@ -101,11 +103,16 @@ const ITEM_CLASSES: &[(&str, &str, &[SlotKind])] = &[
     ("Traps", "덫", &[SlotKind::Weapon]),
 ];
 
+fn item_class_entry(item_class: &str) -> Option<&'static ItemClass> {
+    let wanted = squash(item_class);
+    ITEM_CLASSES.iter().find(|(en, ko, _)| squash(en) == wanted || squash(ko) == wanted)
+}
+
+pub(crate) fn english_item_class(item_class: &str) -> &str {
+    item_class_entry(item_class).map_or(item_class, |(en, ..)| *en)
+}
+
 /// The plan slots an item of this class goes in; empty for things that are not worn.
 pub fn slots_for_item_class(item_class: &str) -> Vec<SlotKind> {
-    let wanted = squash(item_class);
-    ITEM_CLASSES
-        .iter()
-        .find(|(en, ko, _)| squash(en) == wanted || squash(ko) == wanted)
-        .map_or_else(Vec::new, |(_, _, slots)| slots.to_vec())
+    item_class_entry(item_class).map_or_else(Vec::new, |(_, _, slots)| slots.to_vec())
 }

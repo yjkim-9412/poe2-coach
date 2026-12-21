@@ -27,9 +27,9 @@
     },
     "languageSwitcher": {
       "ariaLabel": "Language",
-      "ko": "한국어",
+      "ko": "Korean",
       "en": "English",
-      "koTitle": "Switch to Korean (한국어)",
+      "koTitle": "Switch to Korean",
       "enTitle": "Switch to English"
     },
     "loading": "Loading…",
@@ -165,6 +165,11 @@
     "signingInNotice": "Complete sign-in in the opened window. Status will refresh automatically when it closes.",
     "autoOrderNote": "Fallback order (Auto): Claude → Codex → agy (unavailable AIs are skipped)",
     "privacyNote": "This app never stores API keys or login credentials.",
+    "windows": {
+      "weekly": "Weekly",
+      "hours": "{n}h",
+      "days": "{n}d"
+    },
     "usageUsed": "{label} {percent}% used",
     "usageUsedReset": "{label} {percent}% used · Resets {time}",
     "usageLeft": "{label} {percent}% left",
@@ -780,7 +785,7 @@
     "languageLabel": "Language",
     "languageNote": "Changes the language of the app UI, in-game overlay, AI replies, and agent guide files.",
     "languages": {
-      "ko": "한국어",
+      "ko": "Korean",
       "en": "English"
     },
     "languageSavedNotice": "Language set to English.",

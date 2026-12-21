@@ -44,7 +44,7 @@ export function LanguageSwitcher({ language, busy, onChange }: LanguageControl) 
       {(["ko", "en"] as const).map((lang) => (
         <button key={lang} type="button" aria-pressed={language === lang} disabled={busy}
           title={tx(`app.languageSwitcher.${lang}Title`)} onClick={() => onChange(lang)}>
-          <Flag country={lang} /><span lang={lang}>{tx(`app.languageSwitcher.${lang}`)}</span>
+          <Flag country={lang} /><span lang={lang === "en" ? "en" : language}>{tx(`app.languageSwitcher.${lang}`)}</span>
         </button>
       ))}
     </div>

@@ -1,4 +1,5 @@
 import { LanguageSwitcher } from "./LanguageSwitcher";
+import { isTauri } from "@tauri-apps/api/core";
 import { tx, useWindowLanguage, applyLanguage, type Language } from "../shared/i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, errorText } from "../shared/api";
@@ -30,7 +31,8 @@ export function App() {
     setLanguageSaved(false);
     setError("");
     try {
-      await api.setLanguage(next);
+      // Vite's browser-only view can switch labels without a desktop settings store.
+      if (!import.meta.env.DEV || isTauri()) await api.setLanguage(next);
       applyLanguage(next);
       setLanguageSaved(true);
     } catch (e) {

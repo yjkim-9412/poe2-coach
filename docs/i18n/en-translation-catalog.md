@@ -66,8 +66,8 @@ Using official Grinding Gear Games (GGG) Path of Exile 2 English spelling (Briti
 | `app.chips.logDisconnected` | `src/companion/App.tsx:34` | 게임 로그 미연결 | Game Log Not Found |
 | `app.chips.levelUnknown` | `src/companion/App.tsx:25` | 레벨 미확인 | Level Unknown |
 | `app.languageSwitcher.ariaLabel` | `src/companion/App.tsx` (new) | 언어 선택 | Language |
-| `app.languageSwitcher.ko` / `en` | `src/companion/App.tsx` (new) | 한국어 / English | 한국어 / English |
-| `app.languageSwitcher.koTitle` / `enTitle` | `src/companion/App.tsx` (new) | 한국어로 전환 / 영어로 전환 | Switch to Korean (한국어) / Switch to English |
+| `app.languageSwitcher.ko` / `en` | `src/companion/App.tsx` (new) | 한국어 / English | Korean / English |
+| `app.languageSwitcher.koTitle` / `enTitle` | `src/companion/App.tsx` (new) | 한국어로 전환 / 영어로 전환 | Switch to Korean / Switch to English |
 | `settings.languageLabel` | `src/companion/SettingsTab.tsx` (new) | 언어 | Language |
 | `settings.languageNote` | `src/companion/SettingsTab.tsx` (new) | 화면, 오버레이, AI 답변, 에이전트 안내 파일의 언어를 바꿔요. | Changes the language of the app UI, in-game overlay, AI replies, and agent guide files. |
 | `settings.languageSavedNotice` | `src/companion/SettingsTab.tsx` (new) | 언어를 한국어로 바꿨어요. | Language set to English. |

@@ -17,7 +17,10 @@ type Key = Exclude<keyof typeof en, "chat.examples">;
 type Params = Record<string, string | number | null | undefined>;
 
 const dictionaries: Record<Language, typeof en> = { ko, en };
-let active: Language = "ko";
+// Tauri provides this synchronously. The language event and settings read below
+// still cover a change during startup or a WebView reload.
+const initial = (globalThis as { __POE2_COACH_LANG__?: Language }).__POE2_COACH_LANG__;
+let active: Language = initial === "en" ? "en" : "ko";
 const listeners = new Set<() => void>();
 export const language = () => active;
 export const dateLocale = () => dictionaries[active]["meta.dateLocale"];

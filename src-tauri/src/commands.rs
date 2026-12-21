@@ -913,7 +913,13 @@ pub fn eval_mode_now(state: State<'_, AppState>, mode: Option<ItemEvalMode>, eva
 /// after a newer event's (another character's, after a switch).
 #[tauri::command]
 pub fn list_item_evals(state: State<'_, AppState>) -> Vec<serde_json::Value> {
-    store::list_item_evals(&state.char_dir(), crate::hotkeys::ITEMS_SHOWN)
+    let mut records = store::list_item_evals(&state.char_dir(), crate::hotkeys::ITEMS_SHOWN);
+    if Lang::current() == Lang::En {
+        for record in &mut records {
+            coach_core::item_display::english_evaluation(record);
+        }
+    }
+    records
 }
 
 /// One day's events (`YYYY-MM-DD`), oldest first. On the main thread, as [`list_item_evals`].

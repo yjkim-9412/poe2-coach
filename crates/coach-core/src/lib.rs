@@ -13,6 +13,7 @@ pub mod gear_view;
 pub mod gem_goals;
 pub mod gem_sync;
 pub mod item;
+pub mod item_display;
 pub mod judge;
 pub mod log;
 pub mod mods;

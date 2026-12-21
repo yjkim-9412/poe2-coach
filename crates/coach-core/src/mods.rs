@@ -45,6 +45,24 @@ pub struct StatText {
     pub ko: Vec<String>,
 }
 
+impl StatText {
+    /// One trade stat can cover both increases and reductions. Keep both client
+    /// spellings searchable so a translated line still identifies the same stat.
+    pub(crate) fn english_for(&self, ko: &str) -> String {
+        if ko.contains("감소") {
+            self.en.replace("increased", "reduced")
+        } else if ko.contains("증가") {
+            self.en.replace("reduced", "increased")
+        } else if ko.contains("감폭") {
+            self.en.replace("more", "less")
+        } else if ko.contains("상실") {
+            self.en.replace("Gain ", "Lose ")
+        } else {
+            self.en.clone()
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct ModFile {
     mods: Vec<ModDef>,
@@ -120,7 +138,8 @@ impl ModData {
             let items: ItemFile = serde_json::from_str(include_str!("../data/items.json")).expect("data/items.json");
             let mut by_key: HashMap<String, Vec<u32>> = HashMap::new();
             for s in &mods.stats {
-                for text in s.ko.iter().chain([&s.en]) {
+                let variants: Vec<_> = s.ko.iter().map(|ko| s.english_for(ko)).collect();
+                for text in s.ko.iter().chain([&s.en]).chain(&variants) {
                     let hashes = by_key.entry(stat_key(text).to_ascii_lowercase()).or_default();
                     if !hashes.contains(&s.hash) {
                         hashes.push(s.hash);

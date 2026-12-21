@@ -5,7 +5,7 @@
 
 use crate::Lang;
 use crate::item::{AffixKind, ModLine, ParsedItem, Rarity};
-use crate::mods::{BaseDef, ModData};
+use crate::mods::{stat_key, BaseDef, ModData};
 use crate::orbs::slots_for_item_class;
 use crate::plan::SlotKind;
 use crate::pob::{clean_code, xml_of, PobError};
@@ -149,7 +149,10 @@ pub struct GearItem {
 
 /// `25(20-29)`: the range an advanced copy writes after a roll.
 static ROLL_RANGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\([+-]?\d+(?:\.\d+)?-[+-]?\d+(?:\.\d+)?\)").unwrap());
-static NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[+-]?\d+(?:\.\d+)?").unwrap());
+// An advanced roll and its range must move together when English changes the word order.
+static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[+-]?\d+(?:\.\d+)?(?:\([+-]?\d+(?:\.\d+)?-[+-]?\d+(?:\.\d+)?\))?").unwrap()
+});
 
 /// A line without its roll range and with single spaces.
 fn plain(line: &str) -> String {
@@ -277,7 +280,7 @@ fn two_handed(base: &BaseDef) -> bool {
     base.tags.iter().any(|t| t == "twohand") && base.class != "Bow"
 }
 
-fn is_korean(text: &str) -> bool {
+pub(crate) fn is_korean(text: &str) -> bool {
     text.chars().any(|c| ('가'..='힣').contains(&c))
 }
 
@@ -293,9 +296,23 @@ pub(crate) fn localized_line(line: &str, lang: Lang) -> String {
     let Some(stat) = data.stats_for(line).first().and_then(|&hash| data.stat(hash)) else {
         return line.to_owned();
     };
-    let template = lang.pick(stat.ko.first().unwrap_or(&stat.en), &stat.en);
-    let rolls = ROLL_RANGE.replace_all(line, "");
-    let numbers: Vec<&str> = NUMBER.find_iter(&rolls).map(|m| m.as_str()).collect();
+    let template = match lang {
+        Lang::En => stat.english_for(line),
+        Lang::Ko => {
+            let key = stat_key(line);
+            stat.ko.iter().find(|ko| stat.english_for(ko).eq_ignore_ascii_case(&key))
+                .or_else(|| stat.ko.first()).unwrap_or(&stat.en).clone()
+        }
+    };
+    let mut numbers: Vec<&str> = NUMBER.find_iter(line).map(|m| m.as_str()).collect();
+    // "1초마다" is already expressed by "per second" in the English template.
+    if lang == Lang::En && line.contains("1초마다") && numbers.first() == Some(&"1")
+        && template.to_ascii_lowercase().contains("per second")
+    {
+        numbers.remove(0);
+    } else if lang == Lang::Ko && template.contains("#초마다") && line.to_ascii_lowercase().contains("per second") {
+        numbers.insert(0, "1");
+    }
     if template.matches('#').count() != numbers.len() {
         return line.to_string();
     }

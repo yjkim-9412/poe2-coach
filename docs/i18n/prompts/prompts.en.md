@@ -254,22 +254,22 @@ This file is regenerated every time the app starts. Manual edits will not be pre
 2. Create `builds\<short-english-name>.json` (UTF-8), e.g., `builds\chayula-monk-leveling.json`.
 3. Validate the file:
    ```
-   "{cli}" validate builds\<short-english-name>.json
+   "{cli}" --lang en validate builds\<short-english-name>.json
    ```
 4. Fix any errors and re-run step 3 until there are zero errors. Fixing warnings is recommended but optional.
 5. Once validation passes, report the build name, filename, and sources to the user.
 6. If the user asks to export it straight to the game (creates `{FILE_PREFIX}<name>.build` in the game's BuildPlanner folder):
    ```
-   "{cli}" export builds\<short-english-name>.json
+   "{cli}" --lang en export builds\<short-english-name>.json
    ```
 
 ## Rules
 
 - Passive nodes and gems must use **English names or game IDs**. Non-English names will not match.
-  Localized display fields (`name_ko`, `note_ko`, etc.) are optional display text for the UI.
+  Write player-facing text in English. Use `summary`, `title`, `note`, `tips`, `base_types`, `wanted_mods`, `avoid` and `why` as in the example. Omit `name` on passives and gems to use their official English names.
 - Look up passive node or gem IDs with:
   ```
-  "{cli}" find "Mystic Stance"
+  "{cli}" --lang en find "Mystic Stance"
   ```
   Each line prints `ID<TAB>kind<TAB>English name` (up to {FIND_LIMIT} results). If multiple nodes share a name, use the exact ID.
 - Put your researched URLs in `sources` and the target game version in `patch`.
@@ -299,7 +299,7 @@ This file is regenerated every time the app starts. Manual edits will not be pre
 
 ## CLI Tool
 
-- Path: `{cli}`
+- Run each command with `"{cli}" --lang en` to get English messages and export English guides.
 - `validate <file>`: exits with code 1 on errors and prints each issue path (e.g., `stages[0].passives[0].node`) with how to fix it.
 - `find <name>`: search passive node and gem IDs.
 - `find stat <mod text>`: search trade stat hashes and affix sides (`wanted_stats`).

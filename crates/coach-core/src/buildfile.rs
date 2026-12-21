@@ -115,6 +115,7 @@ fn upsert<'l, 'p, T>(
 }
 
 fn slot_text(stage_title: &str, s: &SlotPlan) -> String {
+    let s = crate::plan::display_slot(s);
     let mut lines = vec![heading(&format!("{stage_title} · {}", s.slot.label(Lang::current())))];
     let bases = plain_all(&s.base_types_ko);
     if !bases.is_empty() {

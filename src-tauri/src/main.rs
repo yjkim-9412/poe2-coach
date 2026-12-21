@@ -178,12 +178,20 @@ fn main() {
             // before Tauri calls setup. Allow the page to load only after all state exists.
             let companion = app.config().app.windows.iter().find(|w| w.label == "companion")
                 .expect("companion window is in tauri.conf.json");
-            tauri::WebviewWindowBuilder::from_config(&handle, companion)?.build()?;
+            // Both WebViews need the saved language before React's first render.
+            let initial_language = tr!("window.__POE2_COACH_LANG__ = 'ko'", "window.__POE2_COACH_LANG__ = 'en'");
+            tauri::WebviewWindowBuilder::from_config(&handle, companion)?
+                .title(companion_title())
+                .initialization_script(initial_language)
+                .build()?;
             account_check::refresh(&handle, &ai::CHAIN);
 
             let overlay_config = app.config().app.windows.iter().find(|w| w.label == "overlay")
                 .expect("overlay window is in tauri.conf.json");
-            let overlay = tauri::WebviewWindowBuilder::from_config(&handle, overlay_config)?.build()?;
+            let overlay = tauri::WebviewWindowBuilder::from_config(&handle, overlay_config)?
+                .title(overlay_title())
+                .initialization_script(initial_language)
+                .build()?;
             // Clicks go through to the game; cards are handled with shortcuts only.
             overlay.set_ignore_cursor_events(true)?;
             build_tray(&handle)?;
@@ -231,13 +239,16 @@ fn tray_labels() -> [&'static str; 3] {
     ]
 }
 
+fn companion_title() -> &'static str { tr!("POE2 AI 코치", "POE2 AI Coach") }
+fn overlay_title() -> &'static str { tr!("POE2 AI 코치 알림", "POE2 AI Coach Alerts") }
+
 fn localize_shell(app: &AppHandle) -> tauri::Result<()> {
-    let title = tr!("POE2 AI 코치", "POE2 AI Coach");
+    let title = companion_title();
     if let Some(window) = app.get_webview_window("companion") {
         window.set_title(title)?;
     }
     if let Some(window) = app.get_webview_window("overlay") {
-        window.set_title(tr!("POE2 AI 코치 알림", "POE2 AI Coach Alerts"))?;
+        window.set_title(overlay_title())?;
     }
     if let Some(tray) = app.tray_by_id("main") {
         tray.set_tooltip(Some(title))?;

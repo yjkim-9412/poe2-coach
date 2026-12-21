@@ -52,7 +52,7 @@ export function SettingsTab({ progress, control }: { control: LanguageControl; p
           <div className="column-list">
             <select id="language" value={control.language} disabled={control.busy}
               onChange={(e) => control.onChange(e.target.value as Settings["language"])}>
-              <option value="ko" lang="ko">{tx("settings.languages.ko")}</option>
+              <option value="ko" lang={control.language}>{tx("settings.languages.ko")}</option>
               <option value="en" lang="en">{tx("settings.languages.en")}</option>
             </select>
             <p className="small muted">{tx("settings.languageNote")}</p>

@@ -261,8 +261,15 @@ export function resetText(resetsAt: number, now = new Date()): string {
   return `${d.getMonth() + 1}/${d.getDate()} ${two(d.getHours())}:${two(d.getMinutes())}`;
 }
 
+// Account checks and chat skips can outlive the language they were read in.
+function usageLabel(label: string): string {
+  if (label === "주간" || label === "Weekly") return tx("accounts.windows.weekly");
+  return label.replace(/^(\d+)(시간|일|h|d)(?= |$)/, (_, n, unit) =>
+    tx(unit === "시간" || unit === "h" ? "accounts.windows.hours" : "accounts.windows.days", { n }));
+}
+
 export function windowText(w: UsageWindow, now = new Date()): string {
-  return tx(w.resetsAt === null ? "accounts.usageUsed" : "accounts.usageUsedReset", { label: w.label, percent: Math.round(w.usedPercent),
+  return tx(w.resetsAt === null ? "accounts.usageUsed" : "accounts.usageUsedReset", { label: usageLabel(w.label), percent: Math.round(w.usedPercent),
     time: w.resetsAt === null ? "" : resetText(w.resetsAt, now) });
 }
 
@@ -281,7 +288,7 @@ export function signInText(a: AccountView): string {
 export function accountLine(a: AccountView, now = new Date()): string {
   const w = a.status?.signIn === "yes" ? tightest(a.status.windows) : null;
   if (w === null) return signInText(a);
-  return tx(w.resetsAt === null ? "accounts.usageLeft" : "accounts.usageLeftReset", { label: w.label, percent: 100 - Math.round(w.usedPercent),
+  return tx(w.resetsAt === null ? "accounts.usageLeft" : "accounts.usageLeftReset", { label: usageLabel(w.label), percent: 100 - Math.round(w.usedPercent),
     time: w.resetsAt === null ? "" : resetText(w.resetsAt, now) });
 }
 
@@ -307,7 +314,9 @@ export function usageLevel(usedPercent: number): "low" | "mid" | "high" {
 export function reasonText(r: Reason, now = new Date()): string {
   switch (r.kind) {
     case "usedUp":
-      return r.resetsAt === null ? tx("accounts.reason.usedUp", { window: r.window }) : tx("accounts.reason.usedUpReset", { window: r.window, time: resetText(r.resetsAt, now) });
+      return tx(r.resetsAt === null ? "accounts.reason.usedUp" : "accounts.reason.usedUpReset", {
+        window: usageLabel(r.window), time: r.resetsAt === null ? "" : resetText(r.resetsAt, now),
+      });
     case "signedOut":
       return tx("accounts.signInStatus.no");
     case "notInstalled":
