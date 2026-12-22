@@ -1,9 +1,10 @@
 import { expect, test } from "vitest";
 import {
   accountLine, accountState, actLabel, bestOrb, cardTitle, fitLabel, fitOf, gemStatus, itemTone, nameOf, nextGemLevel, oddsLines, openSlotsText,
-  pctText, rankOf, reasonText, resetText, shortName, skipNote, slotLabel, modItems, stageProgressText, tierText,
+  pctText, rankOf, reasonText, removalRiskLine, removalRiskUnknown, resetText, shortName, skipNote, slotLabel, modItems, stageProgressText, tierText,
   tightest, usageLevel, verdictOrbText, windowText, withoutRanges, itemMeta,
 } from "./format";
+import { applyLanguage } from "./i18n";
 import type { AccountView, AiPart, AppEval, ItemCard, ItemVerdict, OrbOdds, Skip, UsageWindow } from "./types";
 
 const verdict = (fit: ItemVerdict["verdict"]): ItemVerdict => ({
@@ -173,6 +174,21 @@ test("orb odds read as the card writes them", () => {
   ]);
   expect(oddsLines({ ...odds("exalted", 0.5, null), highTier: 0.5 }, "상위 등급")).toEqual(["원하는 옵션이 붙을 확률 50% (추정)"]);
   expect(oddsLines(odds("annulment", null, 0.5), "")).toEqual(["좋은 옵션이 제거될 확률 50%"]);
+  expect(oddsLines(odds("annulment", null, null), "")).toEqual(["좋은 옵션 제거 위험: 계산 불가"]);
+  expect(oddsLines(odds("chaos", 0.2, null), "상위 등급")[0]).toBe("좋은 옵션 제거 위험: 계산 불가");
+  expect(removalRiskLine(odds("annulment", null, 0), true)).toBe("좋은 옵션 제거 위험: 계산 불가");
+  expect(removalRiskLine(odds("annulment", null, 0))).toBe("좋은 옵션이 제거될 확률 0%");
+  expect(removalRiskLine(odds("exalted", null, null))).toBeNull();
+  expect(removalRiskUnknown(odds("chaos", 0.2, null))).toBe(true);
+  expect(removalRiskUnknown(odds("annulment", null, 0), true)).toBe(true);
+  expect(removalRiskUnknown(odds("annulment", null, 0))).toBe(false);
+  expect(removalRiskUnknown(odds("exalted", null, null), true)).toBe(false);
+  try {
+    applyLanguage("en");
+    expect(oddsLines(odds("annulment", null, null), "")).toEqual(["Wanted mod removal risk: unknown"]);
+  } finally {
+    applyLanguage("ko");
+  }
   expect(oddsLines(odds("exalted", null, null), "")).toEqual(["남은 자리를 확인할 수 없어 확률을 계산하지 못했어요."]);
   expect(bestOrb([odds("annulment", null, 0.5), odds("exalted", 0.2, null), odds("regal", 0.1, null)])?.orbId).toBe("exalted");
   expect(bestOrb([])).toBeNull();

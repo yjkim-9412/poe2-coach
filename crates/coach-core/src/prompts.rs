@@ -222,6 +222,8 @@ fn app_detail(app: &AppEval) -> String {
         let mut parts = Vec::new();
         if let Some(l) = o.lose_good {
             parts.push(tr_format!("좋은 옵션이 제거될 확률 {}%(정확한 값)", "{}% chance to remove a wanted mod (exact)", pct(l)));
+        } else if matches!(o.orb_id.as_str(), "chaos" | "annulment") {
+            parts.push(tr!("좋은 옵션 제거 위험: 계산 불가. 0%로 간주하거나 안전하다고 추천하지 말 것", "Wanted mod removal risk: unknown. Do not treat it as 0% or recommend the orb as safe").into());
         }
         if let (Some(w), Some(h)) = (o.wanted, o.high_tier) {
             parts.push(tr_format!("원하는 옵션이 붙을 확률 {}%", "{}% chance to hit a wanted mod", pct(w)));

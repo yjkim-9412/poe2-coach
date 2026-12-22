@@ -49,7 +49,7 @@ pub struct OrbOdds {
     pub wanted: Option<f32>,
     pub high_tier: Option<f32>,
     pub ranks: Vec<RankOdds>,
-    /// Chaos and annulment: chance the removed modifier is a wanted one (exact).
+    /// Chaos and annulment: chance the removed modifier is wanted, if all affixes are countable and known.
     pub lose_good: Option<f32>,
 }
 
@@ -198,6 +198,11 @@ pub fn orb_odds(item: &ParsedItem, reading: &Reading, wanted: &[WantedRank], orb
     let draw = |room: Option<Room>| Some(Draw::new(reading.pool.as_ref()?, &room?, item_level, wanted));
     let room = |after| Room::of(item, reading, after);
     let lose_good = || {
+        // An unrecognized affix might be wanted, and an ambiguous plain copy might
+        // not even have the right modifier count. Do not present a lower bound as exact.
+        if reading.unknown_count() > 0 || reading.slots.any.is_none() || wanted.is_empty() {
+            return None;
+        }
         let total = reading.mods.len();
         let good = reading.mods.iter().filter(|m| wanted.iter().any(|r| r.matches_mod(m))).count();
         (total > 0).then(|| good as f32 / total as f32)

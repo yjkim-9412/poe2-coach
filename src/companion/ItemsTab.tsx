@@ -1,7 +1,7 @@
 import { tx } from "../shared/i18n";
 import { useState } from "react";
 import {
-  fitLabel, fitMark, fitOf, modeLabel, swapLabel, modItems, modRows, noUsefulOrb, oddsSource, oddsLines, openSlotsText, orbCallLabel,
+  fitLabel, fitMark, fitOf, modeLabel, swapLabel, modItems, modRows, noUsefulOrb, oddsSource, removalRiskLine, removalRiskUnknown, openSlotsText, orbCallLabel,
   pctText, rollText, strongLabel, timeText, verdictOrbText,
 } from "../shared/format";
 import type { AppEval, Fit, ItemEval, ItemVerdict, ModReason, ReadMod } from "../shared/types";
@@ -84,7 +84,7 @@ function Chance({ p }: { p: number | null }) {
 }
 
 /** Every orb the app counted, with the AI's call (detailed) or the quick mode's. */
-function OrbTable({ app, verdict }: { app: AppEval; verdict: ItemVerdict | null }) {
+function OrbTable({ app, verdict, incomplete }: { app: AppEval; verdict: ItemVerdict | null; incomplete: boolean }) {
   if (app.orbOdds.length === 0) return <p>{noUsefulOrb()}</p>;
   return (
     <table>
@@ -100,8 +100,10 @@ function OrbTable({ app, verdict }: { app: AppEval; verdict: ItemVerdict | null 
         {app.orbOdds.map((o) => {
           const call = verdict?.orb_calls?.find((c) => c.orb === o.nameKo);
           const quick = !verdict && app.shortOrb?.orbId === o.orbId ? app.shortOrb : null;
-          const apply = call?.apply ?? quick?.apply;
-          const notes = [call?.reason, o.loseGood !== null ? oddsLines(o, app.highTierKo)[0] : null].filter(Boolean);
+          const riskUnknown = removalRiskUnknown(o, incomplete);
+          // Old cached AI advice may quote the previous, misleading percentage.
+          const apply = riskUnknown ? undefined : call?.apply ?? quick?.apply;
+          const notes = [riskUnknown ? null : call?.reason, removalRiskLine(o, incomplete)].filter(Boolean);
           return (
             <tr key={o.orbId}>
               <td>
@@ -157,7 +159,7 @@ function Detail({ e }: { e: ItemEval }) {
         </>
       )}
       <h4>{tx("items.sectionOrbs")}</h4>
-      {app ? <OrbTable app={app} verdict={v} /> : v && <p>{verdictOrbText(v)}</p>}
+      {app ? <OrbTable app={app} verdict={v} incomplete={!e.mods?.length || e.mods.some((m) => !m.known) || e.openSlots.any == null} /> : v && <p>{verdictOrbText(v)}</p>}
       {app?.notesKo.map((n) => (
         <p key={n} className="small muted">
           {n}

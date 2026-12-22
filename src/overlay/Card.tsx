@@ -1,7 +1,7 @@
 import { tx } from "../shared/i18n";
 import { useEffect, useState } from "react";
 import {
-  answerOf, bestOrb, cardTitle, itemMeta, itemTone, modeLabel, modRows, nameOf, noShortOrb, oddsLines, openSlotsText, orbCallLabel,
+  answerOf, bestOrb, cardTitle, itemMeta, itemTone, modeLabel, modRows, nameOf, noShortOrb, oddsLines, removalRiskUnknown, openSlotsText, orbCallLabel,
   orbCalls, rollText, sideLabel, tierText, verdictOrbText, withoutRanges,
 } from "../shared/format";
 import type { AppEval, Card as CardData, ItemCard } from "../shared/types";
@@ -46,9 +46,10 @@ function Orbs({ card }: { card: ItemCard }) {
     const shown = calls.find((c) => c.call.apply) ?? calls[0];
     if (!shown) return <p className="card-body">{verdictOrbText(ai.verdict)}</p>;
     const { call, odds } = shown;
+    const riskUnknown = odds !== null && removalRiskUnknown(odds);
     return (
-      <OrbRow name={call.orb} apply={call.apply}
-        lines={[call.reason, ...(odds ? oddsLines(odds, app.highTierKo) : [])].filter(Boolean)} />
+      <OrbRow name={call.orb} apply={riskUnknown ? undefined : call.apply}
+        lines={[riskUnknown ? "" : call.reason, ...(odds ? oddsLines(odds, app.highTierKo) : [])].filter(Boolean)} />
     );
   }
   const best = bestOrb(app.orbOdds);

@@ -146,10 +146,23 @@ export function pctText(p: number): string {
   return v > 0 && v < 1 ? v.toFixed(1) : v.toFixed(0);
 }
 
+/** Removal risk is relevant only for Chaos/Annulment. Incomplete old records may have a stale number. */
+export function removalRiskUnknown(o: OrbOdds, incomplete = false): boolean {
+  return (o.orbId === "chaos" || o.orbId === "annulment") && (incomplete || o.loseGood == null);
+}
+
+export function removalRiskLine(o: OrbOdds, incomplete = false): string | null {
+  if (o.orbId !== "chaos" && o.orbId !== "annulment") return null;
+  return incomplete || o.loseGood == null
+    ? tx("verdict.orb.loseGoodUnavailable")
+    : tx("verdict.orb.loseGoodChance", { pct: pctText(o.loseGood) });
+}
+
 /** An orb's odds as lines; `highTierKo` names the high tiers, such as "상위 등급(3~4등급)". */
 export function oddsLines(o: OrbOdds, highTierKo: string): string[] {
   const lines: string[] = [];
-  if (o.loseGood !== null) lines.push(tx("verdict.orb.loseGoodChance", { pct: pctText(o.loseGood) }));
+  const risk = removalRiskLine(o);
+  if (risk !== null) lines.push(risk);
   if (o.wanted !== null) {
     lines.push(tx("verdict.orb.wantedChance", { pct: pctText(o.wanted) }));
     // Equal at low item levels, where every tier that can roll is a high one.

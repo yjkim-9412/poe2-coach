@@ -132,6 +132,7 @@
       "applyYes": "✓ Use",
       "applyNo": "✕ Skip",
       "waiting": "Deciding…",
+      "loseGoodUnavailable": "Wanted mod removal risk: unknown",
       "loseGoodChance": "{pct}% chance to remove a wanted mod",
       "wantedChance": "{pct}% chance to hit a wanted mod (est.)",
       "highTierChance": "{pct}% chance for {highTier} (est.)",
@@ -831,7 +832,7 @@
     "quickBoxLine3": "Shows {fit} · {poor} and top 3 wanted mods. Only recommends Orb of Transmutation and Orb of Augmentation.",
     "detailedBoxTitle": "Detailed Eval",
     "detailedBoxLine1": "Shows mod tiers and orb odds right away, then AI advises whether to craft. Takes ~10 seconds.",
-    "detailedBoxLine2": "Also shows the exact chance of removing a good mod.",
+    "detailedBoxLine2": "Also shows the chance of removing a good mod when all affixes are recognized.",
     "oddsCreditNote": "Weight data: {source}. For personal use only. Never fetched during gameplay; updated via script on new patches.",
     "cornerLabel": "Card Position",
     "corners": {
