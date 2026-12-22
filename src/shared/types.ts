@@ -159,7 +159,7 @@ export interface KeyNumber {
   bestTier: number | null;
 }
 
-/** Chances are 0–1 and estimates, except `loseGood`. */
+/** Chances are 0–1 and estimates, except a known `loseGood`. */
 export interface OrbOdds {
   orbId: string;
   nameKo: string;
@@ -167,7 +167,7 @@ export interface OrbOdds {
   wanted: number | null;
   highTier: number | null;
   ranks: { labelKo: string; chance: number; highTier: number; blocked: AffixKind | null }[];
-  /** Chaos and annulment: the chance a wanted modifier is the one removed. */
+  /** Chaos and annulment: the chance a wanted modifier is removed; null if unknown or not applicable. */
   loseGood: number | null;
 }
 
