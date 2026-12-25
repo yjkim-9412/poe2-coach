@@ -1,6 +1,7 @@
 //! The log gives changes, not a complete tree. Keep the last change per node
 //! separate from the player's PoB snapshot and manual checks.
 use crate::store;
+use coach_core::classes::class_matches;
 use coach_core::gamedata::GameData;
 use coach_core::log::LogEvent;
 use coach_core::progress::Marks;
@@ -78,23 +79,6 @@ fn key(path: &Path, name: &str) -> String {
         write!(result, "{b:02x}").unwrap();
     }
     result
-}
-
-fn class_matches(class: &str, expected: &str) -> bool {
-    let english = match class {
-        "몽크" => "Monk",
-        "위치" => "Witch",
-        "워리어" => "Warrior",
-        "레인저" => "Ranger",
-        "소서리스" => "Sorceress",
-        "머서너리" => "Mercenary",
-        "헌트리스" => "Huntress",
-        "드루이드" => "Druid",
-        "듀얼리스트" => "Duelist",
-        "쉐도우" => "Shadow",
-        other => other,
-    };
-    english.eq_ignore_ascii_case(expected)
 }
 
 impl Tracker {
@@ -195,7 +179,11 @@ impl Tracker {
             marks.character = None;
             passive.imported = false;
         }
-        let matches = self.player.as_ref().is_some_and(|p| p.key == owner && class_matches(&p.class, class));
+        // After Ascension the client logs the ascendancy instead of the base class.
+        // A single character's history can contain both, even across restarts.
+        let data = GameData::bundled();
+        let matches_class = |name: &str| class_matches(name, class, None, data);
+        let matches = self.player.as_ref().is_some_and(|p| p.key == owner && matches_class(&p.class));
         passive.watching = matches && !self.ambiguous;
         passive.warning = if self.blocked || self.dirty {
             Some(tr!("패시브 기록 파일을 저장할 수 없어요. 기존 파일을 보존했어요.", "Could not save the passive history file. The existing file was preserved."))
@@ -210,7 +198,7 @@ impl Tracker {
         let base_level = marks.character.as_ref().and_then(|c| c.level);
         let mut last: Option<&Change> = None;
         for (id, c) in nodes {
-            if !class_matches(&c.class, class) || GameData::bundled().passive_by_id(id).is_none() {
+            if !matches_class(&c.class) || data.passive_by_id(id).is_none() {
                 continue;
             }
             // Older builds had no checkpoint. Only newer levels are safe to add.
@@ -290,6 +278,34 @@ mod tests {
         let other = Tracker::load(temp.path(), Path::new("other"));
         assert!(!other.view(marks, None, Some("Demo"), "Monk").marks.target_done(ID));
         assert!(!std::fs::read_to_string(cache_path(temp.path())).unwrap().contains("Demo"));
+    }
+
+    #[test]
+    fn ascended_players_keep_live_and_cached_passives_in_their_base_class() {
+        for level in [
+            LEVEL.replace("몽크", "애컬라이트 오브 차율라"),
+            "2026/12/20 14:18:51 410570437 3ef23181 [INFO Client 1] : Demo (Acolyte of Chayula) is now level 6".into(),
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let log = Path::new("test-log");
+            let mut t = Tracker::load(temp.path(), log);
+            add(&mut t, &level);
+            assert!(add(&mut t, NODE));
+            t.flush(temp.path());
+            let view = t.view(imported(), None, Some("Demo"), "Monk");
+            assert!(view.passive.watching && view.passive.warning.is_none());
+            assert!(view.marks.target_done(ID));
+            assert_eq!(view.passive.count, 1);
+            assert!(!t.view(imported(), None, Some("Demo"), "Ranger").marks.target_done(ID));
+            let mut t = Tracker::load(temp.path(), log);
+            assert!(t.view(imported(), None, Some("Demo"), "Monk").marks.target_done(ID));
+            add(&mut t, &level);
+            assert!(add(&mut t, &NODE.replace("14:21:26", "14:21:27")
+                .replace(ID, "attack_damage1").replace("allocated", "deallocated")));
+            let view = t.view(imported(), None, Some("Demo"), "Monk");
+            assert!(!view.marks.target_done("attack_damage1"));
+            assert_eq!(view.passive.count, 2);
+        }
     }
 
     #[test]
