@@ -1,4 +1,4 @@
-// Small pieces the 패시브 로드맵 views share: node icons from the official sprite sheets, gem shapes, count-up.
+// Small pieces the 패시브 로드맵 views share: node icons from the official sprite sheets, count-up.
 
 import { useEffect, useState } from "react";
 import { TREE_BASE, type Rect, type SheetName, type TreeData, type TreeNode } from "../../shared/tree";
@@ -54,23 +54,6 @@ export function NodeIcon({ tree, node, look, size }: { tree: TreeData; node: Tre
       )}
       <Sprite tree={tree} sheet="frame" rect={frame} k={k} style={{ left: 0, top: 0 }} />
     </span>
-  );
-}
-
-/** A gem shape; the official export has no gem icons. */
-export function GemShape({ size, tone }: { size: number; tone: "done" | "next" | "later" }) {
-  const [left, right] = tone === "done" ? ["#C9973F", "#E8B85C"] : tone === "next" ? ["#E6C77E", "#FFE3A3"] : ["#4A4234", "#5C5342"];
-  return (
-    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 40 40" className="gem-shape">
-      <path d="M20 2 L4 11 L4 29 L20 38 Z" fill={left} />
-      <path d="M20 2 L36 11 L36 29 L20 38 Z" fill={right} />
-      <path d="M20 9 L30 14.5 L30 25.5 L20 31 L10 25.5 L10 14.5 Z" fill="#FFFFFF" fillOpacity="0.2" />
-      <path
-        d="M20 2 L20 9 M36 11 L30 14.5 M36 29 L30 25.5 M20 38 L20 31 M4 29 L10 25.5 M4 11 L10 14.5"
-        stroke="#FFFFFF"
-        strokeOpacity="0.35"
-      />
-    </svg>
   );
 }
 

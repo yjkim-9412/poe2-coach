@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test } from "vitest";
-import type { AiPart, Card as CardData, Comparison, Guide, ItemVerdict } from "../shared/types";
+import type { AiPart, Card as CardData, Comparison, GemGoal, Guide, ItemVerdict } from "../shared/types";
 import { Card } from "./Card";
 import { GuideCard } from "./GuideCard";
 import { Alert, isAlert, type AlertCard } from "./Alert";
@@ -136,58 +136,98 @@ test("no explicit modifier differences and a synced baseline are marked separate
   expect(synced).not.toContain("내 장비로 복귀");
 });
 
+const skillGoal: GemGoal = {
+  name: "연발 사격", nameEn: "Barrage", level: 14, uncutLevel: 5, spirit: false, needSkill: true,
+  supports: [], hole: null, replaces: null, sockets: [], hint: null,
+};
+const herald: GemGoal = { ...skillGoal, name: "천둥의 전령", nameEn: "Herald of Thunder", level: 10, uncutLevel: 4, spirit: true, hint: "정신력 30을 확보하면 켭니다" };
+const socket = (name: string, nameEn: string, done: boolean) => ({ name, nameEn, done });
+const armament: GemGoal = {
+  ...herald, level: 10, needSkill: false, hint: null, hole: 3,
+  supports: [{ name: "원소 병기 II", nameEn: "Elemental Armament II", uncutLevel: 2 }],
+  sockets: [socket("범위 집중", "Concentrated Area", true), socket("혹독", "Embitter", false), socket("원소 병기 II", "Elemental Armament II", false)],
+};
+const rows = (html: string) => html.match(/<li class="gem-line/g)?.length ?? 0;
+
 function gems(props: Partial<Guide> = {}, folded = false) {
-  const skill = {
-    name: "연발 사격", nameEn: "Barrage", level: 14, uncutLevel: 5, spirit: false, needSkill: true, supports: [], hint: null,
-  };
-  const spirit = { ...skill, name: "천둥의 전령", nameEn: "Herald of Thunder", level: 10, uncutLevel: 4, spirit: true, hint: "정신력 30을 확보하면 켭니다" };
   const guide: Guide = {
     title: "Lv.12 · 1막 · 번개 화살로 출발", targetOrder: 14, target: "공격 피해", now: "천둥의 전령 · Lv.10", next: null,
-    key: "Ctrl+F3", pinned: false, levelUp: true, nextKey: "Shift+F3", doneKey: "Ctrl+Shift+F3",
-    gems: { level: 12, now: [spirit, { ...skill, level: 6, uncutLevel: 3, name: "얼어붙는 포화", nameEn: "Freezing Salvo", supports: [{ name: "범위 집중", nameEn: "Concentrated Area", uncutLevel: 1 }] },
-      { ...skill, level: 1, uncutLevel: 1, name: "번개 화살", nameEn: "Lightning Arrow" }], soon: [skill,
-      { ...spirit, level: 15, needSkill: false, supports: [{ name: "원소 병기 II", nameEn: "Elemental Armament II", uncutLevel: 2 }] }], later: null },
+    key: "F3", pinned: false, levelUp: true, nextKey: "Shift+F3", doneKey: "Ctrl+F3",
+    gems: { level: 12, now: [herald, armament], soon: [skillGoal], later: null },
     ...props,
   };
   return renderToStaticMarkup(<GuideCard guide={guide} folded={folded} />);
 }
 
-test("two simultaneous gem lists distinguish spirit, skill and support-only milestones", () => {
-  const html = gems();
-  expect(html.indexOf("지금 찍을 젬")).toBeLessThan(html.indexOf("천둥의 전령"));
-  expect(html.indexOf("곧 찍을 젬")).toBeLessThan(html.indexOf("연발 사격"));
-  for (const text of ["정신력 30", "범위 집중", "원소 병기 II", "천둥의 전령에 연결", "+2레벨", "+3레벨",
-      "Shift+F3", "Ctrl+Shift+F3", "묶음 완료", "#14 공격 피해"]) expect(html).toContain(text);
-  expect(html).not.toContain("<button");
+test("the card names one gem to equip, where it goes, and the uncut gem it needs", () => {
+  const html = gems({ selected: 1 });
+  for (const text of ["지금 끼울 젬 2 / 2", "<strong>원소 병기 II</strong>", "천둥의 전령에 끼우기", "미가공 보조 젬 2레벨 이상",
+    "홈이 2개뿐이면 하위 쥬얼러 오브를 먼저 써요.", "Ctrl+F3</kbd> 끼웠어요", "Shift+F3</kbd> 다음 젬", "F3</kbd> 닫기", "#14 공격 피해",
+    "Lv.14에 끼울 젬 1개"]) expect(html).toContain(text);
+  // The skill's sockets in order: one in, one still open, and the one to act on.
+  expect(html.match(/class="gem-socket( \w+)?"/g)).toEqual(['class="gem-socket skill"', 'class="gem-socket done"', 'class="gem-socket open"', 'class="gem-socket here"']);
   expect(html.match(/aria-current="true"/g)).toHaveLength(1);
-  expect(gems({ selected: 2 })).toContain("번개 화살</strong>");
-  expect(gems({ selected: 3 })).not.toContain("묶음 완료");
-  expect(gems({ selected: 3 })).toContain("미리 보기");
+  expect(html).not.toContain("<button");
+  const skill = gems();
+  expect(skill).toContain("미가공 정신력 젬 4레벨 이상");
+  expect(skill).toContain("스킬 창의 빈 칸에 끼우기");
+  expect(skill).toContain("정신력 30을 확보하면 켭니다");
 });
 
-test("cutting levels belong to each gem, separate from character milestones", () => {
-  const html = gems();
-  for (const [name, kind, level] of [
-    ["천둥의 전령", "정신력", 4], ["연발 사격", "스킬", 5], ["범위 집중", "보조", 1], ["원소 병기 II", "보조", 2],
-  ]) {
-    expect(html).toContain(`${name}에 필요한 미가공 ${kind} 젬 최소 ${level}레벨`);
-    expect(html).toContain(`젬 Lv.${level}+`);
-  }
-  expect(html).toContain("캐릭터</small><span>Lv.14</span>");
-  expect(html.match(/젬 Lv\.4\+/g)).toHaveLength(1);
-  const later = { name: "동결의 징표", nameEn: "Freezing Mark", level: 22, spirit: false, needSkill: true, supports: [], hint: null, uncutLevel: 7 };
-  const board = { level: 15, now: [], soon: [], later };
-  expect(gems({ gems: board })).toContain("젬 Lv.7+");
-  expect(gems({ gems: { ...board, later: { ...later, uncutLevel: null } } })).not.toContain("젬 Lv.");
+test("a swap shows the gem to take out, and warns when both look alike", () => {
+  const swap: GemGoal = { ...armament, replaces: { name: "원소 병기 I", nameEn: "Elemental Armament I" } };
+  const html = gems({ gems: { level: 12, now: [swap], soon: [], later: null } });
+  expect(html).toContain("지금 바꿀 젬 1 / 1");
+  expect(html).toContain("원소 병기 I 빼고 끼우기");
+  expect(html).toContain("원소 병기 I 젬과 그림이 같아요. 이름 끝의 II 표시를 확인하세요.");
+  expect(html).not.toContain("쥬얼러 오브");
+  const other = gems({ gems: { level: 12, now: [{ ...swap, replaces: { name: "혹독", nameEn: "Embitter" } }], soon: [], later: null } });
+  expect(other).toContain("혹독 빼고 끼우기");
+  expect(other).not.toContain("그림이 같아요");
+});
+
+test("tiers carry their numeral, since the game gives them one picture", () => {
+  expect(gems({ selected: 1 })).toContain("<b>II</b>");
+  expect(gems()).not.toMatch(/gem-pic square[^>]*>.{0,900}?<\/svg><b>/);
+});
+
+test("the next gems wrap around to skipped ones and the rest is counted", () => {
+  const now = ["하나", "둘", "셋", "넷", "다섯", "여섯"].map((name) => ({ ...skillGoal, name, nameEn: name }));
+  const html = gems({ selected: 4, gems: { level: 14, now, soon: [], later: null } });
+  expect(html).toContain("지금 끼울 젬 5 / 6");
+  expect(rows(html)).toBe(3);
+  expect(html.indexOf("여섯")).toBeLessThan(html.indexOf("하나"));
+  expect(html).toContain("2개 더");
+});
+
+test("with nothing left for now, the card lists what to have ready for the coming level", () => {
+  const soon = [skillGoal, { ...armament, level: 15 }];
+  const html = gems({ gems: { level: 12, now: [], soon, later: null } });
+  for (const text of ["Lv.14에 끼울 젬", "2레벨 남음", "미리 모아 두세요", "미가공 스킬 젬 5레벨 이상", "Lv.15 · 미가공 보조 젬 2레벨 이상"]) expect(html).toContain(text);
+  expect(html).not.toContain("끼웠어요");
+  expect(html).not.toContain("다음 젬");
+});
+
+test("a level that is not known is never made up", () => {
+  const html = gems({ gems: { level: 12, now: [{ ...armament, supports: [{ name: "제압", nameEn: "Lockdown", uncutLevel: null }] }], soon: [], later: null } });
+  expect(html).toContain("필요한 미가공 젬 레벨은 확인되지 않았어요.");
+  expect(html).not.toContain("혈통");
+  expect(gems({ gems: { level: 12, now: [{ ...skillGoal, uncutLevel: null }], soon: [], later: null } })).toContain("전직이나 장비가 주는 스킬이면");
 });
 
 test("empty, undo and folded gem guides have safe actions", () => {
   const empty = { level: 30, now: [], soon: [], later: null };
   expect(gems({ gems: empty })).toContain("예정된 젬이 없어요");
-  expect(gems({ gems: empty })).not.toContain("Ctrl+Shift+F3");
-  expect(gems({ gems: empty, undo: "천둥의 전령" })).toContain("완료 취소");
+  expect(gems({ gems: empty })).not.toContain("Ctrl+F3");
+  expect(gems({ gems: { ...empty, later: { ...skillGoal, level: 40 } } })).toContain("다음 젬은 Lv.40 · 연발 사격");
+  expect(gems({ gems: empty, undo: "천둥의 전령" })).toContain("Shift+F3</kbd> 되돌리기");
+  // After a mark the done key is still for the gem on show, never for the one just marked.
+  const marked = gems({ undo: "혹독" });
+  expect(marked).toContain("✓ 혹독 끼움");
+  expect(marked).toContain("Ctrl+F3</kbd> 끼웠어요");
+  expect(marked).toContain("Shift+F3</kbd> 되돌리기");
   expect(gems({ warning: "저장 실패" })).toContain("저장 실패");
-  expect(gems({}, true)).not.toContain("Ctrl+Shift+F3");
+  expect(gems({}, true)).not.toContain("Ctrl+F3");
 });
 
 test("a level guide uses the native deadline and manual guides retain their own timeout", () => {
@@ -199,20 +239,9 @@ test("a level guide uses the native deadline and manual guides retain their own 
   expect(gems({ pinned: true, levelUp: false, remainingSeconds: null })).toContain('aria-live="off">고정');
 });
 
-test("a synced skill stays out of the queue while a missing support still names its parent", () => {
-  const linked = {
-    name: "천둥의 전령", nameEn: "Herald of Thunder", level: 15, uncutLevel: 4, spirit: true,
-    needSkill: false, supports: [{ name: "원소 병기 II", nameEn: "Elemental Armament II", uncutLevel: 2 }], hint: null,
-  };
-  const html = gems({
-    gems: { level: 17, now: [linked], soon: [], later: null },
-    gemSync: { skills: 7, links: 4, at: 100, level: 17, warning: null },
-  });
+test("a synced record is named on the card", () => {
+  const html = gems({ gemSync: { skills: 7, links: 4, at: 100, level: 17, warning: null } });
   expect(html).toContain("장착 확인 · Lv.17 · 스킬 7개 · 보조 연결 4개");
-  expect(html).toContain("천둥의 전령에 연결");
-  expect(html).toContain("원소 병기 II");
-  expect(html).not.toContain("젬 Lv.4+");
-  expect(html).toContain("젬 Lv.2+");
 });
 
 test("a finished verdict reads as a rail and a pill, and a waiting card has none", () => {

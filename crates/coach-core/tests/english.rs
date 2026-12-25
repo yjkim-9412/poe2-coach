@@ -359,7 +359,7 @@ fn gem_goals_use_official_english_names_and_recognize_spirit_hints() {
         let skill = &view.now[0];
         assert_eq!(skill.name, "Herald of Thunder");
         assert_eq!(skill.hint.as_deref(), Some("Requires 30 SPIRIT"));
-        assert_eq!(skill.supports[0].name, "Elemental Armament II");
+        assert_eq!(view.now[1].supports[0].name, "Elemental Armament II");
     });
 }
 

@@ -39,7 +39,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data: https://web.poecdn.com https://cdn.poe2db.tw/image/Art/2DItems/Gems/New/ https://cdn.poe2db.tw/image/art/2dart/skillicons/4k/; style-src 'self' 'unsafe-inline'; font-src 'self'"
+      "csp": "default-src 'self'; img-src 'self' data: https://web.poecdn.com https://cdn.poe2db.tw/image/art/2dart/skillicons/ https://cdn.poe2db.tw/image/Art/2DArt/SkillIcons/; style-src 'self' 'unsafe-inline'; font-src 'self'"
     }
   },
   "bundle": {

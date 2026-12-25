@@ -122,6 +122,8 @@ pub struct Roadmap {
     /// [equipped, all] of the plan's gems, stage by stage (a gem in two stages counts twice, as the gem view lists
     /// it): equipped is checked, or from a level the character has passed.
     pub gems: [usize; 2],
+    /// The gem view's socket board, stage by stage.
+    pub gem_stages: Vec<crate::gem_goals::StageGems>,
 }
 
 impl Roadmap {
@@ -167,6 +169,7 @@ pub fn roadmap(plan: &ResolvedPlan, marks: &Marks, level: u8) -> Roadmap {
     let gems: Vec<bool> =
         plan.stages.iter().flat_map(|s| &s.skills).map(|k| marks.gems_done.contains(&k.game_id) || k.from_level < level).collect();
     Roadmap {
+        gem_stages: crate::gem_goals::stage_gems(plan, marks, level),
         stages,
         targets,
         off_plan,

@@ -228,6 +228,12 @@ export type Comparison =
   | { state: "deferred"; reason: string }
   | { state: "ready"; slot: string; savedAt: number; current: Equipped; lines: GearDifference[] };
 
+export interface GemName {
+  name: string;
+  nameEn: string;
+}
+
+/** One gem to cut and equip: the skill itself (`needSkill`), or the one support in `supports` on that skill. */
 export interface GemGoal {
   uncutLevel: number | null;
   name: string;
@@ -235,7 +241,13 @@ export interface GemGoal {
   level: number;
   spirit: boolean;
   needSkill: boolean;
-  supports: { name: string; nameEn: string; uncutLevel: number | null }[];
+  supports: (GemName & { uncutLevel: number | null })[];
+  /** The support's place among the skill's supports, from 1: it needs that many sockets. */
+  hole: number | null;
+  /** The support to take out for this one. */
+  replaces: GemName | null;
+  /** Every support of the skill at this stage, in order. */
+  sockets: (GemName & { done: boolean })[];
   hint: string | null;
 }
 
@@ -469,6 +481,30 @@ export interface TargetProgress {
 }
 
 /** The roadmap figures both tabs show, worked out by the app (crates/coach-core/src/roadmap.rs). */
+/** Later: of the current stage, from a later level. Add and keep: of a later stage. Past: of a passed stage, never marked. */
+export type GemState = "done" | "now" | "later" | "add" | "keep" | "past";
+
+export interface BoardGem extends GemName {
+  gameId: string;
+  uncutLevel: number | null;
+  state: GemState;
+  /** Its turn from 1: among what to do now (the overlay's order), or among a later stage's changes. */
+  order: number | null;
+  replaces: GemName | null;
+}
+
+export interface BoardSkill extends BoardGem {
+  spirit: boolean;
+  level: number;
+  supports: BoardGem[];
+}
+
+export interface StageGems {
+  skills: BoardSkill[];
+  /** Skills of the stage before that this one no longer uses. */
+  gone: GemName[];
+}
+
 export interface Roadmap {
   stages: StageProgress[];
   /** Every target, stage by stage in plan order. */
@@ -484,6 +520,8 @@ export interface Roadmap {
   nextAtLevelUp: string | null;
   /** [equipped, all] gems of every stage, as the gem view counts them: checked, or from a level already passed. */
   gems: [number, number];
+  /** The gem view's socket board, stage by stage. */
+  gemStages: StageGems[];
 }
 
 /** A character's class picture: the English base class and which ascendancy picture (0 = none). */
