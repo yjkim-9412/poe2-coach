@@ -1,169 +1,226 @@
+import { useState } from "react";
 import { tx } from "../../shared/i18n";
-// 스킬 젬: when each planned gem opens up, on a level track and stage by stage.
+// 스킬 젬: a stage's skills with their supports in socket order, what to do now, and how to do it.
 
-import { gemStatus, nameOf, nextGemLevel, type GemStatus } from "../../shared/format";
-import { GameArt } from "../../shared/GameArt";
-import { gemIcon, useIcons, type IconTable } from "../../shared/icons";
-import type { Marks, ResolvedPlan, ResolvedSkill } from "../../shared/types";
-import { GemShape } from "./parts";
+import { GemPicture, supportWarning, uncutText } from "../../shared/GemPicture";
+import { useIcons, type IconTable } from "../../shared/icons";
+import type { BoardGem, BoardSkill, GemState, ResolvedPlan, Roadmap } from "../../shared/types";
 
-/** The gem's own picture, dimmed while it is still ahead; the drawn gem shape without one. */
-function GemIcon({ icons, name, size, tone }: { icons: IconTable | null; name: string; size: number; tone: "done" | "next" | "later" }) {
-  const dim = tone === "later" ? { opacity: 0.45, filter: "grayscale(0.7)" } : undefined;
-  return <GameArt src={gemIcon(icons, name)} size={size} style={dim} fallback={<GemShape size={size} tone={tone} />} />;
+/** No skill holds more supports than this in the game. */
+const SOCKETS = 5;
+
+const TONE: Record<GemState, "" | "now" | "ahead"> = { now: "now", later: "ahead", add: "ahead", done: "", keep: "", past: "" };
+const isTodo = (gem: BoardGem) => TONE[gem.state] !== "";
+
+/** One cell of the board: a skill, or the support in one of its sockets (from 1). */
+interface Cell {
+  key: string;
+  gem: BoardGem;
+  skill: BoardSkill;
+  hole: number | null;
 }
 
-interface Gem {
-  skill: ResolvedSkill;
-  stage: number;
-  status: GemStatus;
-  checked: boolean;
+const cellsOf = (skill: BoardSkill, row: number): Cell[] => [
+  { key: String(row), gem: skill, skill, hole: null },
+  ...skill.supports.map((gem, i) => ({ key: `${row}.${i + 1}`, gem, skill, hole: i + 1 })),
+];
+
+function tagText({ gem, skill }: Cell): string {
+  switch (gem.state) {
+    case "now": return gem.replaces ? tx("roadmap.gems.tag.swap") : tx("roadmap.gems.tag.insert");
+    case "add": return gem.replaces ? tx("roadmap.gems.tag.swap") : tx("roadmap.gems.tag.add");
+    case "later": return tx("roadmap.gems.tag.later", { level: skill.level });
+    case "keep": return tx("roadmap.gems.tag.keep");
+    case "past": return tx("roadmap.gems.tag.past");
+    case "done": return tx("gems.equipped");
+  }
 }
 
-function badge(g: Gem, level: number): string {
-  if (g.status === "done") return g.checked && g.skill.fromLevel >= level ? tx("roadmap.gems.badgeEquipped") : tx("roadmap.gems.badgeDone");
-  if (g.status === "next") return g.skill.fromLevel <= level ? tx("roadmap.gems.badgeEquipNow") : tx("roadmap.gems.badgeNextUp", { level: g.skill.fromLevel });
-  return tx("roadmap.gems.badgeLater", { level: g.skill.fromLevel });
-}
-
-function Check({ gem, onMark }: { gem: Gem; onMark: (id: string, done: boolean) => void }) {
+function CellButton({ cell, icons, selected, onPick }: { cell: Cell; icons: IconTable | null; selected: boolean; onPick: () => void }) {
+  const { gem, hole } = cell;
   return (
-    <label className="check rm-gem-check">
-      <input type="checkbox" checked={gem.checked} onChange={(e) => onMark(gem.skill.gameId, e.target.checked)} />
-      {tx("roadmap.gems.equippedCheckbox")}
-    </label>
+    <button type="button" className={`gb-cell ${hole ? "support" : "skill"} state-${gem.state}`} aria-pressed={selected} onClick={onPick}>
+      <span className="gb-pic">
+        <GemPicture table={icons} gem={gem} support={hole !== null} size={52} ring={TONE[gem.state]} />
+        {gem.order && <span className="gb-order">{gem.order}</span>}
+      </span>
+      <span className="gb-text">
+        <span className="gb-name">{gem.name}</span>
+        <span className="gb-tag">{tagText(cell)}</span>
+      </span>
+    </button>
   );
 }
 
-/** `count`: the app's [equipped, all] (`Roadmap.gems`), the number the character cards show too; none while loading. */
-export function GemsView({
-  plan,
-  marks,
-  level,
-  count,
-  onMark,
-}: {
+function stepsFor({ gem, skill, hole }: Cell, icons: IconTable | null): string[] {
+  const kind = hole ? "link" : skill.spirit ? "spirit" : "skill";
+  const cut = gem.uncutLevel
+    ? [tx("roadmap.gems.step.uncut", { type: tx(`gems.kind.${kind}`), level: gem.uncutLevel }), tx("roadmap.gems.step.pick", { name: gem.name })]
+    : [uncutText(icons, gem, kind)];
+  const place = !hole
+    ? tx("roadmap.gems.step.empty")
+    : gem.replaces
+      ? tx("roadmap.gems.step.swap", { skill: skill.name, old: gem.replaces.name })
+      : tx("roadmap.gems.step.hole", { skill: skill.name, n: hole });
+  return [...cut, place];
+}
+
+function Detail({ cell, total, icons, onMark }: { cell: Cell; total: number; icons: IconTable | null; onMark: (done: boolean) => void }) {
+  const { gem, skill, hole } = cell;
+  const old = isTodo(gem) ? gem.replaces : null;
+  const warning = hole && isTodo(gem) ? supportWarning(gem, hole, gem.replaces) : null;
+  const state = gem.state === "later" ? tx("roadmap.gems.tag.later", { level: skill.level })
+    : gem.state === "done" ? tx("gems.equipped") : tx(`roadmap.gems.state.${gem.state}`);
+  return (
+    <aside className="gb-detail" aria-label={tx("roadmap.gems.panelAria")}>
+      <div className={"gb-detail-head " + TONE[gem.state]}>
+        <strong>{state}</strong>
+        {gem.order && <span>{gem.order} / {total}</span>}
+      </div>
+      <div className="gb-detail-gem">
+        {old && (
+          <>
+            <span className="gb-old"><GemPicture table={icons} gem={old} support size={48} /></span>
+            <span className="gb-arrow" aria-hidden="true">→</span>
+          </>
+        )}
+        <GemPicture table={icons} gem={gem} support={hole !== null} size={old ? 72 : 84} ring={TONE[gem.state]} />
+        <div>
+          <strong>{gem.name}</strong>
+          <span>{hole ? `${skill.name} · ${tx("roadmap.gems.hole", { n: hole })}` : tx(skill.spirit ? "gems.kind.spirit" : "gems.kind.skill")}</span>
+        </div>
+      </div>
+      {gem.state !== "done" && gem.state !== "keep" && (
+        <ol>
+          {stepsFor(cell, icons).map((step, i) => <li key={i}>{step}</li>)}
+        </ol>
+      )}
+      {warning && <p className="gb-warning">{warning}</p>}
+      {(gem.state === "now" || gem.state === "later") && (
+        <button type="button" className="primary" onClick={() => onMark(true)}>{tx("gems.markEquipped")}</button>
+      )}
+      {gem.state === "done" && <button type="button" onClick={() => onMark(false)}>{tx("roadmap.gems.undo")}</button>}
+    </aside>
+  );
+}
+
+/** The current stage; between or past the plan's stages, the last one begun. */
+export function startStage(plan: ResolvedPlan, roadmap: Pick<Roadmap, "currentStage" | "level">): number {
+  return roadmap.currentStage ?? Math.max(0, plan.stages.filter((s) => s.levels[0] <= roadmap.level).length - 1);
+}
+
+export function GemsView({ plan, roadmap, onMark, onSupport }: {
   plan: ResolvedPlan;
-  marks: Marks;
-  level: number;
-  count: [number, number] | null;
-  onMark: (id: string, done: boolean) => void;
+  roadmap: Roadmap | null;
+  onMark: (skill: string, done: boolean) => void;
+  onSupport: (skill: string, support: string, done: boolean) => void;
 }) {
   const icons = useIcons();
-  const nextLevel = nextGemLevel(plan.stages.flatMap((s) => s.skills.map((k) => k.fromLevel)), level);
-  const gems: Gem[] = plan.stages.flatMap((s, stage) =>
-    [...s.skills]
-      .sort((a, b) => a.fromLevel - b.fromLevel)
-      .map((skill) => {
-        const checked = marks.gems_done.includes(skill.gameId);
-        return { skill, stage, checked, status: gemStatus(level, skill.fromLevel, checked, nextLevel) };
-      }),
-  );
-  if (gems.length === 0) return <p className="muted">{tx("roadmap.gems.empty")}</p>;
+  const [picked, setPicked] = useState<number | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [onlyChanges, setOnlyChanges] = useState(false);
+  if (!roadmap) return <p className="muted">{tx("app.loading")}</p>;
+  if (roadmap.gemStages.every((s) => s.skills.length === 0)) return <p className="muted">{tx("roadmap.gems.empty")}</p>;
 
-  const levels = [...new Set(gems.map((g) => g.skill.fromLevel))].sort((a, b) => a - b);
-  const top = Math.max(2, level, ...levels);
-  const at = (lv: number) => ((Math.max(1, lv) - 1) / (top - 1)) * 100;
-  const fresh = gems.find((g) => g.status === "next");
-  const counted = [
-    count && tx("roadmap.gems.progress", { done: count[0], total: count[1] }),
-    nextLevel !== null && tx("roadmap.gems.nextLevel", { level: nextLevel }),
-  ].filter(Boolean);
+  // Until a stage is picked, the view follows the character's level.
+  const index = Math.min(picked ?? startStage(plan, roadmap), roadmap.gemStages.length - 1);
+  const stage = roadmap.gemStages[index];
+  const rows = stage.skills.map(cellsOf);
+  const cells = rows.flat();
+  const todo = cells.filter((c) => isTodo(c.gem));
+  const ordered = todo.filter((c) => c.gem.order !== null).sort((a, b) => a.gem.order! - b.gem.order!);
+  const cell = cells.find((c) => c.key === selected) ?? ordered[0] ?? todo[0] ?? cells[0];
+  const columns = Math.max(SOCKETS, ...stage.skills.map((s) => s.supports.length));
+
+  const later = todo.filter((c) => c.gem.state === "later");
+  const head = roadmap.currentStage === index
+    ? [
+        ordered.length ? tx("roadmap.gems.headNow", { count: ordered.length }) : tx("roadmap.gems.headDone"),
+        later.length > 0 && tx("roadmap.gems.headLater", { level: Math.min(...later.map((c) => c.skill.level)), count: later.length }),
+      ].filter(Boolean).join(" · ")
+    : cells.some((c) => c.gem.state === "past") || plan.stages[index].levels[1] < roadmap.level ? tx("roadmap.gems.headPast")
+    : todo.length ? tx("roadmap.gems.headAhead", { count: todo.length }) : tx("roadmap.gems.headSame");
+
+  const shop = new Map<number, number>();
+  for (const { gem, hole } of todo) if (hole && gem.uncutLevel) shop.set(gem.uncutLevel, (shop.get(gem.uncutLevel) ?? 0) + 1);
+
+  const mark = ({ gem, skill, hole }: Cell, done: boolean) => {
+    if (hole) onSupport(skill.gameId, gem.gameId, done);
+    else onMark(skill.gameId, done);
+    // On to the next gem to do; an undone one stays in view.
+    setSelected(done ? null : cell.key);
+  };
 
   return (
     <div className="rm-gems">
-      <section className="rm-panel" aria-label={tx("roadmap.gems.trackAria")}>
-        <div className="rm-panel-head">
-          <h2>{tx("roadmap.gems.trackHeading")}</h2>
-          <span className="small muted">{counted.join(" · ")}</span>
-        </div>
-        <div className="rm-track">
-          <div className="rm-track-line" />
-          <div className="rm-track-fill" style={{ width: `${at(level)}%` }} />
-          {levels.map((lv) => {
-            const here = gems.filter((g) => g.skill.fromLevel === lv);
-            const tone = here.some((g) => g.status === "next") ? "next" : here.every((g) => g.status === "done") ? "done" : "later";
-            return (
-              <div key={lv} className={`rm-tick tone-${tone}`} style={{ left: `${at(lv)}%` }}>
-                <GemShape size={24} tone={tone} />
-                <span>{tx("app.chips.level", { level: lv })}</span>
-              </div>
-            );
-          })}
-          {level > 0 && (
-            <div className="rm-now" style={{ left: `${at(level)}%` }}>
-              {tx("roadmap.gems.currentLevel", { level })}
-            </div>
-          )}
-        </div>
-      </section>
+      <div className="gb-top">
+        <p className="muted">{tx("roadmap.gems.intro")}</p>
+        <span className="small muted">{tx("roadmap.gems.progress", { done: roadmap.gems[0], total: roadmap.gems[1] })}</span>
+        <label className="check">
+          <input type="checkbox" checked={onlyChanges} onChange={(e) => setOnlyChanges(e.target.checked)} />
+          {tx("roadmap.gems.onlyChanges")}
+        </label>
+      </div>
 
-      {fresh && (
-        <section className="rm-fresh" aria-label={tx("roadmap.gems.nextSectionAria")}>
-          <GemIcon icons={icons} name={fresh.skill.nameEn} size={56} tone="next" />
-          <div className="rm-hero-text">
-            <p className="rm-callout-kicker">
-              {tx(fresh.skill.fromLevel <= level ? "roadmap.gems.availableNow" : "roadmap.gems.unlocksNext", { level: fresh.skill.fromLevel })}
-            </p>
-            <p className="rm-hero-name">{nameOf(fresh.skill)}</p>
-            {fresh.skill.supports.length > 0 && (
-              <p className="small">{tx("roadmap.gems.supportList", { list: fresh.skill.supports.map((s) => s.nameEn).join(", ") })}</p>
-            )}
-            {fresh.skill.noteKo && <p className="small muted">{fresh.skill.noteKo}</p>}
-          </div>
-          <Check gem={fresh} onMark={onMark} />
-        </section>
-      )}
+      <div className="gb-stages" role="group" aria-label={tx("roadmap.gems.stagesAria")}>
+        {plan.stages.map((s, i) => {
+          const current = roadmap.currentStage === i;
+          return (
+            <button key={i} type="button" aria-pressed={i === index} className={current ? "current" : s.levels[0] > roadmap.level ? "ahead" : ""}
+              onClick={() => { setPicked(i); setSelected(null); }}>
+              <span>{tx("roadmap.gems.stageLevels", { start: s.levels[0], end: s.levels[1] })}{current && " · " + tx("roadmap.gems.current")}</span>
+              {s.titleKo}
+            </button>
+          );
+        })}
+      </div>
 
-      {plan.stages.map((s, i) => {
-        const here = gems.filter((g) => g.stage === i);
-        if (here.length === 0) return null;
-        const done = here.filter((g) => g.status === "done").length;
-        return (
-          <section key={i} className={`rm-chapter${here.some((g) => g.status === "next") ? " tone-active" : ""}`} aria-label={tx("roadmap.gems.stageAria", { stage: i + 1 })}>
-            <div className="rm-chapter-head">
-              <h2 className="rm-chapter-title">
-                {tx("roadmap.gems.stageHeading", { stage: i + 1, title: s.titleKo })}
-                <span className="small muted">
-                  {tx("roadmap.gems.stageLevels", { start: s.levels[0], end: s.levels[1] })}
+      <div className="gb-headline">
+        <strong>{head}</strong>
+        {shop.size > 0 && (
+          <span className="gb-shop">
+            <span className="muted">{tx("roadmap.gems.shop")}</span>
+            {[...shop].sort(([a], [b]) => a - b).map(([level, count]) => (
+              <span key={level}><b>{tx("gems.level", { level })}</b> {tx("roadmap.gems.shopItem", { count })}</span>
+            ))}
+          </span>
+        )}
+      </div>
+
+      <div className="gb-body">
+        <div className="gb-scroll">
+          <div className="gb-board" style={{ "--holes": columns } as React.CSSProperties}>
+            <div className="gb-row gb-labels">
+              <span>{tx("roadmap.gems.skill")}</span>
+              {Array.from({ length: columns }, (_, i) => i + 1).map((n) => (
+                <span key={n}>
+                  {tx("roadmap.gems.hole", { n })}
+                  {(n === 3 || n === 4 || n === 5) && <small>{tx(`gems.orb.${n}`)}</small>}
                 </span>
-              </h2>
-              <span className={`rm-stage-state${done === here.length ? " all" : ""}`}>
-                {tx("roadmap.gems.stageCount", { done, total: here.length })}
-              </span>
-            </div>
-            <div className="rm-gem-grid">
-              {here.map((g) => (
-                <div key={`${g.skill.gameId}-${g.skill.fromLevel}`} className={`rm-gem state-${g.status}`}>
-                  <GemIcon icons={icons} name={g.skill.nameEn} size={44} tone={g.status} />
-                  <div className="rm-ach-text">
-                    <span className="small dim">
-                      {tx("roadmap.gems.fromLevel", { level: g.skill.fromLevel, name: g.skill.nameEn })}
-                    </span>
-                    <span className="rm-ach-name">{nameOf(g.skill)}</span>
-                    {g.skill.supports.length > 0 && (
-                      <span className="rm-supports">
-                        {g.skill.supports.map((p) => (
-                          <span key={p.gameId}>
-                            <GameArt src={gemIcon(icons, p.nameEn)} size={18} fallback={<i aria-hidden="true" />} />
-                            {p.nameEn}
-                          </span>
-                        ))}
-                      </span>
-                    )}
-                    <span className="rm-badge">{badge(g, level)}</span>
-                    {(g.status === "next" || g.checked) && <Check gem={g} onMark={onMark} />}
-                  </div>
-                </div>
               ))}
             </div>
-          </section>
-        );
-      })}
+            {rows.map((row) => (!onlyChanges || row.some((c) => isTodo(c.gem))) && (
+              <div key={row[0].key} className="gb-row">
+                {row.map((c) => (
+                  <CellButton key={c.key} cell={c} icons={icons} selected={c.key === cell?.key} onPick={() => setSelected(c.key)} />
+                ))}
+                {Array.from({ length: columns + 1 - row.length }, (_, i) => <span key={i} className="gb-none" aria-hidden="true" />)}
+              </div>
+            ))}
+            {stage.gone.length > 0 && (
+              <div className="gb-gone">
+                <span className="muted">{tx("roadmap.gems.gone")}</span>
+                {stage.gone.map((g) => (
+                  <span key={g.nameEn}><GemPicture table={icons} gem={g} support={false} size={28} /><s>{g.name}</s></span>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+        {cell && <Detail cell={cell} total={ordered.length} icons={icons} onMark={(done) => mark(cell, done)} />}
+      </div>
 
-      <p className="rm-foot">
-        {tx("roadmap.gems.footer")}
-      </p>
+      <p className="rm-foot">{tx("roadmap.gems.footer")}</p>
     </div>
   );
 }

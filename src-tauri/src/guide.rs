@@ -102,7 +102,8 @@ struct Session {
     level_banner_until: Option<Instant>,
     plan: Option<(String, Arc<ResolvedPlan>)>,
     cursor: usize,
-    undo: Option<Goal>,
+    /// The gem just marked, with its place in the list.
+    undo: Option<(usize, Goal)>,
     warning: Option<String>,
     last_action: Option<Instant>,
     last_alert: Option<(String, Option<String>, u8)>,
@@ -173,12 +174,12 @@ impl Session {
         if let Some((file, _)) = &self.plan {
             self.last_alert = Some((file.clone(), character.clone(), level));
         }
-        if self.undo.as_ref().is_some_and(|g| !g.complete(&marks)) { self.undo = None; }
+        if self.undo.as_ref().is_some_and(|(_, g)| !g.complete(&marks)) { self.undo = None; }
         if let Some(gems) = &card.gems {
-            self.cursor = self.cursor.min(gems.len_visible().saturating_sub(1));
+            self.cursor = self.cursor.min(gems.now.len().saturating_sub(1));
             card.selected = self.cursor;
         }
-        card.undo = self.undo.as_ref().map(|g| g.name.clone());
+        card.undo = self.undo.as_ref().map(|(_, g)| g.gem_name().to_owned());
         card.warning.clone_from(&self.warning);
         card.next_key = settings.hotkey_gem_next.trim().into();
         card.done_key = settings.hotkey_gem_done.trim().into();
@@ -296,7 +297,7 @@ pub fn interactive(app: &AppHandle) -> bool {
     }
     let state = app.state::<GuideState>();
     let session = state.0.lock().unwrap();
-    session.shown.as_ref().is_some_and(|g| g.undo.is_some() || g.gems.as_ref().is_some_and(|b| b.len_visible() > 0))
+    session.shown.as_ref().is_some_and(|g| g.undo.is_some() || g.gems.as_ref().is_some_and(|b| !b.now.is_empty()))
 }
 
 /// The gem keys move through or mark the shown gems. On a closed guide either one only opens it,
@@ -328,25 +329,25 @@ pub fn interact(app: &AppHandle, confirm: bool) {
     session.on_action(now);
     session.warning = None;
     let mut saved = false;
-    if !confirm {
-        if session.undo.take().is_none() {
-            session.cursor = (session.cursor + 1) % board.len_visible().max(1);
-        }
-    } else {
-        let done = session.undo.is_none();
-        let goal = session.undo.clone().or_else(|| board.now.get(session.cursor).cloned());
-        if let (Some(goal), Some((file, _))) = (goal, &session.plan) {
+    // The done key always marks the gem on show, so pressing it gem after gem never takes one back.
+    // Right after a mark the next key undoes it; otherwise it moves on.
+    let undoing = if confirm { None } else { session.undo.clone() };
+    let step = undoing.clone().or_else(|| confirm.then(|| board.now.get(session.cursor).cloned().map(|g| (session.cursor, g))).flatten());
+    match (step, &session.plan) {
+        (Some((at, goal)), Some((file, _))) => {
+            let done = undoing.is_none();
             match crate::commands::edit_marks(&app_state, Some(file), |m| goal.mark(m, done)) {
                 Ok(()) => {
-                    session.undo = done.then_some(goal);
-                    if done { session.cursor = session.cursor.min(board.now.len().saturating_sub(2)); }
+                    // The next gem moves into the marked one's place; after the last one, back to the first left.
+                    session.cursor = if done && at + 1 >= board.now.len() { 0 } else { at };
+                    session.undo = done.then_some((at, goal));
                     saved = true;
                 },
                 Err(_) => session.warning = Some(tr!("저장 실패 · 완료 표시를 바꾸지 않았어요.", "Save failed · Marks were not changed.").into()),
             }
-        } else {
-            session.warning = Some(tr!("예정된 젬은 해당 레벨에 완료할 수 있어요.", "Upcoming gems can be marked complete once you reach their level.").into());
         }
+        _ if !confirm => session.cursor = (session.cursor + 1) % board.now.len().max(1),
+        _ => {}
     }
     session.refresh(app, false, false);
     drop(session);

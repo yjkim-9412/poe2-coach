@@ -29,7 +29,12 @@ While the original source code of **POE2 AI Coach** is licensed under the [MIT L
 - **License:** **Creative Commons Attribution-NonCommercial-ShareAlike 3.0 Unported (CC BY-NC-SA 3.0)**
 - **Important Notice:** Because this modifier weighting dataset is licensed under **CC BY-NC-SA 3.0**, commercial redistribution of builds or packages that bundle these weights is not permitted under the MIT License alone. If you intend to distribute a commercial derivative of the source code, you must remove or replace the `weights` table in `crates/coach-core/data/mods.json` (the evaluator automatically falls back to uniform modifier counts when weights are absent).
 
-### 5. Bundled Web Font
+### 5. poe2db.tw Skill Icon Addresses
+- **Source:** [poe2db.tw/us/Skill_Gems](https://poe2db.tw/us/Skill_Gems), [poe2db.tw/us/Support_Gems](https://poe2db.tw/us/Support_Gems) and their Korean editions
+- **Files:** the `cut` table (gem names and picture addresses) in `public/icons/icons.json`. No picture is bundled; the app loads them from `https://cdn.poe2db.tw` when shown.
+- **Owner / Terms:** the pictures are Path of Exile 2 game assets owned by Grinding Gear Games.
+
+### 6. Bundled Web Font
 - **Package:** [`@fontsource/noto-sans-kr`](https://github.com/fontsource/font-files) (Google Noto Sans KR)
 - **License:** SIL Open Font License 1.1 (OFL-1.1)
 

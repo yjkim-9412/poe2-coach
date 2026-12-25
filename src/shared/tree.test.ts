@@ -71,6 +71,7 @@ function said(p: ResolvedPlan, over: Partial<Roadmap> & { taken?: string[]; inTr
     nextTarget: null,
     nextAtLevelUp: null,
     gems: [0, 0],
+    gemStages: [],
     ...rest,
   };
 }

@@ -1,146 +1,157 @@
 import { tx } from "../shared/i18n";
 import type { GemBoard, GemGoal, Guide } from "../shared/types";
-import { GameArt } from "../shared/GameArt";
-import { gemIcon, useIcons, type IconTable } from "../shared/icons";
+import { GemPicture, supportWarning, uncutText } from "../shared/GemPicture";
+import { useIcons, type IconTable } from "../shared/icons";
 import { guideTime } from "../shared/format";
-import { CompassIcon } from "../shared/CompassIcon";
 import "./gem-guide.css";
 
-function Facet() {
+const NEXT_SHOWN = 3;
+const SOON_SHOWN = 4;
+
+/** The gem a goal is about: the support, or the skill itself. */
+const gemOf = (goal: GemGoal) => (goal.needSkill ? goal : goal.supports[0] ?? goal);
+const kindOf = (goal: GemGoal) => (!goal.needSkill ? "link" : goal.spirit ? "spirit" : "skill");
+
+function Arrow() {
   return (
-    <svg width="16" height="19" viewBox="0 0 16 19" fill="none" aria-hidden="true">
-      <path d="M8 1 15 6 13 14 8 18 3 14 1 6Z" stroke="currentColor" fill="currentColor" fillOpacity=".16" />
-      <path d="M8 1 11 7 8 15 5 7Z" fill="currentColor" fillOpacity=".75" />
-      <path d="M1 6 5 7 3 14M15 6 11 7 13 14M8 15V18" stroke="currentColor" strokeWidth=".8" />
-      <path d="M8 1 5 7 1 6Z" fill="white" fillOpacity=".55" />
+    <svg className="gem-arrow" width="16" height="12" viewBox="0 0 16 12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M1 6h13M9.5 1.5 14 6l-4.5 4.5" />
     </svg>
   );
 }
 
-type Named = Pick<GemGoal, "name" | "nameEn">;
-
-function GemArt({ table, gem, size }: { table: IconTable | null; gem: Named; size: number }) {
-  const src = gemIcon(table, gem.nameEn) ?? gemIcon(table, gem.name);
+/** The one gem to deal with now, large, as it looks in the cutting window. */
+function Hero({ goal, icons }: { goal: GemGoal; icons: IconTable | null }) {
+  const gem = gemOf(goal);
+  const warning = goal.needSkill ? null : supportWarning(gem, goal.hole, goal.replaces);
   return (
-    <span className="gem-art" aria-hidden="true" style={{ width: size, height: size }}>
-      <GameArt key={src} src={src} fallback={<Facet />} size={size} />
-    </span>
-  );
-}
-
-function UncutLevel({ gem, type }: { gem: Named & { uncutLevel: number | null }; type: string }) {
-  const n = gem.uncutLevel;
-  if (!n || n < 1) return null;
-  return (
-    <small className="uncut-level" aria-label={tx("overlay.gemGuide.uncutAria", { name: gem.name, type, level: n })}>
-      {tx("overlay.gemGuide.uncutLabel", { level: n })}
-    </small>
-  );
-}
-
-function GemRow({ goal, selected, level, icons }: { goal: GemGoal; selected: boolean; level: number; icons: IconTable | null }) {
-  const type = !goal.needSkill ? "link" : goal.spirit ? "spirit" : "skill";
-  const primary = goal.needSkill ? goal : goal.supports[0] ?? goal;
-  const extra = goal.needSkill ? goal.supports : goal.supports.slice(1);
-  const remaining = goal.level - level;
-  const kind = { link: tx("overlay.gemGuide.kind.link"), skill: tx("overlay.gemGuide.kind.skill"), spirit: tx("overlay.gemGuide.kind.spirit") }[type];
-  return (
-    <li className={"gem-row " + type} aria-current={selected || undefined}>
-      <div className="gem-kind"><GemArt table={icons} gem={primary} size={34} />{kind}</div>
-      <div className="gem-main">
-        <div className="gem-title">
-          <strong>{primary.name}</strong>
-          <UncutLevel gem={primary} type={kind} />
-        </div>
-        {extra.length > 0 && (
-          <span className="gem-links">
-            {goal.needSkill && <b>{tx("overlay.gemGuide.supportsLabel")}</b>}
-            {extra.map((s, i) => (
-              <span key={s.nameEn + i}>
-                <GemArt table={icons} gem={s} size={20} />{s.name}<UncutLevel gem={s} type={tx("overlay.gemGuide.kind.link")} />
-              </span>
-            ))}
-          </span>
+    <>
+      <div className="gem-hero">
+        {goal.replaces && (
+          <>
+            <span className="gem-old"><GemPicture table={icons} gem={goal.replaces} support size={48} /></span>
+            <Arrow />
+          </>
         )}
-        {!goal.needSkill && <span className="gem-parent">↳ <GemArt table={icons} gem={goal} size={18} />{tx("overlay.gemGuide.linkToParent", { name: goal.name })}</span>}
-        {selected && goal.hint && <span>{goal.hint}</span>}
+        <GemPicture table={icons} gem={gem} support={!goal.needSkill} size={goal.replaces ? 72 : 84} ring="now" />
+        <div className="gem-hero-text">
+          <strong>{gem.name}</strong>
+          <span>{goal.needSkill ? tx("gems.intoEmpty") : tx("gems.intoSkill", { name: goal.name })}</span>
+          {goal.replaces && <span>{tx("gems.swapOut", { old: goal.replaces.name })}</span>}
+          <span className="gem-uncut">{uncutText(icons, gem, kindOf(goal))}</span>
+        </div>
       </div>
-      <div className="gem-due">
-        <small>{tx("overlay.gemGuide.charLabel")}</small>
-        <span>{tx("overlay.alert.levelUpHead", { level: goal.level })}</span>
-        {remaining > 0 ? <b>{tx("overlay.gemGuide.remainingLevels", { count: remaining })}</b> : remaining === 0 && <b>{tx("overlay.gemGuide.dueNow")}</b>}
-      </div>
-    </li>
+      {goal.sockets.length > 0 && (
+        <div className={"gem-sockets" + (goal.sockets.length > 3 ? " many" : "")}>
+          <div className="gem-socket skill">
+            <GemPicture table={icons} gem={goal} support={false} size={42} ring={goal.needSkill ? "now" : ""} />
+            <strong>{goal.name}</strong>
+          </div>
+          {goal.sockets.map((socket, i) => {
+            const here = goal.hole === i + 1;
+            return (
+              <div key={i} className={"gem-socket" + (here ? " here" : socket.done ? " done" : " open")} aria-current={here || undefined}>
+                <GemPicture table={icons} gem={socket} support size={goal.sockets.length > 3 ? 36 : 42} ring={here ? "now" : ""} />
+                <span className="gem-socket-name">{socket.name}</span>
+                {(here || socket.done) && <b>{here ? tx("overlay.gemGuide.here") : tx("gems.equipped")}</b>}
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {warning && <p className="gem-note">{warning}</p>}
+      {goal.needSkill && goal.hint && <p className="gem-note">{goal.hint}</p>}
+    </>
   );
 }
 
-const PAGE_SIZE = 2;
-function Group({ board, soon, cursor, icons }: { board: GemBoard; soon: boolean; cursor: number; icons: IconTable | null }) {
-  const goals = soon ? board.soon : board.now;
-  const title = soon ? tx("overlay.gemGuide.sectionSoon") : tx("overlay.gemGuide.sectionNow");
-  const index = cursor - (soon ? board.now.length : 0);
-  const start = index < 0 || index >= goals.length ? 0 : Math.floor(index / PAGE_SIZE) * PAGE_SIZE;
-  const items = goals.slice(start, start + PAGE_SIZE);
+function Row({ goal, label, icons, level }: { goal: GemGoal; label: string; icons: IconTable | null; level: string }) {
+  const gem = gemOf(goal);
   return (
-    <div className={soon ? "gem-section soon" : "gem-section now"}>
-      <div className="gem-heading">
-        <strong>{title}</strong>
-        <span>{tx(goals.length > PAGE_SIZE ? "overlay.gemGuide.groupRange" : "overlay.gemGuide.groupCount", { start: start + 1, end: start + items.length, count: goals.length })}</span>
-      </div>
-      {items.length > 0 ? (
-        <ul aria-label={title}>
-          {items.map((goal, i) => (
-            <GemRow key={goal.name + goal.level + i} goal={goal} icons={icons} level={board.level} selected={index === start + i} />
-          ))}
-        </ul>
-      ) : (
-        <p className="gem-empty">
-          {!soon ? tx("overlay.gemGuide.nowEmpty") : board.later ? (
-            <>{tx("overlay.gemGuide.soonEmptyLater", { level: board.later.level })}<br />{board.later.needSkill
-              ? <>{board.later.name} <UncutLevel gem={board.later} type={board.later.spirit ? tx("overlay.gemGuide.kind.spirit") : tx("overlay.gemGuide.kind.skill")} /></>
-              : <>{tx("overlay.gemGuide.laterSupports", { name: board.later.name })} {board.later.supports.map(s => (
-                  <span key={s.nameEn}> {s.name} <UncutLevel gem={s} type={tx("overlay.gemGuide.kind.link")} /></span>
-                ))}</>}</>
-          ) : tx("overlay.gemGuide.soonEmptyNone")}
-        </p>
-      )}
-    </div>
+    <li className={goal.needSkill ? "gem-line own" : "gem-line"}>
+      <b>{label}</b>
+      <GemPicture table={icons} gem={gem} support={!goal.needSkill} size={30} />
+      <span>{gem.name} {level && <small>{level}</small>}</span>
+      {!goal.needSkill && <><Arrow /><GemPicture table={icons} gem={goal} support={false} size={26} /></>}
+    </li>
   );
 }
 
 export function GemGuide({ guide, board }: { guide: Guide; board: GemBoard }) {
   const icons = useIcons();
-  const { title, target, targetOrder, key, nextKey, doneKey, undo, warning } = guide;
-  const selected = guide.selected ?? 0;
-  const count = board.now.length + board.soon.length;
-  const canMark = selected < board.now.length;
+  const { target, targetOrder, key, nextKey, doneKey, undo, warning } = guide;
+  const { now, soon, later } = board;
+  const selected = Math.min(guide.selected ?? 0, Math.max(0, now.length - 1));
+  const goal = now[selected];
+  // From the shown gem on, then round to the ones skipped before it.
+  const rest = now.map((_, i) => (selected + i) % now.length).slice(1);
+  const due = soon[0]?.level;
+  const dueCount = soon.filter((g) => g.level === due).length;
+  const ahead = !goal && soon.length > 0;
+  const head = goal
+    ? tx(goal.replaces ? "overlay.gemGuide.swapHead" : "overlay.gemGuide.addHead", { n: selected + 1, total: now.length })
+    : ahead ? tx("overlay.gemGuide.soonHead", { level: due }) : tx("overlay.gemGuide.doneHead");
   return (
-    <section className="card gem-guide" aria-label={tx("overlay.gemGuide.ariaLabel")}>
-      <div className="card-head">
-        <CompassIcon size={16} color="var(--accent)" />
-        <span className="who">{guide.levelUp ? tx("overlay.gemGuide.whoLevelUp") : tx("overlay.gemGuide.whoManual")}</span>
-        <span className="when"><span role="timer" aria-live="off">{guideTime(guide)}</span>{key && <> · <kbd>{key}</kbd> {tx("overlay.guide.closeHint")}</>}</span>
+    <section className={"card gem-guide" + (ahead ? " ahead" : "")} aria-label={tx("overlay.gemGuide.ariaLabel")}>
+      <div className="gem-head">
+        <strong>{guide.levelUp && tx("overlay.gemGuide.levelUp") + " · "}{head}</strong>
+        {ahead && <span>{tx("overlay.gemGuide.soonLeft", { count: due - board.level })}</span>}
+        <span className="when" role="timer" aria-live="off">{guideTime(guide)}</span>
       </div>
-      <p className="card-title">{title}</p>
-      {guide.gemSync?.at && (
-        <p className="gem-sync-line">
-          {guide.gemSync.warning ? tx("overlay.gemGuide.syncPrevious") : tx("overlay.gemGuide.syncConfirmed")}
-          {guide.gemSync.level ? " · " + tx("overlay.alert.levelUpHead", { level: guide.gemSync.level }) : ""}
-          {" · " + tx("overlay.gemGuide.syncSummary", { skills: guide.gemSync.skills, links: guide.gemSync.links })}
-        </p>
-      )}
-      <Group board={board} icons={icons} cursor={selected} soon={false} />
-      <Group board={board} icons={icons} cursor={selected} soon />
-      {target && <p className="gem-passive"><span>{tx("overlay.gemGuide.passiveTarget")}</span><strong>{targetOrder && "#" + targetOrder + " "}{target}</strong></p>}
-      {warning && <p className="gem-warning" role="status">{warning}</p>}
-      {undo && <p className="gem-success" role="status">{tx("overlay.gemGuide.undoDone", { name: undo })}</p>}
-      {(count > 0 || undo) && (
-        <div className="gem-keys">
-          {nextKey && (count > 1 || undo) && <span><kbd>{nextKey}</kbd> {undo ? tx("overlay.gemGuide.keyContinue") : tx("overlay.gemGuide.keyNext")}</span>}
-          {doneKey && (canMark || undo) && <span><kbd>{doneKey}</kbd> {undo ? tx("overlay.gemGuide.keyUndo") : tx("overlay.gemGuide.keyMarkDone")}</span>}
-          {!canMark && !undo && <span>{tx("overlay.gemGuide.previewOnly")}</span>}
+      {undo && <p className="gem-success" role="status">{tx("overlay.gemGuide.marked", { name: undo })}</p>}
+      {goal && <Hero goal={goal} icons={icons} />}
+      {rest.length > 0 && (
+        <div className="gem-list">
+          <div className="gem-list-head">
+            <span>{tx("overlay.gemGuide.nextOrder")}</span>
+            {rest.length > NEXT_SHOWN && <span>{tx("overlay.gemGuide.more", { count: rest.length - NEXT_SHOWN })}</span>}
+          </div>
+          <ul>
+            {rest.slice(0, NEXT_SHOWN).map((i) => {
+              const n = gemOf(now[i]).uncutLevel;
+              return <Row key={i} goal={now[i]} label={String(i + 1)} icons={icons} level={n ? tx("gems.level", { level: n }) : ""} />;
+            })}
+          </ul>
         </div>
       )}
+      {goal && soon.length > 0 && <p className="gem-meta">{tx("overlay.gemGuide.upcoming", { level: due, count: dueCount })}</p>}
+      {ahead && (
+        <div className="gem-list">
+          <div className="gem-list-head">
+            <span>{tx("overlay.gemGuide.stock")}</span>
+            {soon.length > SOON_SHOWN && <span>{tx("overlay.gemGuide.more", { count: soon.length - SOON_SHOWN })}</span>}
+          </div>
+          <ul>
+            {soon.slice(0, SOON_SHOWN).map((g, i) => {
+              const gem = gemOf(g);
+              const need = gem.uncutLevel ? uncutText(icons, gem, kindOf(g)) : "";
+              const when = g.level === due ? "" : tx("overlay.alert.levelUpHead", { level: g.level });
+              return <Row key={i} goal={g} label="" icons={icons} level={[when, need].filter(Boolean).join(" · ")} />;
+            })}
+          </ul>
+        </div>
+      )}
+      {!goal && !ahead && (
+        <p className="gem-meta">{later ? tx("overlay.gemGuide.later", { level: later.level, name: gemOf(later).name }) : tx("overlay.gemGuide.none")}</p>
+      )}
+      {(target || guide.gemSync?.at) && (
+        <div className="gem-foot">
+          {target && <p><span>{tx("overlay.gemGuide.passiveTarget")}</span> {targetOrder && "#" + targetOrder + " "}{target}</p>}
+          {guide.gemSync?.at && (
+            <p className="gem-sync-line">
+              {guide.gemSync.warning ? tx("overlay.gemGuide.syncPrevious") : tx("overlay.gemGuide.syncConfirmed")}
+              {guide.gemSync.level ? " · " + tx("overlay.alert.levelUpHead", { level: guide.gemSync.level }) : ""}
+              {" · " + tx("overlay.gemGuide.syncSummary", { skills: guide.gemSync.skills, links: guide.gemSync.links })}
+            </p>
+          )}
+        </div>
+      )}
+      {warning && <p className="gem-warning" role="status">{warning}</p>}
+      <div className="gem-keys">
+        {doneKey && goal && <span><kbd>{doneKey}</kbd> {tx("gems.markEquipped")}</span>}
+        {nextKey && (undo || now.length > 1) && <span><kbd>{nextKey}</kbd> {undo ? tx("overlay.gemGuide.keyUndo") : tx("overlay.gemGuide.keyNext")}</span>}
+        {key && <span><kbd>{key}</kbd> {tx("overlay.guide.closeHint")}</span>}
+      </div>
     </section>
   );
 }

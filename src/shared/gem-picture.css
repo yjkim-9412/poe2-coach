@@ -1,0 +1,32 @@
+.gem-pic {
+  position: relative;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px #4a3f2c;
+  color: #b3aa97;
+}
+
+.gem-pic.round { border-radius: 50%; }
+.gem-pic img { display: block; border-radius: inherit; }
+.gem-pic svg { width: 56%; height: 56%; }
+.gem-pic.now { box-shadow: 0 0 0 3px #17150f, 0 0 0 5px #e0b05a; }
+.gem-pic.ahead { box-shadow: 0 0 0 3px #17150f, 0 0 0 5px #99c6df; }
+
+.gem-pic b {
+  position: absolute;
+  right: -5px;
+  bottom: -3px;
+  box-sizing: border-box;
+  min-width: 18px;
+  padding: 0 4px;
+  border: 1px solid #6a5a3c;
+  border-radius: 4px;
+  background: #12110e;
+  color: #f6e6c4;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
+}

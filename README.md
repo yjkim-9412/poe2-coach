@@ -56,7 +56,7 @@ Hotkeys are registered **only while Path of Exile 2 is the foreground window** a
 | Toggle Comparison Reference | `Ctrl+F2` | Copy another item and press `Ctrl+F2` to compare on the open card; press again to return to My Gear |
 | Toggle Leveling / Gem Guide | `F3` | Show or hide the current gem & passive milestone guide |
 | Select Next Gem | `Shift+F3` | Move cursor through gem goals on the expanded guide (opens guide if closed) |
-| Mark Gem Set Done / Undo | `Ctrl+F3` | Check off the selected gem and its support links; press again to undo |
+| Mark Gem Equipped | `Ctrl+F3` | Mark the shown gem as equipped and move to the next (`Shift+F3` right after undoes it) |
 | Show / Hide Overlay | `F4` | Hide all overlay cards (keeps a small chip showing missed alert count) |
 
 > **Windows UAC / Admin Note:** If your game launcher runs Path of Exile 2 as Administrator (common with the Kakao launcher), Windows blocks global hotkeys from non-elevated apps. Release builds include an admin manifest, or you can use **Quick Eval from Clipboard** on the **Item Evaluation** tab without elevation.

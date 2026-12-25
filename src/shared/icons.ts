@@ -1,18 +1,23 @@
 // The app keeps image addresses only. The main table points to GGG’s image server
 // (public/icons/icons.json, made by tools/gen-icons.mjs); the screen loads a picture from there when it shows it.
+// A gem's picture is the one the game shows when it is chosen to be cut, which PoE2DB's image server has.
 // No character or account data goes with it. Without the network, or for names without a picture, screens keep
 // their own drawn shape.
 import { useEffect, useState } from "react";
 import type { Rarity } from "./types";
 
 export const ICON_HOST = "https://web.poecdn.com/gen/image/";
+export const CUT_HOST = "https://cdn.poe2db.tw/image/";
 
 /** Each name, English or Korean, points into `urls`, which holds the part after ICON_HOST. */
 export interface IconTable {
   urls: string[];
   base: Record<string, number>;
   unique: Record<string, number>;
+  /** The gem as an item: a stone. Lineage supports, which are never cut, have only this one. */
   gem: Record<string, number>;
+  /** The gem in the cutting window; its `urls` hold the part after CUT_HOST. */
+  cut: { urls: string[]; gem: Record<string, number> };
 }
 
 const at = (table: IconTable, index: number | undefined) =>
@@ -25,28 +30,15 @@ export function itemIcon(table: IconTable | null, item: { rarity: Rarity; name: 
   return own ?? at(table, table.base[item.base]);
 }
 
-// Gaps in the pinned EE2 table. Confirmed on the corresponding PoE2DB /us/<name>
-// pages. Skills granted without a socketable gem use the skill icon. No URL is
-// constructed from plan text, a character name, or a locally configured path.
-const extraGemArt = new Map<string, string>([
-  ["Shroud", "Art/2DItems/Gems/New/ShadowSmokeBombSkillGem.webp"],
-  ["Durability I", "Art/2DItems/Gems/New/NewSupport/DurabilitySupportGem.webp"],
-  ["Blinding Potency", "Art/2DItems/Gems/New/NewSupport/BlindSupportGem.webp"],
-  ["Into the Breach", "art/2dart/skillicons/4k/monkbreachwalk.webp"],
-  ["Remnant Potency", "Art/2DItems/Gems/New/NewSupport/InterludeSupportGem.webp"],
-  ["Abundant Remnants II", "Art/2DItems/Gems/New/NewSupport/AdditionalRemnantSupportGem.webp"],
-  ["Durability II", "Art/2DItems/Gems/New/NewSupport/DurabilitySupportGem.webp"],
-  ["Blazing Vortex", "art/2dart/skillicons/4k/theflameofhope.webp"],
-  ["Heavy Projectiles II", "Art/2DItems/Gems/New/NewSupport/SlowerProjectilesSupportGem.webp"],
-  ["Surprise Attack", "Art/2DItems/Gems/New/NewSupport/BlindSupportGem.webp"],
-  ["Keeper of the Flame", "art/2dart/skillicons/4k/summonkeeperoftheflamemonk.webp"],
-]);
+/** The picture in the cutting window; null for a gem that is not cut (or not known). */
+export function cutIcon(table: IconTable | null, name: string): string | null {
+  const index = table?.cut.gem[name];
+  const url = Number.isInteger(index) && table?.cut.urls[index!];
+  return url ? CUT_HOST + url : null;
+}
 
 export function gemIcon(table: IconTable | null, name: string): string | null {
-  const primary = table && at(table, table.gem[name]);
-  if (primary) return primary;
-  const extra = extraGemArt.get(name);
-  return extra ? "https://cdn.poe2db.tw/image/" + extra : null;
+  return cutIcon(table, name) ?? (table && at(table, table.gem[name]));
 }
 
 let loading: Promise<IconTable | null> | null = null;
